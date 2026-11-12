@@ -12,6 +12,7 @@ type MaterializedTurn = { index: number; messages: WritebackMessage[]; archive?:
 
 export async function combinedMemoryWritebackParts(
   decision: {
+    contentType?: "auto" | "work" | "code" | "dialogue";
     idempotencyKey: string;
     messages: WritebackMessage[];
     codingTurn?: PendingCodingSessionTurn;
@@ -25,8 +26,12 @@ export async function combinedMemoryWritebackParts(
   },
 ): Promise<CombinedWritebackPart[]> {
   const { repositoryScope: scope, env } = options;
+  const contentType = decision.contentType ?? "code";
+  const qaParts = (): CombinedWritebackPart[] => contentType === "code"
+    ? memoryWritebackAddParts(decision, env)
+    : [{ idempotencyKey: decision.idempotencyKey, messages: decision.messages }];
   if (!codingSessionsEnabled(env, loadMemoraxCodeConfig(env.MEMORAX_CODE_HOME))) {
-    return memoryWritebackAddParts(decision, env);
+    return qaParts();
   }
   const turns: MaterializedTurn[] = [];
   for (const [index, source] of (decision.sourceTurns ?? [decision]).entries()) {
@@ -39,7 +44,22 @@ export async function combinedMemoryWritebackParts(
     }
     turns.push({ index, messages: source.messages, ...(archive ? { archive } : {}) });
   }
-  if (!turns.some((turn) => turn.archive)) return memoryWritebackAddParts(decision, env);
+  if (!turns.some((turn) => turn.archive)) return qaParts();
+
+  // Non-code routes keep main's whole-message dispatch and never acquire code chunks.
+  if (contentType !== "code") {
+    try {
+      const archives = turns.flatMap((turn) => turn.archive ? [turn.archive] : []);
+      const codingContext = codingSessionAttachment(archives, scope);
+      if (Buffer.byteLength(JSON.stringify(codingContext), "utf8") <= CODING_SESSION_BATCH_MAX_BYTES) {
+        return [{ ...qaParts()[0], codingContext }];
+      }
+      options.diagnosticLogger("coding_sessions.attachment_skipped", { reason: "batch_exceeds_archive_limit" });
+    } catch {
+      options.diagnosticLogger("coding_sessions.attachment_skipped", { reason: "assembly_failed" });
+    }
+    return qaParts();
+  }
 
   let attachmentAssemblyFailed = false;
   function partsFor(group: MaterializedTurn[]): CombinedWritebackPart[] {

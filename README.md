@@ -84,7 +84,7 @@ running managed Backend during package replacement.
 
 #### 2. Connect a MemoraX Account (Recommended)
 
-[Create a MemoraX account](https://platform.memorax.net/) or use an existing
+[Create a MemoraX account](https://platform.memoraxai.com/) or use an existing
 one, then run from a normal interactive terminal:
 
 ```bash
@@ -143,14 +143,17 @@ memorax-code account --show-mark-id
 
 > [!IMPORTANT]
 > Obtain the Mark ID before registering, then use it to activate your guest
-> account on [MemoraX](https://platform.memorax.net/). The platform does not
+> account on [MemoraX](https://platform.memoraxai.com/). The platform does not
 > currently support attaching a Mark ID to an account that has already been
 > registered.
 
 #### 3. Activate and Verify
 
 Both setup paths automatically detect supported coding agents. Restart or
-refresh every detected coding agent after setup.
+refresh every detected coding agent after setup. While the managed Backend is
+running, an agent you install later is enabled within about 15 minutes; see
+[Clients installed after setup](docs/configuration.md#clients-installed-after-setup)
+to exclude one.
 
 | Client | Complete activation |
 | --- | --- |
@@ -331,7 +334,10 @@ server needs a matching update. An Add receipt confirms QA acceptance, not OSS s
 Existing configurations without this setting remain disabled; see
 [collection controls](docs/configuration.md#coding-session-collection).
 Attachments use the existing QA triggers: eight Turns by default, the QA
-character limit, inactivity, or graceful drain. Codex, Claude Code, CodeBuddy,
+character limit, inactivity, or graceful drain; `work` still writes immediately.
+The default `auto` route, `work`, and `dialogue` keep whole messages; oversized
+archives are omitted without changing QA dispatch. Code requests retain their
+existing chunking behavior. Codex, Claude Code, CodeBuddy,
 and WorkBuddy keep frozen native-file references in the QA buffer and reread
 selected content at flush; OpenCode keeps prepared SDK items in memory. This
 best-effort path has no separate archive queue, timer, or restart recovery.
@@ -372,7 +378,7 @@ path.
 QA writeback preserves available native timestamps and labels observation-time
 fallbacks; see [message timestamps](docs/configuration.md#automatic-writeback-timestamps).
 
-Sign in to [MemoraX Console](https://platform.memorax.net/) at any time to view,
+Sign in to [MemoraX Console](https://platform.memoraxai.com/) at any time to view,
 edit, or delete saved memories. MemoraX Cloud does not receive model-provider
 credentials or local Backend tokens.
 
@@ -391,13 +397,20 @@ Setup also enables background updates while the managed Backend is running.
 An update briefly stops a running managed Backend and restores it with the
 retained client selection.
 Setup after reinstall and updates preserve explicit client choices even when
-older configuration omits `codex` or `claude`.
+older configuration omits `codex` or `claude`. The first setup after upgrading
+removes `false` for agents that are still not installed, so they can be enabled
+when they appear.
 See [update settings](docs/configuration.md#setup-automatic-update-and-package-transition-state)
 for release channels, custom state roots, client selection, Backend restoration,
 and disabling background checks. Restart or refresh a client after an update
 changes integration assets it has already loaded.
 If package replacement fails, follow the [update recovery steps](docs/troubleshooting.md#npm-package-transition-fails)
 for `memorax-code update --recover`.
+
+The official endpoint is now `https://platform.memoraxai.com`. After updating,
+existing configurations using the legacy official endpoint work automatically;
+you do not need to rerun setup or replace your saved account settings. See
+[endpoint compatibility](docs/configuration.md#memorax-connection).
 
 ### Windows Upgrade Note
 

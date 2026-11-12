@@ -52,6 +52,11 @@ Please allow time for triage and remediation before public disclosure.
   package review. A changed target is installed by exact version and
   reconciliation preserves explicit client choices. Selection of newly
   detected clients is described in [Configuration](docs/configuration.md#client-selection).
+- While the managed Backend runs, a supported client installed after setup is
+  enabled without a prompt when `[clients]` has no recorded choice for it. Its
+  Hooks and automatic writeback then follow the same rules as any enabled
+  client. Set `[clients].<client> = false` to keep a client out, or
+  `MEMORAX_CODE_AUTO_UPDATE=false` to stop this discovery.
 - Codex update reconciliation may trust new or changed Hooks without a prompt
   only after the current marketplace identity and exact Hook selection are
   validated. The selection is checked again before and after the config write;
@@ -251,10 +256,12 @@ bulk-upload historical sessions. File-backed materialization rereads only the
 exact completed Turns in the current QA buffer.
 See [collection controls and limits](docs/configuration.md#coding-session-collection).
 
-Automatic writeback bounds each selected message to its configured Add limit,
-then applies a local best-effort detector before hashing, buffering, chunking,
-observability, or network dispatch. Recognized private keys, authorization
-tokens, cookies, API keys, structured credentials, email addresses, long
+Automatic writeback bounds and redacts each selected message before hashing,
+buffering, chunking, observability, or network dispatch. For auto, work, and
+dialogue, the local detector may inspect text beyond the cutoff to identify a
+sensitive value that crosses it. Only the redacted prefix is eligible for Add.
+Recognized private keys, authorization tokens, cookies, API keys, structured
+credentials, email addresses, long
 numbers, UUIDs, fixed-length hexadecimal strings, and high-entropy opaque
 identifiers are replaced with typed placeholders such as
 `[REDACTED:PRIVATE_KEY]`, `[REDACTED:AUTH_TOKEN]`,
@@ -271,9 +278,12 @@ content and Search queries are sent as entered and do not use this automatic
 writeback detector; do not intentionally submit credentials or private data
 through those operations.
 
-The packaged default uses `https://platform.memorax.net`. An endpoint override
-is a separate trust decision; configure only a compatible MemoraX service you
-trust.
+The packaged default uses `https://platform.memoraxai.com`. The legacy official
+HTTPS root endpoint `https://platform.memorax.net` is normalized locally to
+the current official endpoint before requests are sent; see the precise
+[compatibility rules](docs/configuration.md#memorax-connection). Custom endpoint
+overrides are a separate trust decision; configure only a compatible MemoraX
+service you trust.
 
 Treat the MemoraX API key, trial Mark ID, Base User ID, repository identity,
 queries, selected writeback content, and saved memories as sensitive.

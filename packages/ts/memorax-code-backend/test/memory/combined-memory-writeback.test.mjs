@@ -23,6 +23,7 @@ const env = {
   MEMORAX_CODE_MEMORAX_ENDPOINT: "http://memorax.test",
   MEMORAX_CODE_MEMORAX_API_KEY: "synthetic-key",
   MEMORAX_CODE_MEMORAX_USER_ID: "user-1",
+  MEMORAX_CODE_MEMORAX_ADD_CONTENT_TYPE: "code",
   MEMORAX_CODE_MEMORY_WRITEBACK_BUFFER_MAX_AGE_MS: "60000",
 };
 
@@ -106,8 +107,8 @@ test("valid tool archives do not bypass existing QA content rejection", async (t
   assert.equal(run.reads(), 0, "rejected QA must not schedule a separate archive reread");
 });
 
-test("ordinary QA keeps the default eight-Turn Add trigger and payload with archives", async (t) => {
-  const run = setup(t);
+test("default auto QA keeps the eight-Turn Add trigger and payload with archives", async (t) => {
+  const run = setup(t, { MEMORAX_CODE_MEMORAX_ADD_CONTENT_TYPE: undefined });
   const expectedMessages = [];
   for (let index = 1; index <= 8; index += 1) {
     const source = sourceTurn(index, 1);
@@ -129,7 +130,8 @@ test("ordinary QA keeps the default eight-Turn Add trigger and payload with arch
   assert.equal(run.requests.length, 1, "the eighth Turn must trigger Add before shutdown");
   const { body } = run.requests[0];
   assert.deepEqual(body.messages.map(({ role, content }) => ({ role, content })), expectedMessages);
-  assert.equal(body.content_type, "code");
+  assert.equal(body.content_type, "auto");
+  assert.equal(body.chunk, undefined);
   assert.equal(body.async_mode, true);
   assert.deepEqual(body.coding_context.turns.map(({ turn_id }) => turn_id),
     Array.from({ length: 8 }, (_, index) => `turn-${index + 1}`));
@@ -137,6 +139,47 @@ test("ordinary QA keeps the default eight-Turn Add trigger and payload with arch
   assert.equal(body.coding_context.items.filter(({ type }) => type === "function_call_output").length, 8);
   await run.runtime.drain();
   assert.equal(run.requests.length, 1);
+});
+
+for (const contentType of ["work", "dialogue"]) {
+  test(`${contentType} writeback retains whole QA and its archive without code chunks`, async (t) => {
+    const run = setup(t, {
+      MEMORAX_CODE_MEMORAX_ADD_CONTENT_TYPE: contentType,
+      MEMORAX_CODE_MEMORY_WRITEBACK_CHUNK_MAX_CHARS: "80",
+    });
+    run.enqueue(sourceTurn(1), { assistantText: "Preserve this answer. ".repeat(12) });
+    if (contentType === "work") {
+      const deadline = Date.now() + 2000;
+      while (!run.requests.length && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 10));
+      assert.equal(run.requests.length, 1, "work dispatch must not wait for buffer drain");
+    }
+    await run.runtime.drain();
+    assert.equal(run.requests.length, 1);
+    const { body } = run.requests[0];
+    assert.equal(body.content_type, contentType);
+    assert.equal(body.mode, "default");
+    assert.equal(body.chunk, undefined);
+    assert.equal(body.messages.length, 2);
+    assert.equal(body.messages[1].content, "Preserve this answer. ".repeat(12).trim());
+    assert.deepEqual(body.coding_context.turns.map(({ turn_id }) => turn_id), ["turn-1"]);
+  });
+}
+
+test("oversized auto archives omit only the attachment and keep the whole QA request", async (t) => {
+  const run = setup(t, { MEMORAX_CODE_MEMORAX_ADD_CONTENT_TYPE: undefined });
+  run.enqueue(sourceTurn(1, 12));
+  run.enqueue(sourceTurn(2, 12));
+  await run.runtime.drain();
+  assert.equal(run.requests.length, 1);
+  const { body } = run.requests[0];
+  assert.equal(body.content_type, "auto");
+  assert.equal(body.chunk, undefined);
+  assert.equal(body.coding_context, undefined);
+  assert.deepEqual(body.messages.map(({ content }) => content), [
+    "Question 1.", "Answer 1.", "Question 2.", "Answer 2.",
+  ]);
+  assert.ok(run.diagnostics.some(({ message, fields }) => message === "coding_sessions.attachment_skipped"
+    && fields.reason === "batch_exceeds_archive_limit"));
 });
 
 test("a combined batch between one and two MiB remains in one Add request", async (t) => {

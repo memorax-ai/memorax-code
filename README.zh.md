@@ -73,7 +73,7 @@ npm install -g @memorax/memorax-code
 
 #### 2. 注册或接入 MemoraX 账号（推荐）
 
-前往 [MemoraX](https://platform.memorax.net/) 注册账号；已有账号可直接使用，然后在正常的交互式终端中运行：
+前往 [MemoraX](https://platform.memoraxai.com/) 注册账号；已有账号可直接使用，然后在正常的交互式终端中运行：
 
 ```bash
 memorax-code setup --existing-account
@@ -122,12 +122,14 @@ memorax-code account --show-mark-id
 ```
 
 > [!IMPORTANT]
-> 请先获取 Mark ID，再前往 [MemoraX](https://platform.memorax.net/) 注册并使用它激活游客账号。
+> 请先获取 Mark ID，再前往 [MemoraX](https://platform.memoraxai.com/) 注册并使用它激活游客账号。
 > 当前暂不支持为已经注册的账号补绑 Mark ID。
 
 #### 3. 激活并验证
 
 两种安装引导都会自动检测受支持的 Coding Agent。完成后，请重启或刷新检测到的 Coding Agent。
+托管 Backend 运行期间，之后安装的 Agent 会在约 15 分钟内自动启用；如需排除某个 Agent，请参阅
+[安装后新增的客户端](docs/configuration.md#clients-installed-after-setup)。
 
 | 客户端 | 完成激活 |
 | --- | --- |
@@ -268,7 +270,9 @@ Hook 继续提供本地记忆上下文与提醒，不发起 Search 请求。
 需要 MemoraX 服务端支持 QA 与附件合并的协议；仅支持独立 event 请求的服务端需要同步更新。
 Add 回执只确认 QA 已接收，不代表 OSS 已落盘。
 已有配置缺少该设置时保持关闭，详见[采集控制](docs/configuration.md#coding-session-collection)。
-附件沿用 QA 的现有触发规则：默认每 8 轮、达到 QA 字数上限、空闲或正常退出时上报。
+附件沿用 QA 的现有触发规则：默认每 8 轮、达到 QA 字数上限、空闲或正常退出时上报；`work` 仍立即写回。
+默认的 `auto` 路由以及 `work`、`dialogue` 保持整条消息发送；归档超限时省略附件，不改变 QA 调度。
+`code` 请求沿用现有分块方式。
 Codex、Claude Code、CodeBuddy 和 WorkBuddy 在 QA 缓冲中保留冻结的原生文件引用，发送前重新读取选定内容；
 OpenCode 将准备好的 SDK items 保留在内存中。这条链路为尽力交付，没有独立归档队列、计时器或重启恢复。
 
@@ -296,7 +300,7 @@ Coding Memory 按仓库或工作区确定范围。Codex、WorkBuddy、OpenCode�
 
 QA 写回会保留可用的原生时间戳，并标明使用观测时间的回退情况，详见[消息时间戳](docs/configuration.md#automatic-writeback-timestamps)。
 
-登录 [MemoraX Console](https://platform.memorax.net/) 后，可以随时查看、修改或删除已经保存的记忆。
+登录 [MemoraX Console](https://platform.memoraxai.com/) 后，可以随时查看、修改或删除已经保存的记忆。
 MemoraX 云端不会接收模型服务商凭据或本地 Backend Token。
 
 完整行为请参阅[配置](docs/configuration.md)，网络、本地数据和保留边界请参阅
@@ -312,11 +316,15 @@ memorax-code update
 
 完成 setup 后，托管 Backend 运行期间也会自动检查并更新。更新会短暂停止运行中的托管 Backend，
 再按保留的客户端选择恢复。重新安装后的 setup 和更新都会保留明确的客户端选择，即使旧配置缺少
-`codex` 或 `claude` 字段。发布通道、自定义状态目录、客户端选择、Backend 恢复规则和关闭后台检查
+`codex` 或 `claude` 字段。升级后的首次 setup 会移除仍未安装的 Agent 对应的 `false`，以便它们安装后
+能够启用。发布通道、自定义状态目录、客户端选择、Backend 恢复规则和关闭后台检查
 的方法见[更新配置](docs/configuration.md#setup-automatic-update-and-package-transition-state)。
 如果更新修改了运行中客户端已加载的集成资产，请重启或刷新客户端。
 如果包替换失败，请按[更新恢复步骤](docs/troubleshooting.md#npm-package-transition-fails)
 使用 `memorax-code update --recover`。
+
+官方端点现为 `https://platform.memoraxai.com`。升级后，使用旧官方端点的已有配置会自动兼容，
+无需重新运行 setup 或替换已保存的账号设置。详见[端点兼容说明](docs/configuration.md#memorax-connection)。
 
 ### Windows 升级提示
 

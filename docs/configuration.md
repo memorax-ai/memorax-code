@@ -50,7 +50,8 @@ optional CodeBuddy/WorkBuddy, Trae, Cursor, and Qoder adapters, enables automati
 writeback and coding-session collection, sets the preferred language to Chinese
 (`zh`), uses a five-turn skill reminder and a 72-hour repository-update interval, and
 enables content-bearing local traces for every supported client. Foreground
-setup may narrow `[clients]` to clients detected on the host. The tables below
+setup records the clients it detects on the host and leaves the others
+undecided. The tables below
 list all fallbacks, including tuning fields omitted from the generated file.
 Fresh setup also includes the disabled [Jev configuration](#jev-provider-configuration).
 
@@ -72,8 +73,8 @@ foreground setup. If the table is present, `codex`, `claude`, `dsh`,
 `opencode`, `codebuddy`, `workbuddy`, `trae`, `cursor`, and `qoder` are boolean fields. Direct lifecycle
 commands treat omitted `codex`, `claude`, `opencode`, `codebuddy`, `workbuddy`, `trae`, `cursor`, or `qoder`
 values as disabled. Setup and update reconciliation retain an omitted field as
-an undecided choice for client support added after the configuration was
-written. An omitted `dsh` value remains enabled so configurations written
+an undecided choice, so a client installed or supported after the configuration
+was written can still be enabled. An omitted `dsh` value remains enabled so configurations written
 before DSH support can discover an existing local Harness. Set `dsh = false`
 explicitly to disable that integration. The command-line override accepts a
 comma-separated subset:
@@ -82,8 +83,8 @@ comma-separated subset:
 --clients codex|claude|dsh|opencode|codebuddy|workbuddy|trae|cursor|qoder|<comma-separated subset>|all|none
 ```
 
-Foreground `memorax-code setup` refreshes `[clients]` from the clients
-available at that time. OpenCode is available when its explicit, XDG, or
+The first `memorax-code setup` records `true` for each client available at that
+time and leaves the others undecided. OpenCode is available when its explicit, XDG, or
 default configuration directory exists, or when `opencode` is on `PATH`.
 DSH is available when at least one valid Profile exists under
 `$DSH_HOME/profiles`; `DSH_HOME` defaults to `~/.dsh`. An explicit
@@ -109,6 +110,42 @@ absent. This lets configurations written before an adapter was supported
 adopt it when its runtime is already
 installed, without overriding an explicit `false`.
 
+Earlier releases wrote `false` for every client that first setup did not find,
+which cannot be told apart from an opt-out. For an installation whose earlier
+setup completed, the first setup after upgrading, including one started by a
+background update, removes that `false` once for clients that are still not
+detected, then records the migration in
+`$MEMORAX_CODE_HOME/runtime/setup/client-selection-migration.json`. A `false`
+for a client that is detected, or found but unable to run, is kept, as is every
+`false` in a configuration that has no completed setup; delete the field or set
+it to `true` and rerun setup to enable that client.
+
+### Clients installed after setup
+
+While the managed Backend is running, the updater looks for newly installed
+clients at most every 15 minutes, using the availability rules above. These
+passes do not query npm. A client that is available and has no recorded choice
+is enabled by non-interactive reconciliation, one client at a time. Each
+activation restarts the Backend once, and `true` is recorded only after
+verification. A failed attempt leaves the field absent, does not affect other
+clients or update checks, and is retried after eight hours. The retry deadline
+is stored in a private record:
+
+```text
+$MEMORAX_CODE_HOME/runtime/install/client-activation.json
+```
+
+Set `[clients].<client> = false` to keep a client disabled; discovery never
+overrides an explicit choice. Discovery runs only after setup has completed and
+while the Backend is running, and `MEMORAX_CODE_AUTO_UPDATE=false` turns it off.
+It uses the environment the Backend started with. Run `memorax-code setup` from
+a terminal to activate a client immediately, or when the client is only on a
+newer shell `PATH`. Partial uninstall does not record an opt-out, so set the
+field to `false` to keep an uninstalled integration from returning.
+
+A session that was already open needs a restart to load the new integration.
+Trae also still needs its one-time Global Hooks setting.
+
 Client selection controls managed client-integration lifecycle only. It does
 not change any coding agent's provider settings.
 `--clients none` runs the Backend without managing a client integration.
@@ -129,8 +166,9 @@ operating-system username and system language defaults (`zh` or `en`). If a
 safe username cannot be detected, it fails and directs the user to interactive
 setup. To reuse an already complete connection, the caller should retain it
 instead of invoking this explicit replacement command. Existing explicit
-client choices, including `false`, are preserved; newly detected clients with
-no recorded choice are enabled.
+client choices, including `false`, are preserved, apart from the one-time
+[client selection](#client-selection) cleanup for older configurations; newly
+detected clients with no recorded choice are enabled.
 
 The command uses the same private configuration writes, Hook activation,
 Backend reconciliation, and setup-completion authority as interactive setup.
@@ -189,7 +227,8 @@ client session. Stable installations follow npm `latest`; prerelease
 installations follow `preview`. A successful result is reused for eight hours,
 while a failed check, install, or reconciliation retries after 15 minutes. Local
 scheduling checks run at intervals of at most 15 minutes to detect pending package
-transitions without waiting for the eight-hour window. These local checks do not
+transitions and [newly installed clients](#clients-installed-after-setup) without
+waiting for the eight-hour window. These local checks do not
 themselves query npm; when no transition is pending, registry checks follow the
 persisted deadline. A Backend started during package restoration defers its
 initial check so a normal installation can consume its transition first. Pending
@@ -215,13 +254,21 @@ replacement can finish while the command directs you to run
 
 The automatic updater installs an exact published version and runs an internal
 non-interactive setup mode. That mode preserves explicit `[clients]` choices,
-enables detected clients missing from an older configuration, and preserves
-connection data and memory preferences. For Codex, only new or changed Hooks
+connection data, and memory preferences. Undecided clients are enabled
+separately, as described in [Clients installed after setup](#clients-installed-after-setup).
+For Codex, only new or changed Hooks
 returned by the incremental check are trusted silently, and the exact Hook
 selection is validated again before and after the config write. A changed
 marketplace identity or unverifiable Hook set prevents reconciliation from
 completing. The standalone `memorax-code codex-plugin trust-hooks` command
 still performs explicit review.
+
+Manual setup and update do not block installation on Codex Hook trust. When
+Codex Hook activation or that incremental trust does not complete, they finish
+the remaining steps, write the completion record, and exit with status 0. The
+summary then reports `Backend and selected adapters: Enabled (degraded)` and
+`Codex Hooks: Not authorized`; review and authorize the current Hooks with
+`memorax-code codex-plugin trust-hooks`.
 
 The installed version and next check deadline are stored in another private
 record:
@@ -686,7 +733,7 @@ MemoraX is the required remote-memory service:
 
 ```toml
 [memorax]
-endpoint = "https://platform.memorax.net"
+endpoint = "https://platform.memoraxai.com"
 user_id = "your-username"
 api_key = "your-api-key"
 # timeout_ms = 5000
@@ -694,10 +741,25 @@ api_key = "your-api-key"
 
 | Field | Environment override | Fallback |
 | --- | --- | --- |
-| `endpoint` | `MEMORAX_CODE_MEMORAX_ENDPOINT` | `https://platform.memorax.net` |
+| `endpoint` | `MEMORAX_CODE_MEMORAX_ENDPOINT` | `https://platform.memoraxai.com` |
 | `user_id` | `MEMORAX_CODE_MEMORAX_USER_ID` | required username |
 | `api_key` | `MEMORAX_CODE_MEMORAX_API_KEY` | required; setup writes it |
 | `timeout_ms` | `MEMORAX_CODE_MEMORAX_TIMEOUT_MS` | `5000` ms |
+
+The environment override takes precedence over the saved endpoint, followed by
+the packaged default. After selecting that value, MemoraX Code maps the legacy
+official HTTPS root endpoint `https://platform.memorax.net` to
+`https://platform.memoraxai.com` before sending requests. Equivalent spellings
+with scheme or hostname case differences, explicit port `443`, or trailing
+slashes are included. This compatibility rule does not change custom hosts,
+other schemes or ports, non-root paths, query strings, or fragments.
+
+Upgrading enables this compatibility for both existing `config.toml` values
+and environment overrides without rewriting the saved configuration. The
+existing API key, base user ID, and other settings remain in place; rerunning
+setup is unnecessary. New setup uses the current official endpoint. For older
+releases affected by the legacy endpoint's redirect, see
+[HTTP 401 recovery](troubleshooting.md#http-401-after-setup-with-the-legacy-official-endpoint).
 
 MemoraX requests send the API key and the query or content required by the
 selected memory operation to the HTTPS endpoint. Override `endpoint` only with
@@ -856,6 +918,34 @@ fields, and their former `MEMORAX_CODE_MEMORY_RETRIEVAL_ENABLED` and
 `MEMORAX_CODE_MEMORAX_STARTUP_TIMEOUT_MS` environment overrides, are ignored.
 They cannot enable Hook Search or change the timeout for explicit Search.
 
+### Document evidence retrieval
+
+`memorax-cli search --query 'question' --sources document --limit 4 --json`
+requests original document chunks. Add `--document-ids 'doc-1,doc-2'` to restrict
+it to known document IDs; this option requires `--sources document`.
+`--sources dialogue` selects conversation memory, while
+`--sources dialogue,document` requests both. Omitting sources retains the
+existing server search behavior. Source-scoped requests use `mode=fast` and
+`output_mode=facts`; top-k and each recall count are capped at the server's 50.
+The current document service chooses its internal candidate budget separately.
+
+The remote service owns embedding, hybrid retrieval, RRF, and reranking. The
+plugin keeps its order and returns complete evidence in JSON `items`, including
+document/chunk IDs and score details. Text output preserves Markdown and whole
+document chunks. The `max_context_chars` budget includes the escaped evidence
+and its XML tags. When a whole chunk cannot fit, the plugin appends one
+truncation notice outside that budget. `max_item_chars` applies to facts.
+JSON output preserves all returned items even if text rendering omits
+some. The client agent uses this result as reference material and generates
+the answer; no second answer model is invoked by the plugin.
+
+Search and Add retain the same workspace-scoped user ID. Documents uploaded
+under another scope are not automatically available here. `memorax.timeout_ms`
+also bounds remote reranking; its 5000 ms default may be too short for a model
+with retries, so configure it from measured latency for the target deployment.
+The plugin does not poll an asynchronous Add task or promise immediate Search
+visibility after acceptance.
+
 ## Writeback and explicit add
 
 New configurations explicitly set automatic completed-turn writeback to enabled.
@@ -869,7 +959,7 @@ belong in the `[memory.writeback]` TOML table.
 | `buffer_max_turns` | `MEMORAX_CODE_MEMORY_WRITEBACK_BUFFER_MAX_TURNS` | `8`; `-1` disables automatic writeback |
 | `buffer_max_age_ms` | `MEMORAX_CODE_MEMORY_WRITEBACK_BUFFER_MAX_AGE_MS` | `600000` |
 | `buffer_max_chars` | `MEMORAX_CODE_MEMORY_WRITEBACK_BUFFER_MAX_CHARS` | `128000` |
-| `max_message_chars` | `MEMORAX_CODE_MEMORY_WRITEBACK_MAX_MESSAGE_CHARS` | `64000` |
+| `max_message_chars` | `MEMORAX_CODE_MEMORY_WRITEBACK_MAX_MESSAGE_CHARS` | `64000` (effective maximum `12000` for auto, work, and dialogue) |
 | `chunk_enabled` | `MEMORAX_CODE_MEMORY_WRITEBACK_CHUNK_ENABLED` | `true` |
 | `chunk_max_chars` | `MEMORAX_CODE_MEMORY_WRITEBACK_CHUNK_MAX_CHARS` | `8000` |
 | `chunk_overlap_ratio` | `MEMORAX_CODE_MEMORY_WRITEBACK_CHUNK_OVERLAP_RATIO` | `0.05`; range `0 <= x < 1` |
@@ -894,6 +984,58 @@ the resolved value to MemoraX. Invalid values fail closed instead of silently
 selecting another language. The setting affects newly generated content;
 `raw` input and client-supplied `pre_summarized` text are not translated.
 Command arguments override the other add defaults.
+
+Explicit Add also accepts `--content-type auto` or `--content-type work`, both
+with `--mode default`. Auto delegates code/work classification to the server;
+work resolves to dialogue. Ordinary `--memory` Add keeps code/pre_summarized
+defaults. Automatic native-turn writeback defaults to auto/default and honors
+the configured `memory.add.content_type` or its environment override. The route
+is frozen when a completed turn is accepted; different routes never share a
+buffer or deduplication key.
+
+Auto and dialogue buffer user/assistant pairs, by default up to eight turns.
+Auto batches stay within 128000 text characters and 100 messages. Explicit work sends each
+completed turn immediately. For auto, work, and dialogue, the plugin keeps the
+beginning of each message, up to the smaller of `max_message_chars` and 12000
+Unicode code points. A long reply can therefore be saved alongside the user's full question.
+The 12000 ceiling matches the server's default `MEMORY.INPUT_MAX_LENGTH`. Set
+`max_message_chars` lower if your server uses a lower limit. Only explicit code
+uses code chunks and their existing retry behavior. Automatic writeback always
+uses default mode, independently of explicit Add's configured mode.
+
+`memorax-cli add --messages-file /path/to/messages.json --type semantic
+--reason 'User requested storing the report.'` reads an explicit JSON array of
+messages. Do not combine it with `--memory` or `--memory-file`. It defaults to
+auto/default and accepts strings or the backend's text/input_text, input_image,
+and file parts. This is message-shape compatibility, not a complete OpenAI API:
+the endpoint remains MemoraX Add and requires its user/session/metadata fields.
+For example, the file can contain:
+
+```json
+[
+  {
+    "role": "user",
+    "content": [
+      {"type": "text", "text": "Remember this report."},
+      {"type": "file", "file": {"filename": "report.pdf", "file_data": "JVBERi0xLjQ="}}
+    ]
+  }
+]
+```
+
+The Base64 above is illustrative; use real authorized file bytes. Alternatively,
+use a UUID `file_id` from the same server/project/user scope. File parts require
+user messages and dialogue/work/auto with default mode; they go through the
+document parser. An `input_image` part retains the separate image-understanding
+route. Internal media IDs and unknown part types are rejected. The plugin does
+not automatically acquire attachments from native clients.
+
+The JSON file must be a regular file of at most 32 MiB and contain 1–100
+messages. The configured `memory.cli.max_memory_chars` still limits text and
+captions; encoded attachment bytes do not count as text. Server format and
+decoded attachment limits apply independently. This CLI cap is not ParseX's
+file-size limit. Attachments are omitted from provider request observability;
+accepted Add means submitted for processing, not completed indexing.
 
 ### Disabling memory writes
 
@@ -994,7 +1136,7 @@ without another accepted QA Turn, or on graceful drain. Configuration overrides
 and unbuffered writeback still apply. There is no independent 50-Turn trigger,
 30-minute or 24-hour archive timer, cursor scan, or archive-only request.
 
-When an archive would exceed 2 MiB, the planner divides it at whole-Turn
+For `content_type=code`, when an archive would exceed 2 MiB, the planner divides it at whole-Turn
 boundaries and then applies the existing QA text chunking. A Turn's complete
 archive items travel only with the first QA part containing that Turn; later
 QA fragments do not repeat them. If one Turn's archive object, including its
@@ -1002,6 +1144,13 @@ archive metadata, cannot fit on its own, that Turn is sent as QA only and a
 content-free local diagnostic reports the omitted attachment. The plugin does
 not silently truncate it further or block all later QA behind the oversized
 Turn.
+
+The default `auto` route, `work`, and `dialogue` keep their whole-message
+dispatch and do not acquire code chunk metadata. Their optional archive covers
+the accepted Turns in that request. If the combined archive exceeds 2 MiB or
+cannot be assembled, the attachment is omitted with a content-free local
+diagnostic; the ordinary QA request still proceeds. `work` keeps its immediate
+writeback behavior, while `auto` and `dialogue` use the ordinary QA buffer.
 
 An automatic request to `/v1/memories/add` carries the optional `coding_context`
 object alongside the usual QA fields, with no top-level `event`:
@@ -1160,11 +1309,12 @@ from previously uploaded data.
 
 ### Automatic writeback redaction
 
-Automatic writeback first bounds each user or assistant message with
-`max_message_chars`, discarding an incomplete token at the cutoff, and then
-runs a local best-effort detector before hashing, buffering, chunking, or
-sending the content. The detector replaces these categories with typed
-placeholders:
+For auto, work, and dialogue, the local detector can look beyond the cutoff to
+recognize a secret crossing it. The outgoing prefix stays within the message limit after
+redaction, and a replacement that does not fit is omitted in full. Code
+clips at its configured limit and discards an incomplete token at the cutoff.
+Hashing, buffering, chunking, and dispatch use the redacted text. The detector
+replaces these categories with typed placeholders:
 
 | Category | Placeholder |
 | --- | --- |

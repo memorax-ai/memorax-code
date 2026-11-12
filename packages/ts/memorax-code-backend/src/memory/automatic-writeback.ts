@@ -28,6 +28,7 @@ import type {
 } from "./observability.js";
 import {
   memoraxConfigFromEnv,
+  memoraxAddOptionsFromContext,
   memoryWritebackBufferEnabled,
   memoryWritebackEnabled,
   memoryWritebackMaxMessageChars,
@@ -41,12 +42,14 @@ import type {
 import type { TraceContext } from "../trace/context.js";
 import {
   hasMeaningfulMemoryPayloadText,
+  redactBoundedMemoryPayloadText,
   redactMemoryPayloadText,
   type MemoryPayloadRedactionKind,
 } from "./payload-redaction.js";
 import type { MemoraxQuotaSnapshot } from "../provider/memorax/quota.js";
 import { parseNativeMessageTimestamp } from "../shared/message-time.js";
 import { helpfulSettings, type HelpfulTurn, type HelpfulEvaluation } from "./helpful.js";
+import { countAddTextChars, MEMORAX_DIALOGUE_MAX_MESSAGE_CHARS } from "../provider/memorax/add-limits.js";
 
 export type AutomaticMemoryWritebackClient = "codex" | "claude-code" | "opencode" | "dsh" | "codebuddy" | "workbuddy" | "trae" | "cursor" | "qoder";
 
@@ -78,6 +81,7 @@ export type AutomaticMemoryWritebackOptions = AutomaticMemoryWritebackTiming & {
 type AutomaticMemoryWritebackDecision = {
   helpfulTurn?: HelpfulTurn;
   helpfulEvaluations?: HelpfulEvaluation[];
+  contentType?: "auto" | "work" | "code" | "dialogue";
   client: AutomaticMemoryWritebackClient;
   sessionKey: string;
   idempotencyKey: string;
@@ -214,8 +218,9 @@ function enqueueAutomaticMemoryWritebackForRuntime(
         ? { accepted: true }
         : { accepted: false, reason: decision.skipReason };
     }
-    if (memoryWritebackBufferEnabled(options.env ?? process.env)) {
-      state.writebackBuffer.enqueue(decision, options, {
+    if (decision.contentType !== "work"
+      && memoryWritebackBufferEnabled(options.env ?? process.env)) {
+      state.writebackBuffer.enqueue({ ...decision, contentType: decision.contentType }, options, {
         debug: redactAutomaticMemoryWritebackDiagnosticIdentifiers(state.diagnosticLogger),
         flush: (bufferedDecision, bufferedOptions) => flushAutomaticMemoryWritebackBuffer(
           state,
@@ -289,6 +294,9 @@ function automaticMemoryWritebackDecision(
     };
   }
 
+  const route = memoraxAddOptionsFromContext({ mode: "default" }, env);
+  if (!route.ok) throw new Error(route.error);
+  const contentType = route.options.contentType ?? "auto";
   const sessionKey = options.sessionKey.trim();
   const maxMessageChars = memoryWritebackMaxMessageChars(env);
   const rawUserText = options.userText?.trim() ?? "";
@@ -305,28 +313,29 @@ function automaticMemoryWritebackDecision(
   }
   if (!rawUserText) return { write: false, skipReason: "user_prompt_empty" };
   if (!rawAssistantText) return { write: false, skipReason: "assistant_text_empty" };
-  const boundedUserText = limitMessageContent(rawUserText, maxMessageChars, {
-    role: "user",
-    sessionKey,
-  }, state.diagnosticLogger);
-  const boundedAssistantText = limitMessageContent(rawAssistantText, maxMessageChars, {
-    role: "assistant",
-    sessionKey,
-  }, state.diagnosticLogger);
-  // Hashes and buffers must use the redacted text, before chunking can split
-  // sensitive patterns. Dispatch rechecks this invariant on full messages.
-  const userRedaction = redactMemoryPayloadText(boundedUserText);
-  const assistantRedaction = redactMemoryPayloadText(boundedAssistantText);
-  logAutomaticMemoryPayloadRedaction(state, sessionKey, "user", rawUserText, userRedaction);
-  logAutomaticMemoryPayloadRedaction(state, sessionKey, "assistant", rawAssistantText, assistantRedaction);
-  const userText = limitMessageContent(userRedaction.text, maxMessageChars, {
-    role: "user",
-    sessionKey,
-  }, state.diagnosticLogger);
-  const assistantText = limitMessageContent(assistantRedaction.text, maxMessageChars, {
-    role: "assistant",
-    sessionKey,
-  }, state.diagnosticLogger);
+  const prepareMessage = (text: string, role: WritebackMessage["role"]): string => {
+    if (contentType !== "code") {
+      const limit = Math.min(maxMessageChars, MEMORAX_DIALOGUE_MAX_MESSAGE_CHARS);
+      const result = redactBoundedMemoryPayloadText(text, limit);
+      logAutomaticMemoryPayloadRedaction(state, sessionKey, role, text, result);
+      if (result.truncated) {
+        state.diagnosticLogger("memory.automatic_writeback.truncated", {
+          sessionKeyHash: hashText(sessionKey),
+          role,
+          keptChars: countAddTextChars(result.text),
+          maxChars: limit,
+        });
+      }
+      return result.text;
+    }
+    const bound = (value: string) =>
+      limitMessageContent(value, maxMessageChars, { role, sessionKey }, state.diagnosticLogger);
+    const result = redactMemoryPayloadText(bound(text));
+    logAutomaticMemoryPayloadRedaction(state, sessionKey, role, text, result);
+    return bound(result.text);
+  };
+  const userText = prepareMessage(rawUserText, "user");
+  const assistantText = prepareMessage(rawAssistantText, "assistant");
   if (!hasMeaningfulMemoryPayloadText(userText)) return { write: false, skipReason: "user_prompt_empty" };
   if (!hasMeaningfulMemoryPayloadText(assistantText)) return { write: false, skipReason: "assistant_text_empty" };
 
@@ -347,18 +356,18 @@ function automaticMemoryWritebackDecision(
   // Different native Turns can repeat identical QA while running different tools.
   // Keep ordinary QA dedupe unchanged, but do not collapse distinct archives.
   const archiveIdentity = codingTurn && source ? `:turn:${hashText(source.turnId)}` : "";
-  const idempotencyKey = `automatic:${options.client}:${hashText(options.repositoryScope.effectiveUserId)}:${sessionKey}:${hashText(userText)}:${hashText(assistantText)}${archiveIdentity}`;
+  const idempotencyKey = `automatic:${options.client}:${hashText(options.repositoryScope.effectiveUserId)}:${sessionKey}:${hashText(userText)}:${hashText(assistantText)}${contentType === "code" ? "" : `:${contentType}`}${archiveIdentity}`;
   if (hasPendingWriteback(state, idempotencyKey)) return { write: false, skipReason: "duplicate_pending" };
   return {
     write: true,
+    contentType,
     client: options.client,
     sessionKey,
     idempotencyKey,
     helpfulTurn: options.helpfulTurn ? {
       ...options.helpfulTurn,
-      complete: options.helpfulTurn.complete && rawUserText === boundedUserText
-        && rawAssistantText === boundedAssistantText
-        && userText === userRedaction.text && assistantText === assistantRedaction.text,
+      complete: options.helpfulTurn.complete && rawUserText === userText
+        && rawAssistantText === assistantText,
     } : undefined,
     ...(codingTurn ? { codingTurn } : {}),
     messages: [
@@ -440,6 +449,7 @@ async function enqueueAutomaticMemoryWritebackAsync(
       });
       throw new Error("automatic writeback content must be redacted before provider dispatch");
     }
+    const contentType = decision.contentType ?? "code";
     const env = options.env ?? process.env;
     const configResult = memoraxConfigFromEnv(env);
     const parts: CombinedWritebackPart[] = configResult.ok && options.repositoryScope
@@ -447,7 +457,9 @@ async function enqueueAutomaticMemoryWritebackAsync(
         repositoryScope: options.repositoryScope, env,
         readCodingSessionTurn: state.readCodingSessionTurn, diagnosticLogger: state.diagnosticLogger,
       })
-      : memoryWritebackAddParts(decision, env);
+      : contentType === "code"
+        ? memoryWritebackAddParts(decision, env)
+        : [{ idempotencyKey: decision.idempotencyKey, messages: decision.messages }];
     for (const [index, part] of parts.entries()) {
       for (let attempt = 1; attempt <= AUTOMATIC_MEMORY_WRITEBACK_MAX_ATTEMPTS; attempt += 1) {
         const response = await invokeMemoraxMemoryProvider({
@@ -465,7 +477,7 @@ async function enqueueAutomaticMemoryWritebackAsync(
               ? { helpful_evaluations: decision.helpfulEvaluations } : {}),
             idempotencyKey: part.idempotencyKey,
             messages: part.messages,
-            contentType: "code",
+            contentType,
             mode: "default",
             ...(part.chunk ? { chunk: part.chunk } : {}),
           },
