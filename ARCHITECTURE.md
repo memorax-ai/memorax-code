@@ -1762,3 +1762,11 @@ Related documents:
 - [Security policy](SECURITY.md)
 - [Configuration](docs/configuration.md)
 - [Troubleshooting](docs/troubleshooting.md)
+
+### Server-owned Helpful evidence
+
+Search exposes its server-issued `search_id` in CLI output. Coding-session tool-output
+redaction preserves that named UUID while credential redaction takes precedence.
+Automatic Add carries the existing native turns and items. The server owns Search association,
+complete-window reconstruction, evaluation policy, concurrency, and feedback persistence.
+The client does not maintain a separate Helpful registration bridge or evaluation buffer.

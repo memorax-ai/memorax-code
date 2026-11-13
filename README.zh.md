@@ -6,6 +6,8 @@
   </picture>
 </h1>
 
+Search 在结果正文前输出 `search_id`。启用编码会话采集后，自动 Add 的脱敏工具输出保留这个 ID，供服务端重建完整三轮评价窗口。Helpful 评价由服务端控制，客户端已移除 Helpful 专用开关和 `h` 数据。其他敏感内容继续脱敏。
+
 <p align="center">
   <a href="https://trendshift.io/repositories/105791?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-105791" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/105791/daily?language=JavaScript" alt="memorax-ai/memorax-code | Trendshift" width="250" height="55" /></a>
 </p>

@@ -1,6 +1,6 @@
 // Invoked by the server's optional cross-repository contract test.
 import assert from "node:assert/strict";
-import { mkdtemp, rm, appendFile } from "node:fs/promises";
+import { mkdtemp, rm, appendFile, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createMemoryService } from "../../../dist/memory/service.js";
@@ -21,6 +21,7 @@ const env = {
   MEMORAX_CODE_MEMORAX_ENDPOINT: incoming.base_url ?? "http://synthetic.invalid",
   MEMORAX_CODE_CODEX_TRACE_ENABLED: "false",
   MEMORAX_CODE_MEMORY_WRITEBACK_ENABLED: "true",
+  MEMORAX_CODE_CODING_SESSIONS_ENABLED: "true",
   MEMORAX_CODE_MEMORY_WRITEBACK_BUFFER_MAX_TURNS: "8",
   MEMORAX_CODE_MEMORY_WRITEBACK_BUFFER_MAX_AGE_MS: "60000",
 };
@@ -28,13 +29,6 @@ let service;
 const fetchImpl = async (url, init) => {
   const path = new URL(url).pathname, body = JSON.parse(init.body);
   if (path === "/v1/memories/search") return incoming.base_url ? fetch(url, init) : Response.json(searchResponse);
-  if (path === "/memory/turn-context") {
-    assert.equal(init.headers["x-memorax-code-backend-token"], "synthetic-local-token");
-    const value = service.registerHelpfulSearch(body);
-    assert.equal("candidates" in body, false);
-    assert.equal(value.accepted, true);
-    return Response.json(value);
-  }
   assert.equal(path, "/v1/memories/add");
   assert.equal(init.headers.Authorization, "Token synthetic-remote-token");
   requests.push(body);
@@ -50,6 +44,7 @@ service = createMemoryService({ memoraxCodeHome: home, env, fetchImpl,
 });
 try {
   const turns = [];
+  let search;
   for (let i = 0; i < 8; i++) {
     turns.push({ turnId: `turn-${i}`, prompt: `Synthetic question ${i}`, reply: `Synthetic answer ${i}` });
     const transcriptPath = await writeRollout(home, "synthetic-session",
@@ -58,9 +53,18 @@ try {
       turnId: `turn-${i}`, cwd: home, transcriptPath };
     await service.recordTurnStart({ ...command, prompt: turns[i].prompt });
     if (i === 0) {
-      const search = await runMemoryCli(["search", "--query", "synthetic query"], { cwd: home, env, fetchImpl });
+      search = await runMemoryCli(["search", "--query", "synthetic query"], { cwd: home, env, fetchImpl });
       assert.equal(search.ok, true);
-      assert.equal(search.search_id, searchResponse.data.search_id);
+      assert.match(search.search_id, /^[0-9a-f-]{36}$/);
+    }
+    if (search) {
+      const records = (await readFile(transcriptPath, "utf8")).trim().split("\n").map(JSON.parse);
+      const afterUser = records.findIndex(record => record.type === "event_msg" && record.payload.type === "user_message") + 1;
+      records.splice(afterUser, 0,
+        { type: "response_item", payload: { type: "function_call", call_id: "search", name: "exec_command", arguments: JSON.stringify({ cmd: "memorax-cli search synthetic --json" }) } },
+        { type: "response_item", payload: { type: "function_call_output", call_id: "search", output: JSON.stringify(search) } },
+      );
+      await writeFile(transcriptPath, records.map(record => JSON.stringify(record)).join("\n") + "\n");
     }
     const result = await service.writebackTurn({ ...command, lastAssistantMessage: turns[i].reply });
     if (incoming.deferred && i === 0) {
@@ -76,7 +80,7 @@ try {
   }
   await service.drain();
   assert.equal(requests.length, 1);
-  assert.equal(requests[0].h.length, 1);
-  assert.equal("summaries" in requests[0].h[0], false);
+  assert.equal("h" in requests[0], false);
+  assert.equal(requests[0].coding_context.turns.length, 8);
   process.stdout.write(JSON.stringify(requests[0]));
 } finally { service.close(); await rm(home, { recursive: true, force: true }); }

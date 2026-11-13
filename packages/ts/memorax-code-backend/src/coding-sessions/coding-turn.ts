@@ -224,7 +224,7 @@ function prepareItem(
     return argumentsText === undefined ? undefined
       : { type: item.type, ...identity, call_id: callId, name, arguments: argumentsText, ...(namespace ? { namespace } : {}) };
   }
-  const output = redactToolText(item.output, () => onTruncated(0));
+  const output = redactToolText(item.output, () => onTruncated(0), true);
   return output === undefined ? undefined : { type: item.type, ...identity, call_id: callId, output };
 }
 
@@ -232,33 +232,33 @@ function isSearchToolItem(item: ResponseItem): item is Extract<ResponseItem, { t
   return item.type === "web_search_call" || item.type === "tool_search_call" || item.type === "tool_search_output";
 }
 
-function redactToolText(value: string, onTruncated: () => void): string | undefined {
-  const redacted = redactJsonText(value, onTruncated);
+function redactToolText(value: string, onTruncated: () => void, preserveSearchIds = false): string | undefined {
+  const redacted = redactJsonText(value, onTruncated, preserveSearchIds);
   if (redacted.length <= CODING_TURN_TEXT_MAX_CHARS) return redacted;
   onTruncated();
   return undefined;
 }
 
-function redactJsonText(value: string, onTruncated: () => void): string {
+function redactJsonText(value: string, onTruncated: () => void, preserveSearchIds = false): string {
   let parsed: ResponseJsonValue;
   try {
     parsed = JSON.parse(value) as ResponseJsonValue;
   } catch {
     // Native non-JSON text stays text; valid JSON is never redacted as punctuation.
-    return redactSourceText(value, onTruncated);
+    return redactSourceText(value, onTruncated, preserveSearchIds);
   }
-  const serialized = JSON.stringify(redactToolJson(parsed, onTruncated));
+  const serialized = JSON.stringify(redactToolJson(parsed, onTruncated, preserveSearchIds));
   // Discarded duplicate values and numeric parsing must not bypass raw redaction.
   return value.length <= CODING_TURN_TEXT_MAX_CHARS && JSON.stringify(parsed) === serialized
-    && redactSourceText(value, () => {}) === value ? value : serialized;
+    && redactSourceText(value, () => {}, preserveSearchIds) === value ? value : serialized;
 }
 
-function redactToolJson(value: ResponseJsonValue, onTruncated: (fieldIndex: number) => void): ResponseJsonValue {
+function redactToolJson(value: ResponseJsonValue, onTruncated: (fieldIndex: number) => void, preserveSearchIds = false): ResponseJsonValue {
   let fieldIndex = 0;
   const text = (value: string, structured = false): string => {
     const index = fieldIndex++;
-    const redacted = structured ? redactJsonText(value, () => onTruncated(index))
-      : redactSourceText(value, () => onTruncated(index));
+    const redacted = structured ? redactJsonText(value, () => onTruncated(index), preserveSearchIds)
+      : redactSourceText(value, () => onTruncated(index), preserveSearchIds);
     if (redacted.length > CODING_TURN_TEXT_MAX_CHARS) onTruncated(index);
     return redacted;
   };
@@ -275,6 +275,8 @@ function redactToolJson(value: ResponseJsonValue, onTruncated: (fieldIndex: numb
         return "[REDACTED:CREDENTIAL]";
       }
     }
+    if (preserveSearchIds && key === "search_id" && typeof item === "string"
+      && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(item)) return item;
     if (typeof item === "string") return text(item, true);
     if (typeof item === "number") {
       // Parsing large integer literals can turn their digits into exponent notation.
@@ -300,9 +302,9 @@ function toolJsonStringsFit(value: ResponseJsonValue): boolean {
   return value === null || typeof value !== "object" || Object.values(value).every(toolJsonStringsFit);
 }
 
-function redactSourceText(value: string, onTruncated: () => void): string {
+function redactSourceText(value: string, onTruncated: () => void, preserveSearchIds = false): string {
   const withoutHome = redactHomePath(omitBinaryText(value));
-  const text = redactMemoryPayloadText(withoutHome).text;
+  const text = redactMemoryPayloadText(withoutHome, { preserveSearchIds }).text;
   const bounded = truncateText(text);
   if (bounded.length < text.length) onTruncated();
   return bounded;

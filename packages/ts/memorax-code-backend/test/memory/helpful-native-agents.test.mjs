@@ -14,13 +14,12 @@ const digest = text => createHash("sha256").update(text).digest("hex");
 
 for (const captureCodingTurns of [false, true]) {
 for (const client of ["codex", "claude-code", "codebuddy", "workbuddy", "dsh", "opencode", "cursor", "trae"]) {
-  test(`${client}: native authority -> service -> Add Helpful attachment (coding context=${captureCodingTurns})`, async (t) => {
+  test(`${client}: native authority -> service -> Add coding context (coding context=${captureCodingTurns})`, async (t) => {
     const home = await mkdtemp(join(tmpdir(), "helpful-native-"));
     t.after(() => rm(home, { recursive: true, force: true }));
     const database = client === "cursor" ? await databaseFixture() : undefined;
     if (database) t.after(() => database.cleanup());
     const sessionId = database?.sessionId ?? randomUUID(), sent = [], records = [];
-    const searchId = randomUUID();
     const env = {
       MEMORAX_CODE_HOME: home, MEMORAX_CODE_MEMORAX_API_KEY: "synthetic",
       MEMORAX_CODE_MEMORAX_USER_ID: "synthetic", MEMORAX_CODE_MEMORAX_ENDPOINT: "http://synthetic.invalid",
@@ -107,13 +106,7 @@ for (const client of ["codex", "claude-code", "codebuddy", "workbuddy", "dsh", "
         start = { ...base, turnId };
         end = { ...start, lastAssistantMessage: answer };
       }
-      const started = await service.recordTurnStart(start);
-      if (i === 1) {
-        assert.equal(service.registerHelpfulSearch({
-          version: 1, client, sessionId, clientTurnId: started.claudeTurnKey ?? turnId,
-          search_id: searchId, context_turns_k: 2,
-        }).accepted, true);
-      }
+      await service.recordTurnStart(start);
       await afterStart?.();
       const completed = await service.writebackTurn(end);
       assert.equal(completed.scheduled, true, JSON.stringify(completed));
@@ -128,20 +121,7 @@ for (const client of ["codex", "claude-code", "codebuddy", "workbuddy", "dsh", "
     } else {
       assert.equal(sent[0].coding_context, undefined);
     }
-    if (client === "trae") {
-      assert.equal(sent[0].h, undefined, "no native ordinal: do not invent continuity");
-    } else {
-      const [evaluation] = sent[0].h;
-      assert.equal(evaluation.search_id, searchId);
-      assert.equal(evaluation.client, client);
-      assert.equal(evaluation.turns.length, 3);
-      assert.equal(evaluation.turns[2].assistant_message, "");
-      assert.match(evaluation.turns[0].user_message, new RegExp(`Synthetic ${client} question 1`));
-      if (client === "claude-code") {
-        assert.equal(evaluation.source_turn_id, "u1");
-        assert.deepEqual(evaluation.turns.map(turn => turn.turn_id), ["u1", "u2", "u3"]);
-      }
-    }
+    assert.equal("h" in sent[0], false);
   });
 }
 }

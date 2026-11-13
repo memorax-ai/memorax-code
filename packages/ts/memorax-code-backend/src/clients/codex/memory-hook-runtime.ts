@@ -270,7 +270,6 @@ export function createCodexMemoryHookRuntime(options: CodexMemoryHookRuntimeOpti
           return closing ? { ok: false, reason: "config_missing", error: "runtime closed" } : resolved;
         },
         userText: rollout.turn.userPrompt,
-        sessionTurnIndex,
         assistantText: rollout.turn.assistantReply,
         userTimestamp: rollout.turn.userTimestamp,
         assistantTimestamp: rollout.turn.assistantTimestamp,

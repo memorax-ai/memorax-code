@@ -173,7 +173,6 @@ test("harness completion only attaches matching coding data when capture is enab
     try {
       assert.deepEqual(await runtime.completeTurn({
         sessionId: "session", clientTurnId: "turn",
-        sessionTurnIndex: 1,
         userText: "Keep the matching QA.", assistantText: "Capture remains optional.",
         searchAssistantText: "Final answer for search guidance.",
         codingTurn,
@@ -181,12 +180,10 @@ test("harness completion only attaches matching coding data when capture is enab
       }), { scheduled: true, metadataDisposition: "absent" });
       assert.equal(writebacks.length, 1);
       assert.strictEqual(writebacks[0].codingTurn, captureCodingTurns ? codingTurn : undefined);
-      assert.equal(writebacks[0].helpfulTurn.index, 1);
       assert.equal(writebacks[0].assistantText, "Capture remains optional.");
       assert.deepEqual(materialized, [{
         key: { client: "codex", sessionId: "session", clientTurnId: "turn" },
         repositoryScope: scope, userText: "Keep the matching QA.",
-        sessionTurnIndex: 1,
         assistantText: "Final answer for search guidance.",
       }]);
     } finally { runtime.close(); }
@@ -216,17 +213,14 @@ test("harness native archive identity is distinct only for correlated Claude com
         const accepted = writebacks.at(-1);
         assert.strictEqual(accepted.codingTurn, client === "claude-code" && Object.keys(mismatch).length === 0 ? codingTurn : undefined);
         assert.equal("nativeTurnId" in accepted, false, "local correlation must not become an Add field");
-        assert.equal(accepted.helpfulTurn.turnId, client === "claude-code" ? "native-user-uuid" : "start-occurrence");
         assert.equal(materialized.at(-1).key.clientTurnId, "start-occurrence");
       }
       if (client === "claude-code") {
         await runtime.completeTurn({
-          sessionId: "session", clientTurnId: "local-only-start", sessionTurnIndex: 1,
+          sessionId: "session", clientTurnId: "local-only-start",
           userText: "Keep valid QA without an archive.", assistantText: "Native identity was unavailable.",
           resolveRepositoryMemory: async () => ({ ok: true, memory: { config: {}, scope } }),
         });
-        assert.equal(writebacks.at(-1).helpfulTurn.complete, false);
-        assert.equal(writebacks.at(-1).helpfulTurn.turnId, "");
       }
     } finally { runtime.close(); }
   }

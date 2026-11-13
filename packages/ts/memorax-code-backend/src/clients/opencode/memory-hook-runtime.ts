@@ -162,7 +162,6 @@ export function createOpenCodeMemoryHookRuntime(
       ), options.diagnosticLogger);
       const codingSessionTurn = options.captureCodingTurns ? openCodeCodingSessionTurn(command.messages, command) : undefined;
       const writeback = await memory.completeTurn({
-        sessionTurnIndex: materialized.turn.sessionTurnIndex,
         sessionId: command.sessionId,
         clientTurnId: command.userMessageId,
         metadata: entry,

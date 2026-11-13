@@ -1,9 +1,5 @@
 import { createAutomaticMemoryWritebackRuntime } from "./automatic-writeback.js";
-import { createHelpfulBudget, helpfulSettings } from "./helpful.js";
-import { isRecord } from "../shared/record.js";
-import { memoraxConfigFromEnv } from "../provider/memorax/config.js";
-import { codingSessionsEnabled, loadMemoraxCodeConfig, defaultMemoraxCodeHome } from "../config/memorax-code.js";
-import type { MemoryTurnKey } from "./turn-coordinator.js";
+import { codingSessionsEnabled, loadMemoraxCodeConfig } from "../config/memorax-code.js";
 import { readCodingSessionSourceTurn } from "./coding-session-source.js";
 import { recordWritebackRejection } from "./background-diagnostics.js";
 import {
@@ -60,7 +56,6 @@ export type MemoryService = {
   recordTurnStart(command: TurnStartCommand): Promise<MemoryHookTurnStartResult>;
   evaluateSearchGuidance(command: TurnStartCommand): ReturnType<MemorySearchGuidanceRuntime["evaluate"]>;
   searchGuidanceStatus(): { enabled: boolean };
-  registerHelpfulSearch(body: unknown): { accepted: boolean };
   recordPreCompact(command: CursorPreCompactCommand): Promise<CursorMemoryHookPreCompactResult>;
   writebackTurn(command: WritebackCommand): Promise<MemoryHookWritebackResult>;
   drain(): Promise<void>;
@@ -71,23 +66,12 @@ export function createMemoryService(options: MemoryServiceOptions = {}): MemoryS
   const env = options.env ?? process.env;
   const memoraxCodeHome = options.memoraxCodeHome ?? env.MEMORAX_CODE_HOME?.trim();
   const searchGuidance = createMemorySearchGuidanceRuntime(options);
-  const helpfulHome = options.memoraxCodeHome ?? defaultMemoraxCodeHome(options.env);
-  const helpfulBudget = createHelpfulBudget();
-  const helpfulEnabled = () => {
-    const enabled = helpfulSettings(helpfulHome).enabled;
-    if (!enabled) {
-      turnCoordinator.clearHelpful();
-      automaticWriteback.clearHelpful();
-    }
-    return enabled;
-  };
   const pendingQuotaNotice = createPendingQuotaNoticeRuntime({
     claimQuotaNotice: options.claimQuotaNotice,
     diagnosticLogger: options.diagnosticLogger,
     env: options.env,
   });
   const automaticWriteback = createAutomaticMemoryWritebackRuntime({
-    helpfulEnabled,
     memoraxCodeHome,
     diagnosticLogger: options.diagnosticLogger,
     queueQuotaNotice: pendingQuotaNotice.queue,
@@ -96,22 +80,12 @@ export function createMemoryService(options: MemoryServiceOptions = {}): MemoryS
   const fileConfig = loadMemoraxCodeConfig(memoraxCodeHome);
   const captureCodingTurns = codingSessionsEnabled(env, fileConfig);
   const repositoryMemorySession = createRepositoryMemorySessionRuntime({
-    onScopeUpgrade(upgrade) {
-      automaticWriteback.discardForScopeUpgrade(upgrade);
-    },
+    onScopeUpgrade: automaticWriteback.discardForScopeUpgrade,
   });
   const turnCoordinator = createMemoryTurnCoordinator({
     automaticWriteback: automaticWriteback.enqueue,
-    onTurnStarted() {
-      helpfulEnabled();
-    },
-    onTurnMaterialized(turn) {
-      searchGuidance.completeTurn(turn);
-      helpfulEnabled();
-    },
-    onTurnDiscarded(key, reason) {
-      searchGuidance.discardTurn(key, reason);
-    },
+    onTurnMaterialized: searchGuidance.completeTurn,
+    onTurnDiscarded: searchGuidance.discardTurn,
     now: options.now,
     ttlMs: options.ttlMs,
     maxEntries: options.maxEntries,
@@ -199,29 +173,6 @@ export function createMemoryService(options: MemoryServiceOptions = {}): MemoryS
   }
   let closed = false;
   return {
-    registerHelpfulSearch(body) {
-      if (!isRecord(body)
-        || body.version !== 1
-        || typeof body.client !== "string"
-        || typeof body.sessionId !== "string"
-        || typeof body.clientTurnId !== "string") {
-        return { accepted: false };
-      }
-      const turn = turnCoordinator.getTurn(body as MemoryTurnKey);
-      const config = memoraxConfigFromEnv(options.env, loadMemoraxCodeConfig(helpfulHome));
-      if (closed || !config.ok || !helpfulEnabled() || !turn?.repositoryScope || !turn.helpfulSearches) {
-        return { accepted: false };
-      }
-      if (turn.helpfulSearches.some(search => search.search_id === body.search_id)) {
-        return { accepted: false };
-      }
-      const search = helpfulBudget.reserve(body.search_id, body.context_turns_k);
-      if (!search) {
-        return { accepted: false };
-      }
-      turn.helpfulSearches.push(search);
-      return { accepted: true };
-    },
     async evaluateSearchGuidance(command) {
       if (command.client !== "claude-code") return await searchGuidance.evaluate(command);
       const key = claudeHook.searchGuidanceTurnKey(command);

@@ -1742,3 +1742,12 @@ memorax-code-qoder status --json
 
 The status commands do not print the MemoraX API key or Backend token.
 
+
+## Server-side Helpful evaluation
+
+The server derives Helpful evaluation windows from automatic Add's `coding_context`.
+The existing `coding_sessions.enabled` setting controls whether that attachment is available.
+There is no client Helpful switch or window-size configuration. Search returns `search_id`
+before its result body, and tool-output redaction preserves valid UUID values under that exact key.
+User messages, tool arguments, credentials, and unrelated identifiers retain their existing redaction.
+The server accepts only complete same-batch windows and may skip incomplete or truncated evidence.

@@ -72,7 +72,8 @@ test("eight reused Claude prompt IDs retain distinct native turns and the existi
   assert.equal(run.bodies.length, 1);
   const body = run.bodies[0];
   assert.equal(body.messages.length, 16);
-  assert.equal(body.content_type, "code");
+  assert.equal(body.content_type, "auto");
+  assert.equal(body.chunk, undefined);
   assert.equal(body.async_mode, true);
   assert.deepEqual(body.coding_context.turns.map(t => [t.turn_id, t.turn_index]),
     Array.from({ length: 8 }, (_, i) => [`user-${i + 1}`, i + 1]));

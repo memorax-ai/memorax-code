@@ -1,5 +1,7 @@
 <!-- Shared behavior is mirrored in README.zh.md. -->
 
+Search prints its `search_id` before the result body. With coding-session collection enabled, automatic Add includes this ID in redacted tool output so the server can evaluate complete three-turn windows. Helpful evaluation is controlled by the server. The client has no Helpful-specific switch or `h` payload. Other sensitive content continues to be redacted.
+
 <h1 align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/memorax-code-lockup-dark.svg">

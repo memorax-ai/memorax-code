@@ -108,7 +108,6 @@ type MemoraxSearchPayload = {
 };
 
 type MemoraxAddPayload = {
-  h?: unknown[];
   messages: Array<{ role: "user" | "assistant"; content: MemoraxMessageContent; timestamp: number }>;
   user_id: string;
   memory_output_language: "zh" | "en";
@@ -494,8 +493,6 @@ function buildMemoraxAddPayload(
   const scopeKind = repositoryMemoryScopeKind(repositoryScope);
   return {
     messages: stamped,
-    ...(Array.isArray(context.helpful_evaluations) && context.helpful_evaluations.length
-      ? { h: context.helpful_evaluations } : {}),
     user_id: repositoryScope.effectiveUserId,
     memory_output_language: config.memoryOutputLanguage ?? MEMORAX_DEFAULT_MEMORY_OUTPUT_LANGUAGE,
     ...(options.mode ? { mode: options.mode } : {}),

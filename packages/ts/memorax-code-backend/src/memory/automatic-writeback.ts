@@ -48,7 +48,6 @@ import {
 } from "./payload-redaction.js";
 import type { MemoraxQuotaSnapshot } from "../provider/memorax/quota.js";
 import { parseNativeMessageTimestamp } from "../shared/message-time.js";
-import { helpfulSettings, type HelpfulTurn, type HelpfulEvaluation } from "./helpful.js";
 import { countAddTextChars, MEMORAX_DIALOGUE_MAX_MESSAGE_CHARS } from "../provider/memorax/add-limits.js";
 
 export type AutomaticMemoryWritebackClient = "codex" | "claude-code" | "opencode" | "dsh" | "codebuddy" | "workbuddy" | "trae" | "cursor" | "qoder";
@@ -61,7 +60,6 @@ export type AutomaticMemoryWritebackTiming = {
 };
 
 export type AutomaticMemoryWritebackOptions = AutomaticMemoryWritebackTiming & {
-  helpfulTurn?: HelpfulTurn;
   client: AutomaticMemoryWritebackClient;
   sessionKey?: string;
   userText?: string;
@@ -79,8 +77,6 @@ export type AutomaticMemoryWritebackOptions = AutomaticMemoryWritebackTiming & {
 };
 
 type AutomaticMemoryWritebackDecision = {
-  helpfulTurn?: HelpfulTurn;
-  helpfulEvaluations?: HelpfulEvaluation[];
   contentType?: "auto" | "work" | "code" | "dialogue";
   client: AutomaticMemoryWritebackClient;
   sessionKey: string;
@@ -112,7 +108,6 @@ export type AutomaticMemoryWritebackEnqueue = (
 ) => AutomaticMemoryWritebackEnqueueResult;
 
 export type AutomaticMemoryWritebackRuntime = {
-  clearHelpful(): void;
   enqueue: AutomaticMemoryWritebackEnqueue;
   discardForScopeUpgrade(upgrade: RepositoryMemorySessionScopeUpgrade): number;
   drain(): Promise<void>;
@@ -120,7 +115,6 @@ export type AutomaticMemoryWritebackRuntime = {
 };
 
 export type AutomaticMemoryWritebackRuntimeOptions = {
-  helpfulEnabled?: () => boolean;
   memoraxCodeHome?: string;
   diagnosticLogger?: MemoryDiagnosticLogger;
   queueQuotaNotice?: (config: MemoraxAdapterConfig, quota: MemoraxQuotaSnapshot) => void;
@@ -128,7 +122,6 @@ export type AutomaticMemoryWritebackRuntimeOptions = {
 };
 
 type AutomaticMemoryWritebackState = {
-  helpfulEnabled: () => boolean;
   memoraxCodeHome?: string;
   diagnosticLogger: MemoryDiagnosticLogger;
   queueQuotaNotice?: (config: MemoraxAdapterConfig, quota: MemoraxQuotaSnapshot) => void;
@@ -154,7 +147,6 @@ export function createAutomaticMemoryWritebackRuntime(
   options: AutomaticMemoryWritebackRuntimeOptions = {},
 ): AutomaticMemoryWritebackRuntime {
   const state: AutomaticMemoryWritebackState = {
-    helpfulEnabled: options.helpfulEnabled ?? (() => helpfulSettings(options.memoraxCodeHome).enabled),
     memoraxCodeHome: options.memoraxCodeHome,
     diagnosticLogger: options.diagnosticLogger ?? (() => {}),
     queueQuotaNotice: options.queueQuotaNotice,
@@ -165,7 +157,6 @@ export function createAutomaticMemoryWritebackRuntime(
     inFlight: new Set(),
   };
   return {
-    clearHelpful() { state.writebackBuffer.clearHelpful(); },
     enqueue(options) {
       return enqueueAutomaticMemoryWritebackForRuntime(state, options);
     },
@@ -230,7 +221,6 @@ function enqueueAutomaticMemoryWritebackForRuntime(
         hasPendingWriteback: (idempotencyKey) => hasPendingWriteback(state, idempotencyKey),
         reservePendingWritebacks: (idempotencyKeys) => reservePendingWritebacks(state, idempotencyKeys),
         hashText,
-        helpfulEnabled: state.helpfulEnabled,
       });
       return { accepted: true };
     }
@@ -364,11 +354,6 @@ function automaticMemoryWritebackDecision(
     client: options.client,
     sessionKey,
     idempotencyKey,
-    helpfulTurn: options.helpfulTurn ? {
-      ...options.helpfulTurn,
-      complete: options.helpfulTurn.complete && rawUserText === userText
-        && rawAssistantText === assistantText,
-    } : undefined,
     ...(codingTurn ? { codingTurn } : {}),
     messages: [
       {
@@ -473,8 +458,6 @@ async function enqueueAutomaticMemoryWritebackAsync(
           operation: "writeback",
           dispatch: "async_best_effort",
           context: {
-            ...(index === 0 && state.helpfulEnabled() && decision.helpfulEvaluations?.length
-              ? { helpful_evaluations: decision.helpfulEvaluations } : {}),
             idempotencyKey: part.idempotencyKey,
             messages: part.messages,
             contentType,

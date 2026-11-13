@@ -269,7 +269,8 @@ for (const codingSessionsEnabled of [true, false]) {
       assert.equal(requests[0].url, "http://memorax.test/v1/memories/add");
       const body = requests[0].body;
       assert.equal(body.session_id, sessionId);
-      assert.equal(body.content_type, "code");
+      assert.equal(body.content_type, "auto");
+      assert.equal(body.chunk, undefined);
       assert.equal(body.async_mode, true);
       assert.deepEqual(body.messages.map(({ role, content }) => ({ role, content })), expectedMessages);
       assert.doesNotMatch(JSON.stringify(body), /Hook diagnostic|Unselected tool output/);
@@ -346,7 +347,7 @@ test("memory Hook HTTP routes reject invalid commands before dispatch and forwar
   }
 });
 
-test("turn-context is the only Helpful registration route", async () => {
+test("removed Helpful registration routes return 404", async () => {
   const calls = [];
   const dependencies = {
     memoryService: {
@@ -374,9 +375,8 @@ test("turn-context is the only Helpful registration route", async () => {
       headers: { "content-type": "application/json" },
       body: JSON.stringify(body),
     });
-    assert.equal(accepted.status, 200);
-    assert.deepEqual(await accepted.json(), { accepted: true });
-    assert.deepEqual(calls, [body]);
+    assert.equal(accepted.status, 404);
+    assert.deepEqual(calls, []);
 
     const legacy = await fetch(`${url}/memory/helpful-search`, {
       method: "POST",
@@ -384,7 +384,7 @@ test("turn-context is the only Helpful registration route", async () => {
       body: JSON.stringify(body),
     });
     assert.equal(legacy.status, 404);
-    assert.equal(calls.length, 1);
+    assert.equal(calls.length, 0);
   } finally {
     await new Promise((resolve) => server.close(resolve));
   }
