@@ -417,12 +417,9 @@ async function enqueueAutomaticMemoryWritebackAsync(
           sessionId: decision.sessionKey,
           prompt: part.messages.find((message) => message.role === "user")?.content ?? "",
         }, {
-          provider_family: "memory",
           provider_id: "memory.memorax",
-          transport: "external_http",
           slot: "state_context",
           operation: "writeback",
-          dispatch: "async_best_effort",
           context: {
             idempotencyKey: part.idempotencyKey,
             messages: part.messages,

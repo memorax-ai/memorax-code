@@ -11,6 +11,7 @@ import { runCursorRepoMemoryJob } from "../src/native-repo-memory.mjs";
 
 const runtimeRoot = dirname(dirname(fileURLToPath(import.meta.url)));
 const commonRoot = join(runtimeRoot, "memorax-code-adapter-common", "src");
+const { readStdinJson } = await import(pathToFileURL(join(commonRoot, "config-utils.mjs")).href);
 const { resolveBackendConnection } = await import(pathToFileURL(join(commonRoot, "backend-connection.mjs")).href);
 const { postBackendCommand } = await import(pathToFileURL(join(commonRoot, "backend-command.mjs")).href);
 const { ensureBackendAvailable, DEFAULT_ENSURE_BACKEND_START_TIMEOUT_MS } = await import(pathToFileURL(join(commonRoot, "hooks", "ensure-backend-runner.mjs")).href);
@@ -28,7 +29,7 @@ const { isRepoMemoryJobWorker } = await import(pathToFileURL(join(commonRoot, "r
 
 if (isRepoMemoryJobWorker()) process.exit(0);
 
-const input = await readJsonStdin();
+const input = await readStdinJson();
 const event = input.hook_event_name;
 // Cursor documents `session_id` for sessionStart/sessionEnd and
 // `conversation_id` in the common Hook fields. Treat them as aliases so a
@@ -203,16 +204,6 @@ async function post(path, body, timeoutMs = 12_000) {
     debug(error);
     return undefined;
   }
-}
-
-async function readJsonStdin() {
-  try {
-    let text = "";
-    for await (const chunk of process.stdin.setEncoding("utf8")) text += chunk;
-    // Cursor's Windows PowerShell pipeline can prefix Hook JSON with a UTF-8 BOM.
-    const value = JSON.parse(text.replace(/^\ufeff/, ""));
-    return isRecord(value) ? value : {};
-  } catch { return {}; }
 }
 
 async function readRecord(path) {

@@ -178,8 +178,11 @@ the owner of their behavior.
 - Backend lifecycle may load adapter configuration or installers through
   lifecycle participants. Request-time memory processing must not depend on
   plugin installation or install-watchdog behavior.
-- The npm layer locates staged entrypoints. `scripts` owns how source is
-  materialized into that staged layout.
+- The npm layer locates staged entrypoints. Its Windows CLI and npm wrappers
+  and the Backend use the shim resolver in
+  `adapter-common/src/windows-cli-invocation.mjs`. Hooks that receive JSON on
+  stdin decode it with `adapter-common/src/config-utils.mjs` before dispatch.
+  `scripts` owns how source is materialized into the staged layout.
 - The canonical user-facing `memorax-code` skill lives in the Codex adapter.
   Packaging materializes the Claude Code, DSH, OpenCode, CodeBuddy, Trae, Cursor, and Qoder
   artifacts from that source; do not maintain independent skill copies.
@@ -1077,8 +1080,7 @@ src/
     http/
 ```
 
-The source root also contains a small, tested set of stable compiled
-entrypoints and compatibility facades. It is not another implementation area.
+The source root contains the compiled entrypoints and server facade listed below.
 
 ### 4.3 Capability ownership
 
@@ -1112,9 +1114,6 @@ entrypoints and compatibility facades. It is not another implementation area.
 | `user-profile.ts` | Global User Profile helper process entrypoint (`$MEMORAX_CODE_HOME/personal-memory`) |
 | `service-entrypoint.ts` | Guarded managed-child-process entrypoint |
 | `server.ts` | `memorax-code-backend` executable and stable `createBackendServer` export facade |
-| `codex-adapter-lifecycle.ts` | Compatibility re-export of the Codex lifecycle participant |
-| `jsonl-append.ts` | Compatibility re-export of the shared JSONL primitive |
-| `windows-cli-invocation.ts` | Compatibility re-export of the shared Windows invocation primitive |
 
 The exact root allowlist is enforced by the
 [Backend source boundary test](packages/ts/memorax-code-backend/test/architecture/source-boundaries.test.mjs).
@@ -1171,10 +1170,10 @@ multiple directories does not automatically belong in `shared`.
 | Contract | Location | Enforces | Inspect or update when |
 | --- | --- | --- | --- |
 | Backend source boundaries | `packages/ts/memorax-code-backend/test/architecture/source-boundaries.test.mjs` | Root facade allowlist, discovered client-runtime coverage, selected direct forbidden imports including shared harness and lifecycle-report neutrality, lifecycle delegation, and an acyclic relative-import graph | Adding a client or root surface, crossing capability boundaries, or changing a composition root |
-| Local-only trace boundary | `scripts/check-local-trace-only.mjs` and its tests | Reviewed network-capable production modules, trace-core and diagnostic-storage isolation, unreviewed trace-aware outbound bridges, and staged artifact/symlink containment | Moving or adding network code, trace-aware outbound code, or staged paths |
+| Local-only trace boundary | `scripts/check-local-trace-only.mjs` and its tests | Existence of reviewed network sources, network-capable production modules, trace-core and diagnostic-storage isolation, unreviewed trace-aware outbound bridges, and staged artifact/symlink containment | Moving or adding network code, trace-aware outbound code, or staged paths |
 | Package shape | npm package tests and package-build/check scripts | Executable wrappers, staged runtime layout, canonical source mapping, compatibility paths, and artifact allowlists | Changing entrypoints, packaging sources, materialization, or layout |
 | Harness integration coverage | `packages/npm/memorax-code/test/harness-coverage.test.mjs` | Discovered adapter packages match Backend client directories; runtime trees and the canonical Skill have npm source mappings; `make test` reaches every adapter suite and the independent common and shared Skill suites | Adding a harness, changing adapter directory layout, source mapping, or test recipes |
-| Documentation contract | `scripts/check-docs.mjs` and its tests | Relative file targets in registered documentation, personal absolute paths, and shipped-document consistency | Adding a root document or changing document/package layout |
+| Documentation contract | `scripts/check-docs.mjs` and its tests | Lifecycle client coverage in both READMEs, architecture and security guides, relative file targets, personal absolute paths, and shipped-document consistency | Adding a client or changing document/package layout |
 | Platform-specific consumers | Repository scripts and platform harnesses | Explicit test paths, test-name patterns, and platform lifecycle scenarios | Moving, splitting, or renaming tests or platform entrypoints |
 
 The forbidden-import rules are targeted direct-import checks for named

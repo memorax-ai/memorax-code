@@ -7,15 +7,12 @@ import { fileURLToPath } from "node:url";
 const backendRoot = fileURLToPath(new URL("../..", import.meta.url));
 const backendSrc = join(backendRoot, "src");
 const backendRootFacades = [
-  "codex-adapter-lifecycle.ts",
-  "jsonl-append.ts",
   "memorax-cli.ts",
   "memorax-code.ts",
   "repo-memory.ts",
   "server.ts",
   "service-entrypoint.ts",
   "user-profile.ts",
-  "windows-cli-invocation.ts",
 ];
 const importPatterns = [
   /\bimport\s+(?:type\s+)?[\s\S]*?\s+from\s+["']([^"']+)["']/g,

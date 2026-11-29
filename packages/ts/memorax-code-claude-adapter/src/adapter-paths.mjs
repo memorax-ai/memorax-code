@@ -1,17 +1,18 @@
 import { homedir, tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { DEFAULT_BACKEND_URL } from "../../memorax-code-adapter-common/src/backend-connection.mjs";
+import { stringOption } from "../../memorax-code-adapter-common/src/config-utils.mjs";
 
 export const RUNTIME = "claude-code";
 export { DEFAULT_BACKEND_URL };
 export const DEFAULT_TOKEN_ENV = "MEMORAX_CODE_BACKEND_TOKEN";
 
 export function defaultClaudeHome(env = process.env) {
-  return env.CLAUDE_CONFIG_DIR || env.CLAUDE_HOME || join(homedir(), ".claude");
+  return resolve(stringOption(env.CLAUDE_CONFIG_DIR) ?? stringOption(env.CLAUDE_HOME) ?? join(homedir(), ".claude"));
 }
 
 export function defaultMemoraxCodeHome(env = process.env) {
-  return env.MEMORAX_CODE_HOME || join(homedir(), ".memorax-code");
+  return resolve(stringOption(env.MEMORAX_CODE_HOME) ?? join(homedir(), ".memorax-code"));
 }
 
 export function adapterStatePath(memoraxCodeHome, runtime = RUNTIME) {

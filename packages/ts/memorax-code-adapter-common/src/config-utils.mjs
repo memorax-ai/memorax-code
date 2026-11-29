@@ -18,6 +18,7 @@ import {
 } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { performance } from "node:perf_hooks";
+import { StringDecoder } from "node:string_decoder";
 import { ensurePrivateDirectory } from "./runtime-record.mjs";
 import { withWindowsDirectoryRetry } from "./windows-directory-retry.mjs";
 
@@ -50,19 +51,25 @@ export function readJsonValue(path) {
 
 export async function readStdinJson() {
   const injected = globalThis[HOOK_INPUT_SYMBOL];
-  if (injected && typeof injected === "object" && !Array.isArray(injected)) return injected;
+  if (isRecord(injected)) return injected;
+  const decoder = new StringDecoder("utf8");
   let text = "";
-  for await (const chunk of process.stdin) text += chunk;
-  if (!text.trim()) return {};
+  for await (const chunk of process.stdin) text += decoder.write(chunk);
+  text += decoder.end();
   try {
-    return JSON.parse(text);
+    const parsed = JSON.parse(text.replace(/^\ufeff/, ""));
+    return isRecord(parsed) ? parsed : {};
   } catch {
     return {};
   }
 }
 
+function isRecord(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
 export function injectClientHookInput(input) {
-  if (!input || typeof input !== "object" || Array.isArray(input)) {
+  if (!isRecord(input)) {
     throw new TypeError("client Hook input must be an object");
   }
   globalThis[HOOK_INPUT_SYMBOL] = input;

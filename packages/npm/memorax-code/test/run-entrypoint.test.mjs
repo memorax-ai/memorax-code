@@ -9,8 +9,8 @@ import { pathToFileURL } from "node:url";
 const fixtureRoot = await mkdtemp(join(tmpdir(), "memorax-code-entrypoint-module-"));
 after(() => rm(fixtureRoot, { recursive: true, force: true }));
 const libRoot = join(fixtureRoot, "lib");
-const commonRoot = join(libRoot, "memorax-code-adapter-common", "src", "clients");
-await mkdir(commonRoot, { recursive: true });
+const commonRoot = join(libRoot, "memorax-code-adapter-common", "src");
+await mkdir(join(commonRoot, "clients"), { recursive: true });
 for (const name of [
   "run-entrypoint", "node-version", "npm-invocation", "resolve-claude-command",
   "resolve-codex-command", "resolve-codebuddy-command", "vscode-extension-command",
@@ -18,10 +18,9 @@ for (const name of [
 ]) {
   await copyFile(new URL(`../lib/${name}.mjs`, import.meta.url), join(libRoot, `${name}.mjs`));
 }
-await copyFile(
-  new URL("../../../ts/memorax-code-adapter-common/src/clients/codebuddy-command.mjs", import.meta.url),
-  join(commonRoot, "codebuddy-command.mjs"),
-);
+for (const name of ["clients/codebuddy-command.mjs", "windows-cli-invocation.mjs"]) {
+  await copyFile(new URL(`../../../ts/memorax-code-adapter-common/src/${name}`, import.meta.url), join(commonRoot, name));
+}
 const {
   ensureClaudeMarketplaceEnv,
   ensureInstallWatchdogEnv,

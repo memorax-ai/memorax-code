@@ -45,12 +45,9 @@ export type {
 export type { MemoraxQuotaSnapshot } from "./quota.js";
 
 export type MemoraxSlotInvocationRequest = {
-  provider_family?: string;
   provider_id?: string;
-  transport?: string;
   slot?: string;
   operation: string;
-  dispatch?: string;
   query?: string;
   content?: string;
   context?: unknown;

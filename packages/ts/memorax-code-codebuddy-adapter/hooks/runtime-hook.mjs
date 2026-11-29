@@ -12,6 +12,7 @@ import { writeCodeBuddyRuntimeObservation } from "../src/runtime-observation.mjs
 
 const pluginRoot = dirname(dirname(fileURLToPath(import.meta.url)));
 const commonRoot = resolveCommonSourceRoot(pluginRoot);
+const { readStdinJson } = await import(pathToFileURL(join(commonRoot, "config-utils.mjs")).href);
 const { codeBuddyMetadataClient, defaultCodeBuddyHome, defaultWorkBuddyHome, readCodeBuddyPackageMetadata } = await import(pathToFileURL(join(commonRoot, "clients", "codebuddy-command.mjs")).href);
 const { scheduleMissingRepoMemoryBuild } = await import(pathToFileURL(join(commonRoot, "repo-memory", "repo-memory-auto-build.mjs")).href);
 const { isRepoMemoryJobWorker } = await import(pathToFileURL(join(commonRoot, "repo-memory", "repo-memory-job-context.mjs")).href);
@@ -34,10 +35,10 @@ if (isRepoMemoryJobWorker()) process.exit(0);
 const MEMORY_SKILL_INVOCATION = "the `memorax-code` skill";
 const REMINDER_TRACE_TIMEOUT_MS = 1000;
 
-const input = await readJsonStdin();
-const event = stringValue(input?.hook_event_name) ?? stringValue(input?.hookEventName);
-const sessionId = stringValue(input?.session_id) ?? stringValue(input?.sessionId);
-const transcriptPath = stringValue(input?.transcript_path) ?? stringValue(input?.transcriptPath);
+const input = await readStdinJson();
+const event = stringValue(input.hook_event_name) ?? stringValue(input.hookEventName);
+const sessionId = stringValue(input.session_id) ?? stringValue(input.sessionId);
+const transcriptPath = stringValue(input.transcript_path) ?? stringValue(input.transcriptPath);
 if (!event || !sessionId || !transcriptPath) process.exit(0);
 const home = process.env.MEMORAX_CODE_HOME?.trim() || join(homedir(), ".memorax-code");
 const packageMetadata = readCodeBuddyPackageMetadata(pluginRoot);
@@ -192,7 +193,6 @@ async function post(path, body, timeoutMs = 12_000) {
   }
 }
 async function fileBoundary(path) { try { return (await stat(path)).size; } catch { return 0; } }
-async function readJsonStdin() { try { let text = ""; for await (const chunk of process.stdin) text += chunk; return JSON.parse(text); } catch { return {}; } }
 async function readRecord(path) { try { const value = JSON.parse(await readFile(path, "utf8")); return value && typeof value === "object" && !Array.isArray(value) ? value : {}; } catch { return {}; } }
 async function bindMemoryCliTraceSession(sessionId) {
   const envFile = stringValue(process.env.CODEBUDDY_ENV_FILE);

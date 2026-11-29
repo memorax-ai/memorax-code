@@ -4,7 +4,7 @@ import {
   resolveWindowsCliInvocation,
   resolveWindowsNpmInvocation,
   selectWindowsCommandCandidate,
-} from "../../dist/windows-cli-invocation.js";
+} from "../../dist/shared/windows-cli-invocation.js";
 
 test("Backend Windows command discovery selects safe executable forms", () => {
   assert.equal(
@@ -36,6 +36,23 @@ test("Backend resolves a Windows Codex shim through its Node entrypoint", () => 
     args: [cli, "app-server", "--stdio"],
   });
 });
+
+for (const [client, entrypoint] of [
+  ["codebuddy", "@tencent-ai\\codebuddy-code\\bin\\codebuddy"],
+  ["dsh", "@deepseek-ai\\dsh\\lib\\bin.js"],
+]) {
+  test("Backend resolves the Windows " + client + ".cmd shim through its Node entrypoint", () => {
+    const cli = "C:\\npm\\node_modules\\" + entrypoint;
+    const args = ["--version"];
+    assert.deepEqual(resolveWindowsCliInvocation(client, args, {
+      platform: "win32",
+      resolvedCommand: "C:\\npm\\" + client + ".cmd",
+      nodePath: "C:\\node.exe",
+      env: {},
+      existsSync: (candidate) => candidate === cli,
+    }), { command: "C:\\node.exe", args: [cli, ...args] });
+  });
+}
 
 test("Backend resolves the bare Windows WorkBuddy script through Node", () => {
   const cli = "C:\\WorkBuddy\\resources\\app.asar.unpacked\\cli\\bin\\codebuddy";
@@ -80,4 +97,16 @@ test("Backend Windows npm resolution fails closed without a JavaScript entrypoin
     ),
     /npm CLI JavaScript entrypoint.*MEMORAX_CODE_NPM_EXEC_PATH.*npm_execpath.*NPM_CLI_JS/,
   );
+});
+
+test("Backend skips a relative npm entrypoint even when the file exists", () => {
+  const npmCli = "D:\\npm\\npm-cli.js";
+  assert.deepEqual(resolveWindowsNpmInvocation(["--version"], {
+    MEMORAX_CODE_NPM_EXEC_PATH: "relative\\npm-cli.js",
+    npm_execpath: npmCli,
+  }, {
+    platform: "win32",
+    nodePath: "C:\\node.exe",
+    existsSync: () => true,
+  }), { command: "C:\\node.exe", args: [npmCli, "--version"] });
 });

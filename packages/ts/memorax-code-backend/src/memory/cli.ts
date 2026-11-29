@@ -157,9 +157,7 @@ async function memorySearch(args: string[], options: MemoryCliOptions): Promise<
   const response = await invokeMemoraxMemoryProvider(
     { sessionId: memoryCliSessionId(args, options.env), prompt: query },
     {
-      provider_family: "memory",
       provider_id: "memory.memorax",
-      transport: "external_http",
       slot: "state_context",
       operation: "query",
       query,
@@ -227,12 +225,9 @@ async function memoryAdd(args: string[], options: MemoryCliOptions): Promise<Mem
   const response = await invokeMemoraxMemoryProvider(
     { sessionId, prompt: memory },
     {
-      provider_family: "memory",
       provider_id: "memory.memorax",
-      transport: "external_http",
       slot: "state_context",
       operation: "writeback",
-      dispatch: "async_best_effort",
       context: {
         idempotencyKey: `memory-cli:${sessionId}:${hashText(`${memoryType.value}\n${reason.value}\n${memoryResult.identity}`)}`,
         messages: memoryResult.messages,

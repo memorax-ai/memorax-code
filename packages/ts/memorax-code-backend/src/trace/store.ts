@@ -163,15 +163,8 @@ export async function recordClaudeTraceEvent(
   return recordTraceEventForClient("claude", input);
 }
 
-export type CodeBuddyTraceEventInput = TraceEventInput;
 export type CodeBuddyCurrentTurnOptions = Omit<TraceCurrentTurnOptions, "client">;
 export type CodeBuddyTurnOutcome = TraceTurnOutcome;
-
-export async function recordCodeBuddyTraceEvent(
-  input: CodeBuddyTraceEventInput,
-): Promise<TraceEventWriteResult> {
-  return recordTraceEventForClient("codebuddy", input);
-}
 
 export function traceTurnEventId(
   traceContext: TraceContext | undefined,

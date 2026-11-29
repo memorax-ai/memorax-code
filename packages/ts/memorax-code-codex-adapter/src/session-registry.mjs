@@ -12,7 +12,7 @@ import {
   sha256,
   stringOption,
   withJsonFileLock,
-} from "./config-utils.mjs";
+} from "../../memorax-code-adapter-common/src/config-utils.mjs";
 
 export function readCodexWorkspaceStatus(options = {}) {
   const memoraxCodeHome = options.memoraxCodeHome ?? defaultMemoraxCodeHome();

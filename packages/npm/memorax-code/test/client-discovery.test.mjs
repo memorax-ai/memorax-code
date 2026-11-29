@@ -16,8 +16,10 @@ async function fixture(t) {
     ...["client-discovery", "resolve-claude-command", "resolve-codebuddy-command", "resolve-codex-command",
       "vscode-extension-command", "windows-cli-invocation"]
       .map((name) => [join(packageRoot, "lib", `${name}.mjs`), join("lib", `${name}.mjs`)]),
-    [join(tsRoot, "memorax-code-adapter-common", "src", "clients", "codebuddy-command.mjs"),
-      join("lib", "memorax-code-adapter-common", "src", "clients", "codebuddy-command.mjs")],
+    ...["clients/codebuddy-command.mjs", "windows-cli-invocation.mjs"].map((name) => [
+      join(tsRoot, "memorax-code-adapter-common", "src", name),
+      join("lib", "memorax-code-adapter-common", "src", name),
+    ]),
     ...["trae", "cursor", "qoder"].map((client) => [
       join(tsRoot, `memorax-code-${client}-adapter`, "src", "adapter-paths.mjs"),
       join("lib", `memorax-code-${client}-adapter`, "src", "adapter-paths.mjs"),

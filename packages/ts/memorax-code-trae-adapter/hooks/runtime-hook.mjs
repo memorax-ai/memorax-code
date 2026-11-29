@@ -18,6 +18,7 @@ const { postBackendCommand } = await import(pathToFileURL(join(commonRoot, "back
 const {
   atomicWriteJson,
   readJsonFile,
+  readStdinJson,
   withJsonFileLock,
 } = await import(pathToFileURL(join(commonRoot, "config-utils.mjs")).href);
 const { ensureBackendAvailable, stringValue: commonStringValue } = await import(pathToFileURL(join(commonRoot, "hooks", "ensure-backend-runner.mjs")).href);
@@ -33,9 +34,9 @@ if (isRepoMemoryJobWorker()) process.exit(0);
 
 const MEMORY_SKILL_INVOCATION = "the `memorax-code` skill";
 const REMINDER_TRACE_TIMEOUT_MS = 1000;
-const input = await readJsonStdin();
-const event = stringValue(input?.hook_event_name) ?? stringValue(input?.hookEventName);
-const sessionId = stringValue(input?.session_id) ?? stringValue(input?.sessionId);
+const input = await readStdinJson();
+const event = stringValue(input.hook_event_name) ?? stringValue(input.hookEventName);
+const sessionId = stringValue(input.session_id) ?? stringValue(input.sessionId);
 if (!event || !sessionId || !["SessionStart", "UserPromptSubmit", "Stop"].includes(event)) process.exit(0);
 
 const packageMetadata = await readRecord(join(runtimeRoot, ".memorax-code-package.json"));
@@ -299,16 +300,6 @@ function assistantMessage(value) {
     return undefined;
   }
   return last ?? text;
-}
-
-async function readJsonStdin() {
-  try {
-    let text = "";
-    for await (const chunk of process.stdin) text += chunk;
-    return JSON.parse(text);
-  } catch {
-    return {};
-  }
 }
 
 async function readRecord(path) {

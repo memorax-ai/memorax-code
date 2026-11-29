@@ -33,8 +33,8 @@ import {
   sha256,
   stringOption,
   withJsonFileLock,
-} from "./config-utils.mjs";
-export { readAdapterState, sha256 } from "./config-utils.mjs";
+} from "../../memorax-code-adapter-common/src/config-utils.mjs";
+export { readAdapterState, sha256 };
 
 const CLAUDE_ADAPTER_STATE_VERSION = 1;
 const CLAUDE_INTEGRATION = "hooks";

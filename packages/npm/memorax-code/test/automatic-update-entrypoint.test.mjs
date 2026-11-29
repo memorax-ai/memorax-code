@@ -151,6 +151,7 @@ async function createFixture(t) {
   const commonRoot = join(packageRoot, "..", "..", "ts", "memorax-code-adapter-common", "src");
   await Promise.all([
     "clients/codebuddy-command.mjs",
+    "windows-cli-invocation.mjs",
     "config-utils.mjs", "diagnostic-record.mjs", "deployment-failure.mjs",
     "automatic-update-state.mjs",
     "runtime-record.mjs",

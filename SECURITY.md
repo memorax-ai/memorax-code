@@ -1,8 +1,8 @@
 # Security Policy
 
 MemoraX Code is a local-first integration for Codex, Claude Code,
-CodeBuddy/WorkBuddy, DeepSeek Harness (DSH), OpenCode, Trae, and Cursor with an optional
-external bind mode and required communication with MemoraX for cloud-backed memory. Security reports should
+CodeBuddy/WorkBuddy, DeepSeek Harness (DSH), OpenCode, Trae, Cursor, and Qoder.
+The Backend supports optional external binding and contacts MemoraX for cloud-backed memory. Security reports should
 distinguish the local Backend, client-owned provider traffic, MemoraX
 memory traffic, and the optional Jev evaluation provider.
 
@@ -29,8 +29,9 @@ Please allow time for triage and remediation before public disclosure.
 
 ### Client and local Backend
 
-- Codex, Claude Code, CodeBuddy/WorkBuddy, DeepSeek Harness, OpenCode, Trae, and Cursor own provider credentials,
-  models, native tools, and provider traffic. MemoraX Code does not proxy
+- Codex, Claude Code, CodeBuddy/WorkBuddy, DeepSeek Harness, OpenCode, Trae,
+  Cursor, and Qoder own provider credentials, models, native tools, and
+  provider traffic. MemoraX Code does not proxy
   model-provider traffic and does not need client provider credentials. The
   optional Jev evaluation adapter uses its own explicit configuration and key;
   it does not execute client tasks or inherit their provider credentials.
@@ -109,10 +110,13 @@ Please allow time for triage and remediation before public disclosure.
   enable it reliably and requires the user to do so once in Trae Settings.
 - Trae exposes no stable raw Session authority. For Trae only, the validated
   prompt supplied by `UserPromptSubmit` and final assistant message supplied by
-  the matching `Stop` Hook are the automatic-writeback content authority. They
-  are bound to one active Turn with a prompt-derived Turn ID; a new
-  prompt interrupts the old Turn, and late or mismatched completion events do
-  not write back. Hook fields are not a fallback for any other client.
+  the `Stop` Hook supply the content for automatic writeback. A new prompt
+  interrupts the previous Turn and replaces the adapter's active record. The
+  Backend rejects commands naming the replaced Turn while it retains that
+  state. Trae supplies no native Turn ID on `Stop`, so the adapter pairs it
+  with the current record. A delayed `Stop` from the previous Turn can
+  therefore be written back against the new prompt. Other clients require
+  their own native content records for writeback.
 - Initial Repo Memory build triggers accept only the Git worktree returned by an
   authenticated Backend turn-start request. Backend or workspace-scope
   failures skip the build; client integrations do not fall back to
@@ -169,16 +173,21 @@ Repo Memory runners use the following native execution permissions:
 | DSH | Uses the selected managed headless Profile via `--profile`; the adapter supplies no additional permission flag |
 | Trae | No automatic background runner |
 | Cursor | Native `Task` dispatches the managed `memorax-repo-memory` background subagent, inherits the parent model, and uses Cursor's normal tool permissions |
+| Qoder | Native `Agent` dispatches the managed `memorax-repo-memory` subagent with `run_in_background: true` under Qoder's normal tool permissions |
 
 Run these jobs only against trusted source in an appropriately trusted local
 environment. Worker timeouts and repository validation bound lifecycle and
 identity; they do not restrict filesystem or tool access to that repository.
 
-Cursor requires a delegation ticket claim before work, limits the claim by a
-lease, and validates job ownership, the repository snapshot, and the generated
-bundle before accepting completion. These checks do not create a filesystem
-sandbox, limit the subagent's tool permissions, or forcibly stop it when the
-lease expires. Cursor does not use a standalone Agent CLI for these jobs.
+Cursor and Qoder require the subagent to claim a single-use delegation ticket
+before authoring. For Qoder, the helper also checks that the SHA-256 digests of
+the installed agent definition and its runtime-generation copy match the
+digest in the enabled adapter's state before granting a claim. To finish,
+the subagent must present its claim token while
+the lease is valid. The coordinator checks job ownership, the snapshot commit,
+the generated bundle, and the commit recorded in its profile. A model summary
+cannot mark the job complete. Lease expiry blocks completion. The native
+client controls tool access and may continue running the subagent after expiry.
 
 ### MemoraX memory traffic
 
@@ -224,8 +233,10 @@ Active adds and automatic writeback send the selected content needed to create
 memory. Automatic writeback may include selected user instructions and the
 matching final assistant response from an exact Codex rollout, Claude Code or
 CodeBuddy/WorkBuddy transcript, DSH persisted Session Event Log interval,
-OpenCode SDK session-message Turn, Cursor's correlated native SQLite turn and steps, or
-Trae's validated Hook pair. It does not
+OpenCode SDK session-message Turn, Cursor's correlated native SQLite turn and
+steps, Qoder's native JSONL transcript, or Trae's validated Hook pair. Qoder
+matches the human request by `uuid` and `requestSetId`, follows its
+`parentUuid` branch, and selects the final assistant `end_turn`. Writeback does not
 send the retained trace file, raw transcript path, raw DSH interval, SDK
 message records, or trace-only provenance as part of that payload.
 
@@ -365,7 +376,8 @@ modifies diagnostic storage. These files are not signed: review their text befor
 sharing, especially if edited by another local process. Current status and raw
 Backend logs can include additional local information and require separate review.
 
-Codex, Claude Code, CodeBuddy/WorkBuddy, DSH, OpenCode, Trae, and Cursor local trace capture is enabled by default.
+Local trace capture is enabled by default for Codex, Claude Code, CodeBuddy/WorkBuddy,
+DSH, OpenCode, Trae, Cursor, and Qoder.
 Depending on the enabled client capabilities, traces may include prompts,
 responses, recalled memory, writeback content, reminder text, and local paths.
 Trace files stay under `MEMORAX_CODE_HOME`. The shipped package has no trace

@@ -535,6 +535,7 @@ async function createPackageFixture() {
   );
   for (const relativePath of [
     "clients/codebuddy-command.mjs",
+    "windows-cli-invocation.mjs",
     "config-utils.mjs",
     "diagnostic-record.mjs", "deployment-failure.mjs",
     "automatic-update-state.mjs",

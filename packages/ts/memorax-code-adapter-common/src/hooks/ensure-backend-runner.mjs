@@ -5,13 +5,12 @@ import {
   localBackendRecoveryArguments,
   resolveBackendConnection,
 } from "../backend-connection.mjs";
-import { withJsonFileLockAsync } from "../config-utils.mjs";
+import { readStdinJson, withJsonFileLockAsync } from "../config-utils.mjs";
 import { isRepoMemoryJobWorker } from "../repo-memory/repo-memory-job-context.mjs";
 import { recordHookFailure } from "./hook-diagnostics.mjs";
 
 export const DEFAULT_ENSURE_BACKEND_START_TIMEOUT_MS = 90000;
 const MAX_CHILD_STDOUT_BYTES = 64 * 1024;
-const HOOK_INPUT_SYMBOL = Symbol.for("memorax-code.client-hook.input.v1");
 
 export async function runEnsureBackendHook(options) {
   const input = await readStdinJson();
@@ -259,17 +258,4 @@ function nodeEntrypoint(command) {
 function parsePositiveInt(value, fallback) {
   const parsed = Number(value);
   return Number.isInteger(parsed) && parsed > 0 ? parsed : fallback;
-}
-
-async function readStdinJson() {
-  const injected = globalThis[HOOK_INPUT_SYMBOL];
-  if (injected && typeof injected === "object" && !Array.isArray(injected)) return injected;
-  let text = "";
-  for await (const chunk of process.stdin) text += chunk;
-  if (!text.trim()) return {};
-  try {
-    return JSON.parse(text);
-  } catch {
-    return {};
-  }
 }

@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 import { spawnSync } from "node:child_process";
-import { realpathSync } from "node:fs";
+import { lstatSync, realpathSync } from "node:fs";
 import { lstat, readFile, readdir, readlink, realpath } from "node:fs/promises";
-import { dirname, isAbsolute, relative, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const defaultRepoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -147,6 +147,11 @@ export async function collectLocalTraceOnlyFailures({
         sourcePath: path,
       });
     }
+    for (const entry of reviewedNetworkSources) {
+      if (!lstatSync(join(repoRoot, entry), { throwIfNoEntry: false })?.isFile()) {
+        failures.push(`${entry}: reviewed network source is missing or is not a file`);
+      }
+    }
   }
   for (const artifactRoot of artifactRoots) {
     const root = resolve(artifactRoot);
@@ -185,7 +190,7 @@ function parseArgs(argv) {
 function trackedFiles(repoRoot) {
   const result = spawnSync(
     "git",
-    ["ls-files", "--cached", "--others", "--exclude-standard", "-z"],
+    ["ls-files", "--cached", "--others", "--exclude-standard", "-z", "--", "packages"],
     {
       cwd: repoRoot,
       encoding: "utf8",

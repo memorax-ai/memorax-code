@@ -5,7 +5,7 @@ import { dirname, join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { fileURLToPath } from "node:url";
 import { claudeSettingsPath, defaultClaudeHome, defaultMemoraxCodeHome, installedMarketplacePath } from "./adapter-paths.mjs";
-import { atomicWriteJson, readJsonFile, stringOption } from "./config-utils.mjs";
+import { atomicWriteJson, readJsonFile, stringOption } from "../../memorax-code-adapter-common/src/config-utils.mjs";
 import {
   CLAUDE_PLUGIN_HOOK_COMMAND_FILES,
   collectClaudePluginArtifactSources,

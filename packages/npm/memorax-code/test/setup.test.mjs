@@ -274,6 +274,7 @@ async function runSetup({ existingCache = false, explicitCache = false, codexReg
     "hooks/capture-cwd-hook.mjs",
     "hooks/client-hook-launcher.mjs",
     "clients/codebuddy-command.mjs",
+    "windows-cli-invocation.mjs",
     "windows-directory-retry.mjs",
     "file-tree-match.mjs",
     "clients/codex-plugin-artifact.mjs",
@@ -358,7 +359,6 @@ async function runSetup({ existingCache = false, explicitCache = false, codexReg
   }
   for (const file of [
     "adapter-paths.mjs",
-    "config-utils.mjs",
     "config.mjs",
     "session-registry.mjs",
   ]) {

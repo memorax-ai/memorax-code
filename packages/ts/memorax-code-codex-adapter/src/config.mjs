@@ -26,8 +26,8 @@ export {
   readMergedCodexSessions,
   updateCodexSessionRegistry,
 } from "./session-registry.mjs";
-import { atomicWriteJson, readAdapterState, stringOption } from "./config-utils.mjs";
-export { readAdapterState } from "./config-utils.mjs";
+import { atomicWriteJson, readAdapterState, stringOption } from "../../memorax-code-adapter-common/src/config-utils.mjs";
+export { readAdapterState };
 
 const CODEX_ADAPTER_STATE_VERSION = 1;
 const CODEX_INTEGRATION = "hooks";

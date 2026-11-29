@@ -14,13 +14,12 @@ import {
   resolve,
 } from "node:path";
 import { fileURLToPath } from "node:url";
+import { LIFECYCLE_CLIENTS } from "../packages/ts/memorax-code-backend/src/lifecycle/client-reports.ts";
 
-const ROOT_MARKDOWN_FILES = [
+const CLIENT_GUIDES = [
   "README.md",
   "README.zh.md",
-  "CONTRIBUTING.md",
   "SECURITY.md",
-  "AGENTS.md",
   "ARCHITECTURE.md",
 ];
 const NPM_README = join("packages", "npm", "memorax-code", "README.md");
@@ -36,15 +35,26 @@ export function checkDocumentation(repositoryRoot = process.cwd()) {
   const errors = [];
   const docsRoot = join(root, "docs");
   const publicMarkdown = [
-    ...ROOT_MARKDOWN_FILES
-      .map((path) => join(root, path))
-      .filter(existsSync),
+    ...[...CLIENT_GUIDES, "CONTRIBUTING.md", "AGENTS.md", NPM_README]
+      .map((file) => join(root, file)),
     ...(existsSync(docsRoot) ? markdownFiles(docsRoot) : []),
-    ...[join(root, NPM_README)].filter(existsSync),
   ];
 
   for (const path of publicMarkdown) {
+    const file = displayPath(root, path);
+    const requiresClients = CLIENT_GUIDES.includes(file);
+    if (!existsSync(path)) {
+      if (requiresClients) errors.push(`${file} is missing`);
+      continue;
+    }
     const text = readFileSync(path, "utf8");
+    if (requiresClients) {
+      for (const { id } of LIFECYCLE_CLIENTS) {
+        if (!new RegExp(`\\b${id}\\b`, "i").test(text)) {
+          errors.push(`${file} is missing supported client ${id}`);
+        }
+      }
+    }
     checkPersonalPaths(root, path, text, errors);
     checkRelativeLinks(root, path, text, errors);
   }

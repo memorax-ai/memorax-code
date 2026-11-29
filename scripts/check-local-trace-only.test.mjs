@@ -9,6 +9,18 @@ import { collectLocalTraceOnlyFailures } from "./check-local-trace-only.mjs";
 
 const checker = fileURLToPath(new URL("./check-local-trace-only.mjs", import.meta.url));
 
+test("local-only trace gate reports reviewed network sources missing from the checkout", async (t) => {
+  const repoRoot = await mkdtemp(join(tmpdir(), "memorax-code-local-trace-reviewed-"));
+  t.after(() => rm(repoRoot, { recursive: true, force: true }));
+  const initialized = spawnSync("git", ["init", "--quiet"], { cwd: repoRoot, encoding: "utf8" });
+  assert.equal(initialized.status, 0, initialized.stderr);
+  const entry = "packages/npm/memorax-code/lib/trial-provision-client.mjs";
+  await mkdir(join(repoRoot, entry), { recursive: true });
+  const failures = await collectLocalTraceOnlyFailures({ repoRoot });
+  assert.ok(failures.includes(`${entry}: reviewed network source is missing or is not a file`));
+  assert.ok(failures.includes("packages/ts/memorax-code-adapter-common/src/backend-command.mjs: reviewed network source is missing or is not a file"));
+});
+
 test("local-only trace gate accepts a clean artifact", async () => {
   const root = await mkdtemp(join(tmpdir(), "memorax-code-local-trace-clean-"));
   try {
