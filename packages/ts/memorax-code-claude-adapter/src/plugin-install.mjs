@@ -33,6 +33,7 @@ const STABLE_SHELL_REQUIRED_FILES = Object.freeze([
   "memorax-code-adapter-common/src/backend-command.mjs",
   "memorax-code-adapter-common/src/hooks/capture-cwd-hook.mjs",
   "memorax-code-adapter-common/src/hooks/client-hook-launcher.mjs",
+  "memorax-code-adapter-common/src/clients/client-descriptors.mjs",
   "memorax-code-adapter-common/src/config-utils.mjs",
   "memorax-code-adapter-common/src/diagnostic-record.mjs",
   "memorax-code-adapter-common/src/setup-completion.mjs",

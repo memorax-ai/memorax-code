@@ -5,6 +5,7 @@ import { resolveCommonSourceRoot } from "./common-runtime.mjs";
 
 const pluginRoot = dirname(dirname(fileURLToPath(import.meta.url)));
 const commonRoot = resolveCommonSourceRoot(pluginRoot);
+const { parseSyntheticTurnId } = await import(pathToFileURL(join(commonRoot, "hooks", "synthetic-turn-id.mjs")).href);
 const { withJsonFileLockAsync } = await import(pathToFileURL(join(commonRoot, "config-utils.mjs")).href);
 const { readJsonRuntimeRecord, writePrivateJsonRecord } = await import(pathToFileURL(join(commonRoot, "runtime-record.mjs")).href);
 
@@ -44,13 +45,6 @@ async function withPendingLock(path, operation) {
   }
 }
 
-function validProvisionalTurnId(sessionId, turnId) {
-  const prefix = `${sessionId}:`;
-  if (typeof turnId !== "string" || !turnId.startsWith(prefix)) return false;
-  const match = /^(0|[1-9]\d*):[0-9a-f]{64}$/.exec(turnId.slice(prefix.length));
-  return Boolean(match && Number.isSafeInteger(Number(match[1])));
-}
-
 function prunePendingState(state) {
   const now = Date.now();
   const ttl = positiveInteger(process.env.MEMORAX_CODE_CODEBUDDY_PENDING_TTL_MS, 24 * 60 * 60 * 1000);
@@ -60,7 +54,7 @@ function prunePendingState(state) {
       delete state[sessionId];
       continue;
     }
-    if (record.version !== 1 || !validProvisionalTurnId(sessionId, record.turnId) || !stringValue(record.transcriptPath)) {
+    if (record.version !== 1 || !parseSyntheticTurnId("boundary", sessionId, record.turnId) || !stringValue(record.transcriptPath)) {
       delete state[sessionId];
       continue;
     }

@@ -3,6 +3,7 @@ import { writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { parse } from "smol-toml";
+import { CLIENT_DESCRIPTORS, type ClientDescriptor } from "../../../memorax-code-adapter-common/src/clients/client-descriptors.mjs";
 import { ensurePrivateConfigDirectory } from "../../../memorax-code-adapter-common/src/memorax-code-config-file.mjs";
 import { DEFAULT_JEV_CONFIG_TEXT } from "../../../memorax-code-adapter-common/src/jev-config-defaults.mjs";
 import {
@@ -12,17 +13,7 @@ import {
 } from "../../../memorax-code-adapter-common/src/memorax-defaults.mjs";
 
 export type MemoraxCodeConfig = Readonly<{
-  clients?: Readonly<{
-    codex?: boolean;
-    claude?: boolean;
-    dsh?: boolean;
-    opencode?: boolean;
-    codebuddy?: boolean;
-    workbuddy?: boolean;
-    trae?: boolean;
-    cursor?: boolean;
-    qoder?: boolean;
-  }>;
+  clients?: Readonly<Partial<Record<ClientDescriptor["id"], boolean>>>;
   memorax?: Readonly<{
     endpoint?: string;
     api_key?: string;
@@ -79,71 +70,13 @@ export type MemoraxCodeConfig = Readonly<{
       cooldown_hours?: number;
     }>;
   }>;
-  trace?: Readonly<{
-    codex?: Readonly<{
-      enabled?: boolean;
-      capture_content?: boolean;
-      retention_days?: number;
-      max_event_chars?: number;
-      max_file_bytes?: number;
-    }>;
-    claude?: Readonly<{
-      enabled?: boolean;
-      capture_content?: boolean;
-      retention_days?: number;
-      max_event_chars?: number;
-      max_file_bytes?: number;
-    }>;
-    dsh?: Readonly<{
-      enabled?: boolean;
-      capture_content?: boolean;
-      retention_days?: number;
-      max_event_chars?: number;
-      max_file_bytes?: number;
-    }>;
-    opencode?: Readonly<{
-      enabled?: boolean;
-      capture_content?: boolean;
-      retention_days?: number;
-      max_event_chars?: number;
-      max_file_bytes?: number;
-    }>;
-    codebuddy?: Readonly<{
-      enabled?: boolean;
-      capture_content?: boolean;
-      retention_days?: number;
-      max_event_chars?: number;
-      max_file_bytes?: number;
-    }>;
-    workbuddy?: Readonly<{
-      enabled?: boolean;
-      capture_content?: boolean;
-      retention_days?: number;
-      max_event_chars?: number;
-      max_file_bytes?: number;
-    }>;
-    trae?: Readonly<{
-      enabled?: boolean;
-      capture_content?: boolean;
-      retention_days?: number;
-      max_event_chars?: number;
-      max_file_bytes?: number;
-    }>;
-    cursor?: Readonly<{
-      enabled?: boolean;
-      capture_content?: boolean;
-      retention_days?: number;
-      max_event_chars?: number;
-      max_file_bytes?: number;
-    }>;
-    qoder?: Readonly<{
-      enabled?: boolean;
-      capture_content?: boolean;
-      retention_days?: number;
-      max_event_chars?: number;
-      max_file_bytes?: number;
-    }>;
-  }>;
+  trace?: Readonly<Partial<Record<ClientDescriptor["traceClientId"], Readonly<{
+    enabled?: boolean;
+    capture_content?: boolean;
+    retention_days?: number;
+    max_event_chars?: number;
+    max_file_bytes?: number;
+  }>>>>;
 }>;
 
 export function defaultMemoraxCodeHome(env: Record<string, string | undefined> = process.env): string {
@@ -310,29 +243,20 @@ function normalizeMemoraxCodeConfig(value: unknown): MemoraxCodeConfig {
   const cli = recordValue(memory?.cli);
   const skillReminder = recordValue(memory?.skill_reminder);
   const repoUpdate = recordValue(memory?.repo_update);
-  const traceCodex = recordValue(trace?.codex);
-  const traceClaude = recordValue(trace?.claude);
-  const traceDsh = recordValue(trace?.dsh);
-  const traceOpenCode = recordValue(trace?.opencode);
-  const traceCodeBuddy = recordValue(trace?.codebuddy);
-  // Older WorkBuddy installations stored their trace preferences under codebuddy.
-  const traceWorkBuddy = recordValue(trace?.workbuddy) ?? traceCodeBuddy;
-  const traceTrae = recordValue(trace?.trae);
-  const traceCursor = recordValue(trace?.cursor);
-  const traceQoder = recordValue(trace?.qoder);
+  const traceSections = CLIENT_DESCRIPTORS.map(({ id, traceClientId }) => {
+    // Older WorkBuddy installations stored their trace preferences under codebuddy.
+    const section = recordValue(trace?.[id]) ?? (id === "workbuddy" ? recordValue(trace?.codebuddy) : undefined);
+    return [traceClientId, prune({
+      enabled: booleanField(section, "enabled"),
+      capture_content: booleanField(section, "capture_content"),
+      retention_days: numberField(section, "retention_days"),
+      max_event_chars: numberField(section, "max_event_chars"),
+      max_file_bytes: numberField(section, "max_file_bytes"),
+    })];
+  });
 
   return (prune({
-    clients: prune({
-      codex: booleanField(clients, "codex"),
-      claude: booleanField(clients, "claude"),
-      dsh: booleanField(clients, "dsh"),
-      opencode: booleanField(clients, "opencode"),
-      codebuddy: booleanField(clients, "codebuddy"),
-      workbuddy: booleanField(clients, "workbuddy"),
-      trae: booleanField(clients, "trae"),
-      cursor: booleanField(clients, "cursor"),
-      qoder: booleanField(clients, "qoder"),
-    }),
+    clients: prune(Object.fromEntries(CLIENT_DESCRIPTORS.map(({ id }) => [id, booleanField(clients, id)]))),
     memorax: prune({
       endpoint: stringField(memorax, "endpoint"),
       api_key: stringField(memorax, "api_key"),
@@ -383,71 +307,7 @@ function normalizeMemoraxCodeConfig(value: unknown): MemoraxCodeConfig {
         cooldown_hours: numberField(repoUpdate, "cooldown_hours"),
       }),
     }),
-    trace: prune({
-      codex: prune({
-        enabled: booleanField(traceCodex, "enabled"),
-        capture_content: booleanField(traceCodex, "capture_content"),
-        retention_days: numberField(traceCodex, "retention_days"),
-        max_event_chars: numberField(traceCodex, "max_event_chars"),
-        max_file_bytes: numberField(traceCodex, "max_file_bytes"),
-      }),
-      claude: prune({
-        enabled: booleanField(traceClaude, "enabled"),
-        capture_content: booleanField(traceClaude, "capture_content"),
-        retention_days: numberField(traceClaude, "retention_days"),
-        max_event_chars: numberField(traceClaude, "max_event_chars"),
-        max_file_bytes: numberField(traceClaude, "max_file_bytes"),
-      }),
-      dsh: prune({
-        enabled: booleanField(traceDsh, "enabled"),
-        capture_content: booleanField(traceDsh, "capture_content"),
-        retention_days: numberField(traceDsh, "retention_days"),
-        max_event_chars: numberField(traceDsh, "max_event_chars"),
-        max_file_bytes: numberField(traceDsh, "max_file_bytes"),
-      }),
-      opencode: prune({
-        enabled: booleanField(traceOpenCode, "enabled"),
-        capture_content: booleanField(traceOpenCode, "capture_content"),
-        retention_days: numberField(traceOpenCode, "retention_days"),
-        max_event_chars: numberField(traceOpenCode, "max_event_chars"),
-        max_file_bytes: numberField(traceOpenCode, "max_file_bytes"),
-      }),
-      codebuddy: prune({
-        enabled: booleanField(traceCodeBuddy, "enabled"),
-        capture_content: booleanField(traceCodeBuddy, "capture_content"),
-        retention_days: numberField(traceCodeBuddy, "retention_days"),
-        max_event_chars: numberField(traceCodeBuddy, "max_event_chars"),
-        max_file_bytes: numberField(traceCodeBuddy, "max_file_bytes"),
-      }),
-      workbuddy: prune({
-        enabled: booleanField(traceWorkBuddy, "enabled"),
-        capture_content: booleanField(traceWorkBuddy, "capture_content"),
-        retention_days: numberField(traceWorkBuddy, "retention_days"),
-        max_event_chars: numberField(traceWorkBuddy, "max_event_chars"),
-        max_file_bytes: numberField(traceWorkBuddy, "max_file_bytes"),
-      }),
-      trae: prune({
-        enabled: booleanField(traceTrae, "enabled"),
-        capture_content: booleanField(traceTrae, "capture_content"),
-        retention_days: numberField(traceTrae, "retention_days"),
-        max_event_chars: numberField(traceTrae, "max_event_chars"),
-        max_file_bytes: numberField(traceTrae, "max_file_bytes"),
-      }),
-      cursor: prune({
-        enabled: booleanField(traceCursor, "enabled"),
-        capture_content: booleanField(traceCursor, "capture_content"),
-        retention_days: numberField(traceCursor, "retention_days"),
-        max_event_chars: numberField(traceCursor, "max_event_chars"),
-        max_file_bytes: numberField(traceCursor, "max_file_bytes"),
-      }),
-      qoder: prune({
-        enabled: booleanField(traceQoder, "enabled"),
-        capture_content: booleanField(traceQoder, "capture_content"),
-        retention_days: numberField(traceQoder, "retention_days"),
-        max_event_chars: numberField(traceQoder, "max_event_chars"),
-        max_file_bytes: numberField(traceQoder, "max_file_bytes"),
-      }),
-    }),
+    trace: prune(Object.fromEntries(traceSections)),
   }) ?? {}) as MemoraxCodeConfig;
 }
 
@@ -459,7 +319,7 @@ function validateRawLifecycleConfig(value: unknown, path: string): void {
   if (rawClients !== undefined) {
     const clients = tableValue(rawClients);
     if (!clients) throw invalidLifecycleConfig(path, "clients must be a table");
-    for (const field of ["codex", "claude", "dsh", "opencode", "codebuddy", "workbuddy", "trae", "cursor", "qoder"] as const) {
+    for (const { id: field } of CLIENT_DESCRIPTORS) {
       if (clients[field] !== undefined && typeof clients[field] !== "boolean") {
         throw invalidLifecycleConfig(path, `clients.${field} must be a boolean`);
       }

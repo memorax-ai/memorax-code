@@ -2,6 +2,7 @@ import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
+import { CLIENT_DESCRIPTORS, type ClientDescriptor } from "../../../memorax-code-adapter-common/src/clients/client-descriptors.mjs";
 import {
   cleanupCodexAfterBackendRemoval,
   type BackendRemovalCleanupReport,
@@ -138,13 +139,17 @@ export async function prepareClientPluginRemovalCleanup(
   const qoderPluginInstaller = await loadQoderPluginInstaller();
   const home = resolveHome(options.homeDir);
   const memoraxCodeHome = resolve(options.memoraxCodeHome ?? process.env.MEMORAX_CODE_HOME ?? join(home, ".memorax-code"));
-  const claudeState = await readJsonRecord(join(memoraxCodeHome, "adapters", "claude-code", "state.json"));
+  const readAdapterState = (id: ClientDescriptor["id"]) => {
+    const { adapterStateDir } = CLIENT_DESCRIPTORS.find((client) => client.id === id)!;
+    return readJsonRecord(join(memoraxCodeHome, "adapters", adapterStateDir, "state.json"));
+  };
+  const claudeState = await readAdapterState("claude");
   const claudeHome = options.claudeHome ?? stringField(claudeState, "claudeHome");
-  const traeState = await readJsonRecord(join(memoraxCodeHome, "adapters", "trae", "state.json"));
+  const traeState = await readAdapterState("trae");
   const traeHome = options.traeHome ?? stringField(traeState, "traeHome");
-  const cursorState = await readJsonRecord(join(memoraxCodeHome, "adapters", "cursor", "state.json"));
+  const cursorState = await readAdapterState("cursor");
   const cursorHome = options.cursorHome ?? stringField(cursorState, "cursorHome");
-  const qoderState = await readJsonRecord(join(memoraxCodeHome, "adapters", "qoder", "state.json"));
+  const qoderState = await readAdapterState("qoder");
   const qoderHome = options.qoderHome ?? stringField(qoderState, "qoderHome");
 
   return async () => {

@@ -6,11 +6,13 @@ import {
   resolveBackendConnection,
 } from "../backend-connection.mjs";
 import { readStdinJson, withJsonFileLockAsync } from "../config-utils.mjs";
+import { CLIENT_DESCRIPTORS } from "../clients/client-descriptors.mjs";
 import { isRepoMemoryJobWorker } from "../repo-memory/repo-memory-job-context.mjs";
 import { recordHookFailure } from "./hook-diagnostics.mjs";
 
 export const DEFAULT_ENSURE_BACKEND_START_TIMEOUT_MS = 90000;
 const MAX_CHILD_STDOUT_BYTES = 64 * 1024;
+const REPORT_KEYS = new Map(CLIENT_DESCRIPTORS.map(({ id }) => [id, `${id}Adapter`]));
 
 export async function runEnsureBackendHook(options) {
   const input = await readStdinJson();
@@ -225,22 +227,18 @@ function savedStartDiagnostic(stdout) {
   try {
     const report = JSON.parse(stdout);
     if (report?.action !== "start" || report.ok !== false || typeof report.backend?.ok !== "boolean") return false;
-    const reportKeys = {
-      codex: "codexAdapter", claude: "claudeAdapter", dsh: "dshAdapter", opencode: "opencodeAdapter",
-      codebuddy: "codebuddyAdapter", workbuddy: "workbuddyAdapter", trae: "traeAdapter", cursor: "cursorAdapter", qoder: "qoderAdapter",
-    };
     if (Object.hasOwn(report, "clientFailures") && !Array.isArray(report.clientFailures)) return false;
     const clientFailures = report.clientFailures ?? [];
-    if (clientFailures.length > Object.keys(reportKeys).length) return false;
+    if (clientFailures.length > REPORT_KEYS.size) return false;
     const diagnostics = report.backend.ok === false ? [report.diagnostic] : [];
     const seenClients = new Set();
     for (const entry of clientFailures) {
-      if (!Object.hasOwn(reportKeys, entry?.client) || seenClients.has(entry.client)
-        || report[reportKeys[entry.client]]?.ok !== false) return false;
+      const key = REPORT_KEYS.get(entry?.client);
+      if (!key || seenClients.has(entry.client) || report[key]?.ok !== false) return false;
       seenClients.add(entry.client);
       diagnostics.push(entry.diagnostic);
     }
-    for (const [client, key] of Object.entries(reportKeys)) {
+    for (const [client, key] of REPORT_KEYS) {
       if (report[key]?.ok === false && !seenClients.has(client)) return false;
     }
     // Trust only the requested child command's structured saved-record metadata.

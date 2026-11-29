@@ -1,13 +1,13 @@
 import { isAbsolute } from "node:path";
+import { isWireClientId, type ClientDescriptor } from "../../../memorax-code-adapter-common/src/clients/client-descriptors.mjs";
 import { isRecord } from "../shared/record.js";
 import { parseNativeMessageTimestamp } from "../shared/message-time.js";
-import { codeBuddyPromptDigest, parseCodeBuddyTurnId } from "../clients/codebuddy/turn-id.js";
-import { parseTraeTurnId, traePromptDigest } from "../clients/trae/turn-id.js";
+import { parseSyntheticTurnId } from "../../../memorax-code-adapter-common/src/hooks/synthetic-turn-id.mjs";
 
 export const MEMORY_HOOK_COMMAND_VERSION = 1 as const;
 export const INVALID_MEMORY_HOOK_COMMAND = "invalid memory Hook command";
 
-export type MemoryHookClient = "codex" | "claude-code" | "opencode" | "dsh" | "codebuddy" | "workbuddy" | "trae" | "cursor" | "qoder";
+export type MemoryHookClient = ClientDescriptor["wireClientId"];
 
 const BASE_COMMAND_KEYS = [
   "version",
@@ -399,12 +399,12 @@ export function parseTurnStartCommand(
   if (base.client === "codebuddy" || base.client === "workbuddy") {
     const turnId = requiredStringField(value, "turnId");
     const transcriptPath = requiredStringField(value, "transcriptPath");
-    if (!turnId || !transcriptPath || !validCodeBuddyTurnId(turnId, base.sessionId, prompt)) return invalidCommand();
+    if (!turnId || !transcriptPath || !parseSyntheticTurnId("boundary", base.sessionId, turnId, prompt)) return invalidCommand();
     return { ok: true, command: { ...base, client: base.client, turnId, prompt, transcriptPath } };
   }
   if (base.client === "trae") {
     const turnId = requiredStringField(value, "turnId");
-    if (!turnId || !validTraeTurnId(turnId, base.sessionId, prompt)) return invalidCommand();
+    if (!turnId || !parseSyntheticTurnId("createdAt", base.sessionId, turnId, prompt)) return invalidCommand();
     return { ok: true, command: { ...base, client: "trae", turnId, prompt } };
   }
   const promptId = requiredStringField(value, "promptId");
@@ -498,14 +498,14 @@ export function parseWritebackCommand(
   if (base.client === "codebuddy" || base.client === "workbuddy") {
     const turnId = requiredStringField(value, "turnId");
     const transcriptPath = requiredStringField(value, "transcriptPath");
-    if (!turnId || !transcriptPath || !validCodeBuddyTurnId(turnId, base.sessionId)) return invalidCommand();
+    if (!turnId || !transcriptPath || !parseSyntheticTurnId("boundary", base.sessionId, turnId)) return invalidCommand();
     return { ok: true, command: { ...base, client: base.client, turnId, transcriptPath } };
   }
   if (base.client === "trae") {
     const turnId = requiredStringField(value, "turnId");
     const prompt = requiredContentField(value, "prompt");
     const lastAssistantMessage = requiredContentField(value, "lastAssistantMessage");
-    if (!turnId || !prompt || !lastAssistantMessage || !validTraeTurnId(turnId, base.sessionId, prompt)) {
+    if (!turnId || !prompt || !lastAssistantMessage || !parseSyntheticTurnId("createdAt", base.sessionId, turnId, prompt)) {
       return invalidCommand();
     }
     const assistantObservedAt = typeof value.assistantObservedAt === "number"
@@ -601,12 +601,12 @@ export function parseSkillReminderCommand(
   if (base.client === "codebuddy" || base.client === "workbuddy") {
     const turnId = requiredStringField(value, "turnId");
     const transcriptPath = requiredStringField(value, "transcriptPath");
-    if (!turnId || !transcriptPath || !validCodeBuddyTurnId(turnId, base.sessionId)) return invalidCommand();
+    if (!turnId || !transcriptPath || !parseSyntheticTurnId("boundary", base.sessionId, turnId)) return invalidCommand();
     return { ok: true, command: { ...base, client: base.client, turnId, transcriptPath, content, triggers } };
   }
   if (base.client === "trae") {
     const turnId = requiredStringField(value, "turnId");
-    if (!turnId || !parseTraeTurnId({ sessionId: base.sessionId, turnId })) return invalidCommand();
+    if (!turnId || !parseSyntheticTurnId("createdAt", base.sessionId, turnId)) return invalidCommand();
     return { ok: true, command: { ...base, client: "trae", turnId, content, triggers } };
   }
   const transcriptPath = requiredStringField(value, "transcriptPath");
@@ -648,17 +648,7 @@ function parseCommandBase(
 ): MemoryHookCommandBase<MemoryHookClient> | undefined {
   if (value.version !== MEMORY_HOOK_COMMAND_VERSION) return undefined;
   const client = value.client;
-  if (
-    client !== "codex"
-    && client !== "claude-code"
-    && client !== "opencode"
-    && client !== "dsh"
-    && client !== "codebuddy"
-    && client !== "workbuddy"
-    && client !== "trae"
-    && client !== "cursor"
-    && client !== "qoder"
-  ) return undefined;
+  if (!isWireClientId(client)) return undefined;
   const clientKeys = allowedKeys[client];
   if (!clientKeys || Object.keys(value).some((key) => !clientKeys.has(key))) return undefined;
   const sessionId = requiredStringField(value, "sessionId");
@@ -751,16 +741,6 @@ function optionalContentField(
   if (!Object.prototype.hasOwnProperty.call(value, key)) return { ok: true };
   const field = requiredContentField(value, key);
   return field ? { ok: true, value: field } : { ok: false };
-}
-
-function validCodeBuddyTurnId(turnId: string, sessionId: string, prompt?: string): boolean {
-  const identity = parseCodeBuddyTurnId({ sessionId, turnId });
-  return Boolean(identity && (prompt === undefined || identity.promptDigest === codeBuddyPromptDigest(prompt)));
-}
-
-function validTraeTurnId(turnId: string, sessionId: string, prompt: string): boolean {
-  const identity = parseTraeTurnId({ sessionId, turnId });
-  return Boolean(identity && identity.promptDigest === traePromptDigest(prompt));
 }
 
 function validCursorIdentity(sessionId: string, turnId: string | undefined): boolean {

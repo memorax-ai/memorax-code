@@ -14,7 +14,7 @@ import {
   resolve,
 } from "node:path";
 import { fileURLToPath } from "node:url";
-import { LIFECYCLE_CLIENTS } from "../packages/ts/memorax-code-backend/src/lifecycle/client-reports.ts";
+import { CLIENT_DESCRIPTORS } from "../packages/ts/memorax-code-adapter-common/src/clients/client-descriptors.mjs";
 
 const CLIENT_GUIDES = [
   "README.md",
@@ -49,7 +49,7 @@ export function checkDocumentation(repositoryRoot = process.cwd()) {
     }
     const text = readFileSync(path, "utf8");
     if (requiresClients) {
-      for (const { id } of LIFECYCLE_CLIENTS) {
+      for (const { id } of CLIENT_DESCRIPTORS) {
         if (!new RegExp(`\\b${id}\\b`, "i").test(text)) {
           errors.push(`${file} is missing supported client ${id}`);
         }

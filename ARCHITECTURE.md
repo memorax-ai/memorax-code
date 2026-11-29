@@ -175,6 +175,10 @@ the owner of their behavior.
   payload construction, response decoding, status handling, and failure policy.
   The transport returns the original HTTP response; it does not retry commands
   or start the Backend.
+- CodeBuddy/WorkBuddy and Trae Hooks share `adapter-common/src/hooks/synthetic-turn-id.mjs`
+  with Backend ingress and native readers. The prompt digest covers the trimmed
+  prompt. The numeric component is a nonnegative transcript byte offset for
+  CodeBuddy/WorkBuddy and a positive observation timestamp for Trae.
 - Backend lifecycle may load adapter configuration or installers through
   lifecycle participants. Request-time memory processing must not depend on
   plugin installation or install-watchdog behavior.
@@ -222,9 +226,12 @@ Qoder independently owns its user settings Hooks, Skill, and native Repo Memory
 subagent under the Qoder configuration root, without editing its plugin registry.
 
 Lifecycle report interpretation is shared in `lifecycle/client-reports.ts`.
-Its static client catalog maps lifecycle IDs and display names to existing
-report keys. The report projection supplies readiness and presentation data
-to the orchestrator and CLI while preserving the raw client-specific JSON.
+It maps lifecycle IDs and display names from the shared client descriptors to
+existing report keys. Claude uses `claude` for lifecycle, configuration and
+trace, and `claude-code` for Hook commands, Turn coordination, writeback keys
+and the adapter state directory. The report projection supplies readiness and
+presentation data to the orchestrator and CLI while preserving the raw
+client-specific JSON.
 It does not discover clients, select defaults, read installation state, or
 perform lifecycle mutations. Lifecycle configuration and orchestration own
 selection and defaults; native participants own client-specific discovery and
@@ -1095,7 +1102,7 @@ The source root contains the compiled entrypoints and server facade listed below
 | `src/app` | Backend state/security, runtime resource assembly, observability fan-out, active requests, and graceful shutdown | Does not install plugins or own the lifecycle control plane |
 | `src/transport/http` | Shared Backend HTTP authorization, request/JSON helpers, error mapping, health, and Hook wire adaptation | Outbound provider HTTP remains with the provider capability |
 | `src/lifecycle` | Contracts, participants, client selection, locks, service orchestration, install watchdog, and client integration removal | Request-time memory flow does not depend on it |
-| `src/lifecycle/client-reports.ts` | Static lifecycle client identity and pure projections of adapter readiness and diagnostic summaries | No native discovery, filesystem or process access, lifecycle mutations, or replacement of raw client reports |
+| `src/lifecycle/client-reports.ts` | Maps shared client identities to lifecycle report keys and projects adapter readiness and diagnostic summaries | No native discovery, filesystem or process access, lifecycle mutations, or replacement of raw client reports |
 | `src/lifecycle/backend` | Managed process, PID/token/connection records, status probing, cleanup, and shutdown requests | Helper contracts do not depend back on the full service implementation |
 | `src/clients/<client>` | Native interpretation, correlation, interruption/recovery, trace adaptation, and lifecycle participation; delegates common memory workflows to the shared harness runtime | Request runtime stays HTTP-composition independent and uses only the matching [native authority](#native-writeback-authority); native deployment follows [package ownership](#22-physical-dependency-directions) |
 | `src/memory` | Memory commands, retrieval guidance, writeback, turn coordination, repository session pinning, manual CLI, and buffering/chunking | Client-neutral modules do not parse native transcript formats |
@@ -1136,9 +1143,8 @@ graph remains acyclic:
 | Directory relationship | Why it exists |
 | --- | --- |
 | `app` and `transport` | The app composes routes; shared HTTP helpers consume the narrow `BackendState` contract |
-| `clients` and `memory` | Memory service composes client runtimes; client runtimes consume client-neutral memory contracts |
+| `clients` and `memory` | `memory/service.ts` composes client runtimes, which consume client-neutral memory contracts |
 | `clients` and `lifecycle` | Clients implement lifecycle participants; orchestration consumes those participants |
-| `clients` and `trace` | Client runtimes record trace; trace Store/model code consumes client activity, token, and identity types |
 | `memory` and `provider` | Memory invokes the provider; provider emits memory-owned observability contracts |
 
 These are directory-level relationships, not source-module cycles. Do not draw
@@ -1147,10 +1153,13 @@ rule over this repository. Move composition outward, define narrow ports in
 the capability that owns their meaning, and keep the complete module graph
 acyclic.
 
-Lifecycle process helpers consume app state/security primitives. Memory
-workflows consume repository-scope resolution and trace context. Trace uses
-the root directory's name for its local project label after checking that
-`.git` is a regular file or directory.
+Only `memory/service.ts` within the memory capability imports Backend client
+implementations. Native parsers supply activities and token usage in the
+event shapes defined by `trace/store.ts`. Trace modules are independent of
+the native parsers. Lifecycle process helpers consume app state/security
+primitives. Memory workflows consume repository-scope resolution and trace
+context. Trace uses the root directory's name for its local project label
+after checking that `.git` is a regular file or directory.
 HTTP composition does not import lifecycle, and repository-scope
 resolution does not import memory workflows.
 
@@ -1175,18 +1184,19 @@ multiple directories does not automatically belong in `shared`.
 
 | Contract | Location | Enforces | Inspect or update when |
 | --- | --- | --- | --- |
-| Backend source boundaries | `packages/ts/memorax-code-backend/test/architecture/source-boundaries.test.mjs` | Root facade allowlist, discovered client-runtime coverage, selected direct forbidden imports including shared harness and lifecycle-report neutrality, lifecycle delegation, and an acyclic relative-import graph | Adding a client or root surface, crossing capability boundaries, or changing a composition root |
+| Backend source boundaries | `packages/ts/memorax-code-backend/test/architecture/source-boundaries.test.mjs` | Root facade allowlist, client runtime coverage, trace client order and membership, direct import restrictions, lifecycle delegation, and an acyclic relative-import graph | Adding a client or root surface, crossing capability boundaries, or changing a composition root |
 | Local-only trace boundary | `scripts/check-local-trace-only.mjs` and its tests | Existence of reviewed network sources, network-capable production modules, trace-core and diagnostic-storage isolation, unreviewed trace-aware outbound bridges, and staged artifact/symlink containment | Moving or adding network code, trace-aware outbound code, or staged paths |
 | Package shape | npm package tests and package-build/check scripts | Executable wrappers, staged runtime layout, canonical source mapping, compatibility paths, and artifact allowlists | Changing entrypoints, packaging sources, materialization, or layout |
 | Harness integration coverage | `packages/npm/memorax-code/test/harness-coverage.test.mjs` | Discovered adapter packages match Backend client directories; runtime trees and the canonical Skill have npm source mappings; `make test` reaches every adapter suite and the independent common and shared Skill suites | Adding a harness, changing adapter directory layout, source mapping, or test recipes |
 | Documentation contract | `scripts/check-docs.mjs` and its tests | Lifecycle client coverage in both READMEs, architecture and security guides, relative file targets, personal absolute paths, and shipped-document consistency | Adding a client or changing document/package layout |
 | Platform-specific consumers | Repository scripts and platform harnesses | Explicit test paths, test-name patterns, and platform lifecycle scenarios | Moving, splitting, or renaming tests or platform entrypoints |
 
-The forbidden-import rules are targeted direct-import checks for named
-modules; they are not a universal directory-level or transitive dependency
-checker. The cycle check covers recognized literal relative import/export
-edges among TypeScript modules within Backend `src`, including type-only
-imports. It does not traverse adjacent packages or computed import specifiers.
+The forbidden-import rules check direct imports. They scan every `trace`
+module and every `memory` module except `memory/service.ts` for imports of
+Backend `clients/`, including type-only imports. The cycle check covers
+recognized literal relative import/export edges among TypeScript modules within
+Backend `src`, including type-only imports. It does not traverse adjacent
+packages or computed import specifiers.
 The local-only gate detects known network expressions and trace-storage
 imports in its registered source roots; it is not a complete data-flow
 analysis. The documentation gate checks file targets, not heading fragments.
@@ -1231,6 +1241,7 @@ and
 | Concern | Authority | Derived or non-authoritative views |
 | --- | --- | --- |
 | Client models, model-provider credentials, native tools, and model-provider traffic | The native client | Backend and adapters must not proxy or persist this authority |
+| CLI/config, Hook wire, trace and adapter state directory identities | `CLIENT_DESCRIPTORS` in `adapter-common/src/clients/client-descriptors.mjs` | Lifecycle reports, Hook diagnostics and writeback use the ID for their respective boundary |
 | Jev semantic evaluation | Explicit Jev configuration and separate credential; caller-supplied normalized text | A probabilistic recommendation, never session, scope, completion, or permission authority |
 | Hook command identity | Versioned, client-qualified command plus validated required session/turn fields | Parsed HTTP request objects |
 | Automatic writeback content | The matching client and Turn's [native authority](#native-writeback-authority) | Hook or plugin text is not a fallback outside Trae's primary authority; trace, latest-Turn guesses, local database guesses, and another client's format are never fallbacks |

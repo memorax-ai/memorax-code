@@ -37,7 +37,7 @@ import {
   readOpenCodexTurn,
   recordCodexTraceEvent,
   traceTurnEventId,
-  type CodexTurnOutcome,
+  type TraceTurnOutcome,
 } from "../../trace/store.js";
 
 type CodexMemoryHookTurnStart = Omit<CodexTurnStartCommand, "version" | "client"> & {
@@ -402,7 +402,7 @@ async function recordTurnEnd(
   details: {
     rollout?: Pick<CodexRolloutTurn, "userPrompt" | "assistantReply" | "activities" | "usage">;
     sessionTurnIndex?: number;
-    outcome?: CodexTurnOutcome;
+    outcome?: TraceTurnOutcome;
     occurredAt?: string;
   } = {},
 ): Promise<void> {

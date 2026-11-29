@@ -3,6 +3,8 @@ import { readdir, readFile } from "node:fs/promises";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { CLIENT_DESCRIPTORS } from "../../../memorax-code-adapter-common/src/clients/client-descriptors.mjs";
+import { TRACE_RUNTIME_CLIENTS } from "../../dist/trace/config.js";
 
 const backendRoot = fileURLToPath(new URL("../..", import.meta.url));
 const backendSrc = join(backendRoot, "src");
@@ -100,6 +102,11 @@ const rules = [
     name: "memory service stays independent from HTTP and Backend composition",
     importers: ["memory/service.ts"],
     forbidden: ["node:http", "server-", "entrypoints/", "transport/http/", "app/state"],
+  },
+  {
+    name: "only the memory service composes native client implementations",
+    importers: (await sourceModules(join(backendSrc, "memory"))).filter((module) => module !== "memory/service.ts"),
+    forbidden: ["clients/"],
   },
   {
     name: "shared harness memory runtime stays independent from native clients, HTTP, composition, and provider transport",
@@ -213,9 +220,9 @@ const rules = [
     forbidden: ["lifecycle/backend/service", "service-entrypoint"],
   },
   {
-    name: "local trace stays independent from memory and server paths",
+    name: "local trace stays independent from native clients, memory and server paths",
     importers: await sourceModules(join(backendSrc, "trace")),
-    forbidden: ["memory/", "server-", "entrypoints/", "transport/http/"],
+    forbidden: ["clients/", "memory/", "server-", "entrypoints/", "transport/http/"],
   },
 ];
 
@@ -223,6 +230,13 @@ test("every native client has a memory runtime covered by shared source boundari
   const clients = (modules) => [...new Set(modules.map((module) => module.split("/")[1]))].sort();
   assert.notEqual(clientModules.length, 0);
   assert.deepEqual(clients(clientMemoryRuntimes), clients(clientModules));
+});
+
+test("trace runtime covers every descriptor trace ID in the established order", () => {
+  assert.deepEqual(TRACE_RUNTIME_CLIENTS, [
+    "codex", "claude", "dsh", "opencode", "codebuddy", "workbuddy", "trae", "cursor", "qoder",
+  ]);
+  assert.deepEqual(TRACE_RUNTIME_CLIENTS, CLIENT_DESCRIPTORS.map(({ traceClientId }) => traceClientId));
 });
 
 test("backend source boundaries keep production, observability, and lifecycle imports separated", async () => {

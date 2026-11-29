@@ -1,12 +1,6 @@
 import { createHash } from "node:crypto";
 import { mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import type {
-  ClaudeTurnActivity,
-  ClaudeTurnTokenUsage,
-} from "../clients/claude/transcript-turn.js";
-import type { CodexTurnActivity, CodexTurnTokenUsage } from "../clients/codex/rollout-turn.js";
-import type { CodeBuddyActivity } from "../clients/codebuddy/jsonl-history.js";
 import {
   TRACE_CLEANUP_DEBOUNCE_MS,
   TRACE_CURRENT_TURN_TTL_MS,
@@ -28,10 +22,32 @@ import { setTraceCacheEntry } from "./cache.js";
 
 export type TraceTurnOutcome = "completed" | "interrupted";
 export type TraceCurrentTurnState = "open" | TraceTurnOutcome;
-export type CodexTurnOutcome = TraceTurnOutcome;
-export type CodexCurrentTurnState = TraceCurrentTurnState;
-export type TraceTurnActivity = CodexTurnActivity | ClaudeTurnActivity | CodeBuddyActivity;
-export type TraceTurnTokenUsage = CodexTurnTokenUsage | ClaudeTurnTokenUsage;
+
+export type TraceTurnActivity =
+  | Readonly<{ index: number; type: "memory_cli_search" | "memory_cli_add" }>
+  | Readonly<{ index: number; type: "repo_memory_operation"; operation: "repo-build" | "repo-read" | "repo-update" }>
+  | Readonly<{ kind: "tool"; name: string; input?: string; output?: string }>;
+
+export type TraceTurnTokenUsage = {
+  input_tokens: number;
+  output_tokens: number;
+} & ({
+  cached_input_tokens: number;
+  cache_write_input_tokens: number;
+  reasoning_output_tokens: number;
+  total_tokens: number;
+} | {
+  cache_creation_input_tokens: number;
+  cache_read_input_tokens: number;
+  cache_creation: {
+    ephemeral_1h_input_tokens: number;
+    ephemeral_5m_input_tokens: number;
+  };
+  server_tool_use: {
+    web_search_requests: number;
+    web_fetch_requests: number;
+  };
+});
 
 export type TraceEventInput = Readonly<{
   eventId?: string;
@@ -54,27 +70,21 @@ export type TraceEventInput = Readonly<{
   now?: () => Date;
 }>;
 
-export type CodexTraceEventInput = TraceEventInput;
-export type ClaudeTraceEventInput = TraceEventInput;
 export type TraceEventWriteResult =
   | { written: true; path: string }
   | { written: false; reason: string };
 
-export type TraceCurrentTurnOptions = Readonly<{
+type CurrentTurnOptions = Readonly<{
   memoraxCodeHome?: string;
   env?: Record<string, string | undefined>;
   config?: ClientTraceConfig;
-  client?: TraceClient;
   expectedSessionId?: string;
   allowStale?: boolean;
   now?: () => Date;
 }>;
 
-export type CodexCurrentTurnOptions = Omit<TraceCurrentTurnOptions, "client">;
-export type ClaudeCurrentTurnOptions = Omit<TraceCurrentTurnOptions, "client">;
-export type TraceCurrentTurnReadOptions = TraceCurrentTurnOptions & Readonly<{
-  client: TraceClient;
-}>;
+export type TraceCurrentTurnOptions = CurrentTurnOptions & { readonly client?: TraceClient };
+export type TraceCurrentTurnReadOptions = CurrentTurnOptions & { readonly client: TraceClient };
 
 export type TraceRetentionOptions = Readonly<{
   memoraxCodeHome?: string;
@@ -83,18 +93,6 @@ export type TraceRetentionOptions = Readonly<{
   client: TraceClient;
   now?: () => Date;
 }>;
-
-export type CodexTraceRetentionOptions = Omit<TraceRetentionOptions, "client">;
-export type ClaudeTraceRetentionOptions = Omit<TraceRetentionOptions, "client">;
-
-type ExistingTraceJson = Record<string, unknown> & {
-  created_at?: unknown;
-  updated_at?: unknown;
-  codex?: unknown;
-  claude?: unknown;
-  dsh?: unknown;
-  opencode?: unknown;
-};
 
 const MAX_TRACE_CACHE_PATHS = 128;
 const eventCounters = new Map<string, number>();
@@ -152,19 +150,16 @@ async function recordTraceEventForClient(
 }
 
 export async function recordCodexTraceEvent(
-  input: CodexTraceEventInput,
+  input: TraceEventInput,
 ): Promise<TraceEventWriteResult> {
   return recordTraceEventForClient("codex", input);
 }
 
 export async function recordClaudeTraceEvent(
-  input: ClaudeTraceEventInput,
+  input: TraceEventInput,
 ): Promise<TraceEventWriteResult> {
   return recordTraceEventForClient("claude", input);
 }
-
-export type CodeBuddyCurrentTurnOptions = Omit<TraceCurrentTurnOptions, "client">;
-export type CodeBuddyTurnOutcome = TraceTurnOutcome;
 
 export function traceTurnEventId(
   traceContext: TraceContext | undefined,
@@ -219,14 +214,14 @@ export async function writeCurrentTraceTurn(
 
 export async function writeCurrentCodexTurn(
   traceContext: TraceContext | undefined,
-  options: CodexCurrentTurnOptions = {},
+  options: CurrentTurnOptions = {},
 ): Promise<{ written: true } | { written: false; reason: string }> {
   return writeCurrentTraceTurn(traceContext, { ...options, client: "codex" });
 }
 
 export async function writeCurrentClaudeTurn(
   traceContext: TraceContext | undefined,
-  options: ClaudeCurrentTurnOptions = {},
+  options: CurrentTurnOptions = {},
 ): Promise<{ written: true } | { written: false; reason: string }> {
   return writeCurrentTraceTurn(traceContext, { ...options, client: "claude" });
 }
@@ -245,7 +240,7 @@ export async function readCurrentTraceTurn(
 }
 
 export async function readCurrentCodexTurn(
-  options: CodexCurrentTurnOptions = {},
+  options: CurrentTurnOptions = {},
 ): Promise<
   | { ok: true; traceContext: TraceContext }
   | { ok: false; reason: "missing" | "invalid" | "stale" | "session_mismatch" }
@@ -254,7 +249,7 @@ export async function readCurrentCodexTurn(
 }
 
 export async function readCurrentClaudeTurn(
-  options: ClaudeCurrentTurnOptions = {},
+  options: CurrentTurnOptions = {},
 ): Promise<
   | { ok: true; traceContext: TraceContext }
   | { ok: false; reason: "missing" | "invalid" | "stale" | "session_mismatch" }
@@ -278,17 +273,17 @@ export async function readOpenTraceTurn(
 }
 
 export async function readOpenCodexTurn(
-  options: CodexCurrentTurnOptions = {},
+  options: CurrentTurnOptions = {},
 ): Promise<
   | { ok: true; traceContext: TraceContext }
   | { ok: false; reason: "missing" | "invalid" | "stale" | "session_mismatch" }
-  | { ok: false; reason: "closed"; outcome: CodexTurnOutcome }
+  | { ok: false; reason: "closed"; outcome: TraceTurnOutcome }
 > {
   return readOpenTraceTurn({ ...options, client: "codex" });
 }
 
 export async function readOpenClaudeTurn(
-  options: ClaudeCurrentTurnOptions = {},
+  options: CurrentTurnOptions = {},
 ): Promise<
   | { ok: true; traceContext: TraceContext }
   | { ok: false; reason: "missing" | "invalid" | "stale" | "session_mismatch" }
@@ -325,8 +320,8 @@ export async function markCurrentTraceTurnOutcome(
 
 export async function markCurrentCodexTurnOutcome(
   traceContext: TraceContext | undefined,
-  outcome: CodexTurnOutcome,
-  options: CodexCurrentTurnOptions = {},
+  outcome: TraceTurnOutcome,
+  options: CurrentTurnOptions = {},
 ): Promise<{ updated: true } | { updated: false; reason: string }> {
   return markCurrentTraceTurnOutcome(traceContext, outcome, { ...options, client: "codex" });
 }
@@ -334,22 +329,22 @@ export async function markCurrentCodexTurnOutcome(
 export async function markCurrentClaudeTurnOutcome(
   traceContext: TraceContext | undefined,
   outcome: TraceTurnOutcome,
-  options: ClaudeCurrentTurnOptions = {},
+  options: CurrentTurnOptions = {},
 ): Promise<{ updated: true } | { updated: false; reason: string }> {
   return markCurrentTraceTurnOutcome(traceContext, outcome, { ...options, client: "claude" });
 }
 
 export async function writeCurrentCodeBuddyTurn(
   traceContext: TraceContext | undefined,
-  options: CodeBuddyCurrentTurnOptions = {},
+  options: CurrentTurnOptions = {},
 ): Promise<{ written: true } | { written: false; reason: string }> {
   return writeCurrentTraceTurn(traceContext, { ...options, client: "codebuddy" });
 }
 
 export async function markCurrentCodeBuddyTurnOutcome(
   traceContext: TraceContext | undefined,
-  outcome: CodeBuddyTurnOutcome,
-  options: CodeBuddyCurrentTurnOptions = {},
+  outcome: TraceTurnOutcome,
+  options: CurrentTurnOptions = {},
 ): Promise<{ updated: true } | { updated: false; reason: string }> {
   return markCurrentTraceTurnOutcome(traceContext, outcome, { ...options, client: "codebuddy" });
 }
@@ -500,13 +495,13 @@ export async function pruneExpiredTraceSessionsForClient(
 }
 
 export async function pruneExpiredCodexTraceSessions(
-  options: CodexTraceRetentionOptions = {},
+  options: Omit<TraceRetentionOptions, "client"> = {},
 ): Promise<void> {
   return pruneExpiredTraceSessionsForClient({ ...options, client: "codex" });
 }
 
 export async function pruneExpiredClaudeTraceSessions(
-  options: ClaudeTraceRetentionOptions = {},
+  options: Omit<TraceRetentionOptions, "client"> = {},
 ): Promise<void> {
   return pruneExpiredTraceSessionsForClient({ ...options, client: "claude" });
 }
@@ -609,10 +604,10 @@ async function writeTraceJson(path: string, context: TraceContext, config: Clien
   await writeFile(path, `${JSON.stringify(trace, null, 2)}\n`, "utf8");
 }
 
-async function readExistingTraceJson(path: string): Promise<ExistingTraceJson | undefined> {
+async function readExistingTraceJson(path: string): Promise<Record<string, unknown> | undefined> {
   try {
-    const value = JSON.parse(await readFile(path, "utf8"));
-    return isRecord(value) ? value as ExistingTraceJson : undefined;
+    const value: unknown = JSON.parse(await readFile(path, "utf8"));
+    return isRecord(value) ? value : undefined;
   } catch {
     return undefined;
   }

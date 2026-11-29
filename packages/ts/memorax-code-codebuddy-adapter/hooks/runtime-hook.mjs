@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-import { createHash } from "node:crypto";
 import { appendFile, readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -21,6 +20,7 @@ const { buildUserProfilePreferencesContext } = await import(pathToFileURL(join(c
 const { resolveBackendConnection } = await import(pathToFileURL(join(commonRoot, "backend-connection.mjs")).href);
 const { requestMemorySearchGuidance } = await import(pathToFileURL(join(commonRoot, "hooks", "memory-search-guidance.mjs")).href);
 const { postBackendCommand } = await import(pathToFileURL(join(commonRoot, "backend-command.mjs")).href);
+const { createSyntheticTurnId } = await import(pathToFileURL(join(commonRoot, "hooks", "synthetic-turn-id.mjs")).href);
 const { resolveWorkBuddyWorkspaceKind } = await import(pathToFileURL(join(commonRoot, "default-workspace.mjs")).href);
 const { ensureBackendAvailable, stringValue: commonStringValue } = await import(pathToFileURL(join(commonRoot, "hooks", "ensure-backend-runner.mjs")).href);
 const {
@@ -107,7 +107,7 @@ if (event === "SessionStart") {
   const prompt = stringValue(input.prompt);
   if (!prompt) process.exit(0);
   const boundary = await fileBoundary(transcriptPath);
-  const turnId = provisionalTurnId(sessionId, boundary, prompt);
+  const turnId = createSyntheticTurnId("boundary", sessionId, boundary, prompt);
   const workspaceKind = client === "workbuddy" ? resolveWorkBuddyWorkspaceKind(input)
     : stringValue(input.workspace_kind) ?? stringValue(input.workspaceKind);
   await updatePending(pendingPath, (state) => {
@@ -211,7 +211,3 @@ async function bindMemoryCliTraceSession(sessionId) {
 }
 function shellSingleQuote(value) { return `'${value.replaceAll("'", "'\"'\"'")}'`; }
 function stringValue(value) { return typeof value === "string" && value.trim() ? value.trim() : undefined; }
-
-function provisionalTurnId(sessionId, boundary, prompt) {
-  return `${sessionId}:${boundary}:${createHash("sha256").update(prompt.trim()).digest("hex")}`;
-}

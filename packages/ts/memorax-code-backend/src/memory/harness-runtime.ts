@@ -1,3 +1,4 @@
+import { traceClientForWireClient } from "../../../memorax-code-adapter-common/src/clients/client-descriptors.mjs";
 import { defaultMemoraxCodeHome } from "../config/memorax-code.js";
 import {
   createAutomaticMemoryWritebackRuntime,
@@ -254,7 +255,7 @@ function validateTraceIdentity(
   context: TraceContext | undefined,
 ): void {
   if (!context) return;
-  const traceClient = client === "claude-code" ? "claude" : client;
+  const traceClient = traceClientForWireClient(client);
   if (
     context.client !== traceClient
     || context.sessionId !== turn.sessionId

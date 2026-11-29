@@ -273,6 +273,7 @@ async function runSetup({ existingCache = false, explicitCache = false, codexReg
     "backend-connection.mjs",
     "hooks/capture-cwd-hook.mjs",
     "hooks/client-hook-launcher.mjs",
+    "clients/client-descriptors.mjs",
     "clients/codebuddy-command.mjs",
     "windows-cli-invocation.mjs",
     "windows-directory-retry.mjs",

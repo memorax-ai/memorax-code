@@ -4,6 +4,9 @@ import { diagnoseLifecycleReport, clientDeploymentDiagnosticLines } from "../../
 import assert from "node:assert/strict";
 import { readdir, readFile, mkdtemp, rm } from "node:fs/promises";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import ts from "typescript";
+import { CLIENT_DESCRIPTORS } from "../../../memorax-code-adapter-common/src/clients/client-descriptors.mjs";
 import {
   LIFECYCLE_CLIENTS,
   isAdapterReady,
@@ -34,6 +37,21 @@ function installedAdapter(client) {
     ...(client.hookKey ? { [client.hookKey]: { ok: true, status: "unverified", configured: true, runtimeObserved: false } } : {}),
   };
 }
+
+test("the declared client descriptor tuple matches each runtime identity and display name", () => {
+  const path = fileURLToPath(new URL("../../../memorax-code-adapter-common/src/clients/client-descriptors.d.mts", import.meta.url));
+  const program = ts.createProgram([path], { types: [], lib: ["lib.es5.d.ts"] });
+  const checker = program.getTypeChecker();
+  const source = program.getSourceFile(path);
+  const symbol = checker.getExportsOfModule(checker.getSymbolAtLocation(source))
+    .find((entry) => entry.name === "CLIENT_DESCRIPTORS");
+  const tuple = checker.getTypeOfSymbolAtLocation(symbol, source);
+  assert.ok(checker.isTupleType(tuple));
+  const rows = checker.getTypeArguments(tuple).map((row) => Object.fromEntries(row.getProperties().map((field) => [
+    field.name, checker.getTypeOfSymbolAtLocation(field, source).value,
+  ])));
+  assert.deepEqual(rows, CLIENT_DESCRIPTORS);
+});
 
 test("lifecycle client catalog covers every Backend client without duplicate report keys", async () => {
   assert.equal(new Set(LIFECYCLE_CLIENTS.map(({ reportKey }) => reportKey)).size, LIFECYCLE_CLIENTS.length);

@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
@@ -15,6 +14,7 @@ const { buildUserProfilePreferencesContext } = await import(pathToFileURL(join(c
 const { resolveBackendConnection } = await import(pathToFileURL(join(commonRoot, "backend-connection.mjs")).href);
 const { requestMemorySearchGuidance } = await import(pathToFileURL(join(commonRoot, "hooks", "memory-search-guidance.mjs")).href);
 const { postBackendCommand } = await import(pathToFileURL(join(commonRoot, "backend-command.mjs")).href);
+const { createSyntheticTurnId, parseSyntheticTurnId } = await import(pathToFileURL(join(commonRoot, "hooks", "synthetic-turn-id.mjs")).href);
 const {
   atomicWriteJson,
   readJsonFile,
@@ -167,7 +167,7 @@ function prepareActiveTurn({ sessionId, prompt, cwd, workspaceKind }) {
       : {
           version: 1,
           sessionId,
-          turnId: createTraeTurnId(sessionId, now, prompt),
+          turnId: createSyntheticTurnId("createdAt", sessionId, now, prompt),
           prompt,
           ...(cwd ? { cwd } : {}),
           ...(workspaceKind ? { workspaceKind } : {}),
@@ -242,24 +242,11 @@ function validActiveTurn(value, sessionId) {
   if (!isRecord(value)
     || value.version !== 1
     || value.sessionId !== sessionId
-    || !validTraeTurnId(sessionId, value.turnId, value.prompt)
     || !contentValue(value.prompt)
+    || !parseSyntheticTurnId("createdAt", sessionId, value.turnId, value.prompt)
     || !Number.isSafeInteger(value.createdAt)
     || !Number.isSafeInteger(value.updatedAt)) return undefined;
   return value;
-}
-
-function createTraeTurnId(sessionId, createdAt, prompt) {
-  const digest = createHash("sha256").update(prompt.trim()).digest("hex");
-  return `${sessionId}:${createdAt}:${digest}`;
-}
-
-function validTraeTurnId(sessionId, turnId, prompt) {
-  if (typeof turnId !== "string" || !turnId.startsWith(`${sessionId}:`)) return false;
-  const match = /^([1-9]\d*):([a-f0-9]{64})$/.exec(turnId.slice(sessionId.length + 1));
-  return Boolean(match
-    && Number.isSafeInteger(Number(match[1]))
-    && match[2] === createHash("sha256").update(String(prompt).trim()).digest("hex"));
 }
 
 async function recordReminder(reminder) {

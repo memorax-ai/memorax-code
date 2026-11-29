@@ -14,7 +14,7 @@ import type {
   MemoryTurnWritebackSkipReason,
 } from "../../memory/turn-coordinator.js";
 import { parseNativeMessageTimestamp } from "../../shared/message-time.js";
-import { parseTraeTurnId, traePromptDigest } from "./turn-id.js";
+import { parseSyntheticTurnId } from "../../../../memorax-code-adapter-common/src/hooks/synthetic-turn-id.mjs";
 import { traceContextFromTraeHookBody, type TraceContext } from "../../trace/context.js";
 import {
   markCurrentTraceTurnOutcome,
@@ -117,9 +117,8 @@ export function createTraeMemoryHookRuntime(
       const entry = turnCoordinator.getTurn(key) ?? activeTurn;
       // Old Hooks already encode prompt observation in their validated Turn ID.
       // Trae has no native message clock; these remain observation timestamps.
-      const identity = parseTraeTurnId(command);
-      const userObservedAt = identity?.promptDigest === traePromptDigest(command.prompt)
-        ? parseNativeMessageTimestamp(identity.createdAt) : undefined;
+      const identity = parseSyntheticTurnId("createdAt", command.sessionId, command.turnId, command.prompt);
+      const userObservedAt = parseNativeMessageTimestamp(identity?.position);
       const traceContext = entry?.traceContext ?? traceContextFromTraeHookBody(command);
       const repositoryMemory = await memory.resolveRepositoryMemory(command);
       await recordCompletedTurn(traceContext, command, options, now);

@@ -1,27 +1,11 @@
 import { readFile } from "node:fs/promises";
 import { parseNativeMessageTimestamp } from "../../shared/message-time.js";
+import type { TraceTurnActivity, TraceTurnTokenUsage } from "../../trace/store.js";
 
 type JsonRecord = Record<string, unknown>;
 
-export type ClaudeTurnTokenUsage = {
-  input_tokens: number;
-  cache_creation_input_tokens: number;
-  cache_read_input_tokens: number;
-  output_tokens: number;
-  cache_creation: {
-    ephemeral_1h_input_tokens: number;
-    ephemeral_5m_input_tokens: number;
-  };
-  server_tool_use: {
-    web_search_requests: number;
-    web_fetch_requests: number;
-  };
-};
-
-export type ClaudeTurnActivity = Readonly<{
-  index: number;
-  type: "memory_cli_search" | "memory_cli_add";
-}>;
+export type ClaudeTurnTokenUsage = Extract<TraceTurnTokenUsage, { cache_read_input_tokens: number }>;
+export type ClaudeTurnActivity = Extract<TraceTurnActivity, { type: "memory_cli_search" | "memory_cli_add" }>;
 
 export type ClaudeTranscriptTurn = {
   sessionId: string;

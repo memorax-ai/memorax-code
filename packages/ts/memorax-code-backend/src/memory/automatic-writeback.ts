@@ -34,6 +34,7 @@ import type {
   RepositoryMemoryScopeFailureReason,
 } from "../repository/scope.js";
 import type { TraceContext } from "../trace/context.js";
+import type { MemoryHookClient } from "./hook-command.js";
 import {
   hasMeaningfulMemoryPayloadText,
   redactBoundedMemoryPayloadText,
@@ -44,7 +45,7 @@ import type { MemoraxQuotaSnapshot } from "../provider/memorax/quota.js";
 import { parseNativeMessageTimestamp } from "../shared/message-time.js";
 import { countAddTextChars, MEMORAX_DIALOGUE_MAX_MESSAGE_CHARS } from "../provider/memorax/add-limits.js";
 
-export type AutomaticMemoryWritebackClient = "codex" | "claude-code" | "opencode" | "dsh" | "codebuddy" | "workbuddy" | "trae" | "cursor" | "qoder";
+export type AutomaticMemoryWritebackClient = MemoryHookClient;
 
 export type AutomaticMemoryWritebackTiming = {
   userTimestamp?: number;
