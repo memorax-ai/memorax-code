@@ -385,6 +385,8 @@ test("local-only trace gate rejects direct network capability in trace core", as
     });
     assert.equal(initialized.status, 0, initialized.stderr);
     for (const file of [
+      join(sourceDir, "trace", "cache.ts"),
+      join(sourceDir, "trace", "project.ts"),
       join(sourceDir, "trace", "store.ts"),
       join(sourceDir, "memory", "background-diagnostics.ts"),
       join(sourceDir, "lifecycle", "diagnostic-history.ts"),
@@ -396,6 +398,8 @@ test("local-only trace gate rejects direct network capability in trace core", as
 
     const result = await runChecker(undefined, copiedChecker);
     assert.equal(result.code, 1);
+    assert.match(result.stderr, /trace\/cache\.ts: local trace core depends on network capability/);
+    assert.match(result.stderr, /trace\/project\.ts: local trace core depends on network capability/);
     assert.match(result.stderr, /trace\/store\.ts: local trace core depends on network capability/);
     assert.match(result.stderr, /memory\/background-diagnostics\.ts: local trace core depends on network capability/);
     assert.match(result.stderr, /lifecycle\/diagnostic-history\.ts: local trace core depends on network capability/);

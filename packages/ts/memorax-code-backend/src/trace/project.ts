@@ -22,10 +22,8 @@ export function resolveMemoryProject(cwd: string | undefined): MemoryProjectIden
     let marker;
     try {
       marker = lstatSync(join(current, ".git"), { throwIfNoEntry: false });
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code;
-      if (code === "EACCES" || code === "EPERM") return undefined;
-      throw error;
+    } catch {
+      return undefined;
     }
     if (marker) {
       if (!marker.isDirectory() && !marker.isFile()) return undefined;

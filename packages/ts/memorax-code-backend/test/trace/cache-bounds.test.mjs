@@ -29,7 +29,7 @@ async function eventIds(path) {
   return (await readFile(path, "utf8")).trim().split("\n").map((line) => JSON.parse(line).event_id);
 }
 
-test("trace cache eviction forgets retired counters and rechecks retained event IDs on disk", async (t) => {
+test("trace cache pressure keeps recently written counters and rechecks evicted event IDs on disk", async (t) => {
   const home = await temporaryHome(t);
   const now = new Date();
   const paths = tracePaths(home);
@@ -37,12 +37,18 @@ test("trace cache eviction forgets retired counters and rechecks retained event 
   await writeEvent(home, "retired", now);
   await writeEvent(home, "retained", now);
   await writeEvent(home, "retained", now, "saved");
+  await writeEvent(home, "active", now);
   await rm(paths.sessionDir("retired"), { recursive: true });
   await appendFile(paths.eventsJsonl("retained"), `{"event_id":"external"}\n${JSON.stringify({ event_id: clippedId })}\n`);
 
   for (let start = 0; start < 128; start += 8) {
     await Promise.all(Array.from({ length: 8 }, (_, i) => writeEvent(home, `session-${start + i}`, now)));
+    if (start === 64) await writeEvent(home, "active", now);
   }
+
+  const later = new Date(now.getTime() + 1);
+  await writeEvent(home, "active", later);
+  assert.equal((await eventIds(paths.eventsJsonl("active"))).at(-1), `evt_${later.getTime()}_3`);
 
   await writeEvent(home, "retired", now);
   assert.deepEqual(await eventIds(paths.eventsJsonl("retired")), [`evt_${now.getTime()}_1`]);
@@ -90,6 +96,30 @@ test("retention debounce drops old roots under pressure and resumes pruning with
 function project(cwd) {
   return traceContextFromHookBody({ session_id: "project", cwd }).memoryProject;
 }
+
+test("invalid Hook working directories preserve turn identity without inheriting the parent project", async (t) => {
+  const repo = await temporaryHome(t);
+  const readme = join(repo, "README.md");
+  const loop = join(repo, "loop");
+  await mkdir(join(repo, ".git"));
+  await writeFile(readme, "readme\n");
+  await symlink(loop, loop, process.platform === "win32" ? "junction" : "dir");
+
+  for (const [label, cwd] of [
+    ["regular file", readme],
+    ["child of a regular file", join(readme, "child")],
+    ["symbolic link loop", loop],
+    ["overlong path component", join(repo, "x".repeat(512))],
+    ["embedded NUL", join(repo, "invalid\0component")],
+  ]) {
+    await t.test(label, () => {
+      const context = traceContextFromHookBody({ cwd, session_id: "s1", turn_id: "t1" });
+      assert.equal(context.sessionId, "s1");
+      assert.equal(context.turnId, "t1");
+      assert.equal(context.memoryProject, undefined);
+    });
+  }
+});
 
 test("trace project IDs hash canonical roots for files and directories and reject a symlinked Git marker", async (t) => {
   const home = await temporaryHome(t);

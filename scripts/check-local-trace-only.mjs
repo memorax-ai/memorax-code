@@ -73,8 +73,10 @@ const localTraceCoreSources = new Set([
   "packages/ts/memorax-code-backend/src/lifecycle/cli-diagnostics.ts",
   "packages/ts/memorax-code-backend/src/lifecycle/diagnostic-history.ts",
   "packages/ts/memorax-code-backend/src/memory/reminder-trace-recorder.ts",
+  "packages/ts/memorax-code-backend/src/trace/cache.ts",
   "packages/ts/memorax-code-backend/src/trace/config.ts",
   "packages/ts/memorax-code-backend/src/trace/context.ts",
+  "packages/ts/memorax-code-backend/src/trace/project.ts",
   "packages/ts/memorax-code-backend/src/trace/store.ts",
 ]);
 
