@@ -1,4 +1,3 @@
-import type { AutomaticMemoryWritebackRejectionReason } from "../../memory/automatic-writeback.js";
 import {
   createHarnessMemoryRuntime,
   type HarnessMemoryRuntimeOptions,
@@ -14,7 +13,6 @@ import type {
   MemoryTurnState,
   MemoryTurnWritebackSkipReason,
 } from "../../memory/turn-coordinator.js";
-import type { RepositoryMemoryScopeFailureReason } from "../../repository/scope.js";
 import { parseNativeMessageTimestamp } from "../../shared/message-time.js";
 import { parseTraeTurnId, traePromptDigest } from "./turn-id.js";
 import { traceContextFromTraeHookBody, type TraceContext } from "../../trace/context.js";
@@ -24,13 +22,7 @@ import {
   traceTurnEventId,
 } from "../../trace/store.js";
 
-export type TraeMemoryHookWritebackSkipReason =
-  | "turn_metadata_mismatch"
-  | "interrupted"
-  | "config_missing"
-  | RepositoryMemoryScopeFailureReason
-  | AutomaticMemoryWritebackRejectionReason
-  | MemoryTurnWritebackSkipReason;
+export type TraeMemoryHookWritebackSkipReason = MemoryTurnWritebackSkipReason;
 
 export type TraeMemoryHookWritebackResult =
   | { ok: true; scheduled: true }
@@ -63,11 +55,11 @@ export function createTraeMemoryHookRuntime(
   const completedTurns = new Set<string>();
   // Active snapshots outlive coordinator TTL to preserve long turns' interruption authority.
   const activeTurns = new Map<string, MemoryTurnState>();
-  const turnStartOperations = new Map<string, Promise<MemoryHookTurnStartResult>>();
+  const sessionOperations = new Map<string, Promise<unknown>>();
   const runtimeTurnLimit = positiveInteger(options.maxEntries, 256);
 
-  const runtime: TraeMemoryHookRuntime = {
-    async recordTurnStart(command) {
+  const handlers = {
+    async recordTurnStart(command: TraeTurnStartCommand): Promise<MemoryHookTurnStartResult> {
       turnCoordinator.pruneExpired();
       const commandKey = traeRuntimeTurnKey(command.sessionId, command.turnId);
       if (interruptedTurns.has(commandKey) || completedTurns.has(commandKey)) return { ok: true };
@@ -95,7 +87,6 @@ export function createTraeMemoryHookRuntime(
         createdAt,
         traceContext,
         prompt: command.prompt,
-        // Publish before tracing can yield to a concurrent Stop.
         onTurnRegistered(turn) {
           activeTurns.delete(command.sessionId);
           activeTurns.set(command.sessionId, turn);
@@ -108,8 +99,10 @@ export function createTraeMemoryHookRuntime(
       });
     },
 
-    async writeback(command) {
-      const assistantObservedAt = command.assistantObservedAt ?? now();
+    async writeback(
+      command: TraeWritebackCommand,
+      assistantObservedAt: number,
+    ): Promise<TraeMemoryHookWritebackResult> {
       turnCoordinator.pruneExpired();
       const commandKey = traeRuntimeTurnKey(command.sessionId, command.turnId);
       const activeTurn = activeTurns.get(command.sessionId);
@@ -144,10 +137,8 @@ export function createTraeMemoryHookRuntime(
         traceContext,
       });
       // A validated Stop stays completed even when automatic Add retains metadata.
-      if (!interruptedTurns.has(commandKey)) rememberBounded(completedTurns, commandKey, runtimeTurnLimit);
+      rememberBounded(completedTurns, commandKey, runtimeTurnLimit);
       await recordMaterializedTurn(traceContext, command, options);
-      // Clear only the captured snapshot; a newer turn may have registered
-      // while this Stop was awaiting completion.
       if (
         activeTurn?.clientTurnId === command.turnId
         && activeTurns.get(command.sessionId) === activeTurn
@@ -163,28 +154,36 @@ export function createTraeMemoryHookRuntime(
         ? { ok: true, scheduled: true }
         : { ok: true, scheduled: false, reason: completed.reason };
     },
+  };
 
+  function queueSessionOperation<T>(sessionId: string, operation: () => Promise<T>): Promise<T> {
+    const previous = sessionOperations.get(sessionId) ?? Promise.resolve();
+    const queued = previous.then(operation, operation);
+    sessionOperations.set(sessionId, queued);
+    const clear = () => {
+      if (sessionOperations.get(sessionId) === queued) sessionOperations.delete(sessionId);
+    };
+    void queued.then(clear, clear);
+    return queued;
+  }
+
+  return {
+    recordTurnStart(command) {
+      return queueSessionOperation(command.sessionId, () => handlers.recordTurnStart(command));
+    },
+    writeback(command) {
+      const assistantObservedAt = command.assistantObservedAt ?? now();
+      return queueSessionOperation(command.sessionId, () => handlers.writeback(command, assistantObservedAt));
+    },
     size() {
       return memory.size();
     },
-
     close() {
       interruptedTurns.clear();
       completedTurns.clear();
       activeTurns.clear();
-      turnStartOperations.clear();
+      sessionOperations.clear();
       memory.close();
-    },
-  };
-
-  return {
-    ...runtime,
-    recordTurnStart(command) {
-      return queueSessionTurnStart(
-        turnStartOperations,
-        command.sessionId,
-        () => runtime.recordTurnStart(command),
-      );
     },
   };
 }
@@ -306,23 +305,6 @@ async function recordTraceBestEffort(
       error: error instanceof Error ? error.message : String(error),
     });
   }
-}
-
-function queueSessionTurnStart(
-  operations: Map<string, Promise<MemoryHookTurnStartResult>>,
-  sessionId: string,
-  operation: () => Promise<MemoryHookTurnStartResult>,
-): Promise<MemoryHookTurnStartResult> {
-  const previous: Promise<unknown> = operations.get(sessionId) ?? Promise.resolve();
-  const queued = previous
-    .catch(() => undefined)
-    .then(operation);
-  operations.set(sessionId, queued);
-  const clear = () => {
-    if (operations.get(sessionId) === queued) operations.delete(sessionId);
-  };
-  void queued.then(clear, clear);
-  return queued;
 }
 
 function positiveInteger(value: unknown, fallback: number): number {

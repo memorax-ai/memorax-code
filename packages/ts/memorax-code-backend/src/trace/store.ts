@@ -24,6 +24,7 @@ import {
   type TraceRelatedTurn,
 } from "./context.js";
 import { appendRepairingJsonl } from "../shared/jsonl-append.js";
+import { setTraceCacheEntry } from "./cache.js";
 
 export type TraceTurnOutcome = "completed" | "interrupted";
 export type TraceCurrentTurnState = "open" | TraceTurnOutcome;
@@ -95,6 +96,7 @@ type ExistingTraceJson = Record<string, unknown> & {
   opencode?: unknown;
 };
 
+const MAX_TRACE_CACHE_PATHS = 128;
 const eventCounters = new Map<string, number>();
 const lastCleanupByRoot = new Map<string, number>();
 const currentTurnPathOperations = new Map<string, Promise<unknown>>();
@@ -144,9 +146,7 @@ async function recordTraceEventForClient(
 
   await writeTraceJson(paths.traceJson(traceContext.sessionId), traceContext, config, now);
   const explicitEventId = normalizedString(input.eventId)?.slice(0, 200);
-  const eventId = explicitEventId || nextEventId(sessionDir, now);
-  const event = buildTraceEvent(input, config, now, eventId);
-  const appended = await appendJsonlEvent(eventsPath, event, explicitEventId);
+  const appended = await appendJsonlEvent(eventsPath, input, config, now, explicitEventId);
   if (!appended) return { written: false, reason: "duplicate_event" };
   return { written: true, path: eventsPath };
 }
@@ -629,7 +629,7 @@ async function pruneExpiredTraceSessions(
     if (now.getTime() - lastCleanup < TRACE_CLEANUP_DEBOUNCE_MS) return;
     if (await hasFreshCleanupMarker(root, now)) return;
   }
-  lastCleanupByRoot.set(root, now.getTime());
+  setTraceCacheEntry(lastCleanupByRoot, root, now.getTime(), MAX_TRACE_CACHE_PATHS);
   const sessionsRoot = join(root, "sessions");
   let entries: string[];
   try {
@@ -646,7 +646,9 @@ async function pruneExpiredTraceSessions(
       const activityMs = await sessionActivityMs(path, info.mtimeMs);
       if (activityMs < cutoff) {
         await rm(path, { recursive: true, force: true });
-        eventIdsByPath.delete(join(path, "events.jsonl"));
+        const eventsPath = join(path, "events.jsonl");
+        eventCounters.delete(eventsPath);
+        eventIdsByPath.delete(eventsPath);
       }
     } catch {
       // Ignore cleanup races.
@@ -677,7 +679,7 @@ async function writeMaxFileWarningEvent(input: {
     if (isNodeErrorCode(error, "EEXIST")) return;
     return;
   }
-  const event = buildTraceEvent({
+  await appendJsonlEvent(input.eventsPath, {
     ...input.input,
     type: "trace_warning",
     source: "trace-store",
@@ -686,21 +688,25 @@ async function writeMaxFileWarningEvent(input: {
     request: undefined,
     response: { reason: "max_file_bytes", max_file_bytes: input.config.maxFileBytes },
     error: undefined,
-  }, input.config, input.now, nextEventId(input.sessionDir, input.now));
-  await appendJsonlEvent(input.eventsPath, event);
+  }, input.config, input.now);
 }
 
 async function appendJsonlEvent(
   path: string,
-  event: Record<string, unknown>,
+  input: TraceEventInput,
+  config: ClientTraceConfig,
+  now: Date,
   explicitEventId?: string,
 ): Promise<boolean> {
   return await serializeTraceEventPath(path, async () => {
     const knownEventIds = await traceEventIds(path);
-    if (explicitEventId && knownEventIds.has(explicitEventId)) return false;
+    // A clipped ID may end in whitespace. Disk rehydration trims legacy IDs.
+    const explicitKey = explicitEventId?.trimEnd();
+    if (explicitKey && knownEventIds.has(explicitKey)) return false;
+    const eventId = explicitEventId ?? nextEventId(path, now, knownEventIds);
+    const event = buildTraceEvent(input, config, now, eventId);
     await appendRepairingJsonl(path, `${JSON.stringify(event)}\n`);
-    const eventId = normalizedString(event.event_id);
-    if (eventId) knownEventIds.add(eventId);
+    knownEventIds.add(explicitKey ?? eventId);
     return true;
   });
 }
@@ -712,9 +718,8 @@ async function traceEventIds(path: string): Promise<Set<string>> {
   let text = "";
   try {
     text = await readFile(path, "utf8");
-  } catch {
-    eventIdsByPath.set(path, eventIds);
-    return eventIds;
+  } catch (error) {
+    if (!isNodeErrorCode(error, "ENOENT")) throw error;
   }
   for (const line of text.split(/\r?\n/)) {
     if (!line.trim()) continue;
@@ -727,7 +732,7 @@ async function traceEventIds(path: string): Promise<Set<string>> {
       // appendRepairingJsonl owns incomplete-tail recovery.
     }
   }
-  eventIdsByPath.set(path, eventIds);
+  setTraceCacheEntry(eventIdsByPath, path, eventIds, MAX_TRACE_CACHE_PATHS);
   return eventIds;
 }
 
@@ -775,10 +780,12 @@ async function sessionActivityMs(sessionDir: string, fallbackMs: number): Promis
   return Math.max(...candidates);
 }
 
-function nextEventId(sessionKey: string, now: Date): string {
-  const counter = (eventCounters.get(sessionKey) ?? 0) + 1;
-  eventCounters.set(sessionKey, counter);
-  return `evt_${now.getTime()}_${counter}`;
+function nextEventId(path: string, now: Date, knownEventIds: ReadonlySet<string>): string {
+  const prefix = `evt_${now.getTime()}_`;
+  let counter = (eventCounters.get(path) ?? 0) + 1;
+  while (knownEventIds.has(`${prefix}${counter}`)) counter++;
+  setTraceCacheEntry(eventCounters, path, counter, MAX_TRACE_CACHE_PATHS);
+  return `${prefix}${counter}`;
 }
 
 function hashText(value: string): string {

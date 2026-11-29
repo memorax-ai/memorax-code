@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
 import { readdirSync, writeFileSync } from "node:fs";
-import { mkdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdir, open, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
 import { createCursorMemoryHookRuntime } from "../../../dist/clients/cursor/memory-hook-runtime.js";
@@ -13,7 +13,8 @@ import { readDiagnosticHistory } from "../../../dist/lifecycle/diagnostic-histor
 import { createMemoryService } from "../../../dist/memory/service.js";
 import { createMemorySearchGuidanceRuntime } from "../../../dist/memory/search-guidance.js";
 import { JEV_MODEL } from "../../../dist/provider/jev/adapter.js";
-import { readCurrentTraceTurn } from "../../../dist/trace/store.js";
+import { clientTracePaths } from "../../../dist/trace/config.js";
+import { readCurrentTraceTurn, readOpenTraceTurn } from "../../../dist/trace/store.js";
 import { withJsonFileLockAsync } from "../../../../memorax-code-adapter-common/src/config-utils.mjs";
 import { databaseFixture, nativeField, nativeMessage } from "./support/database-fixtures.mjs";
 
@@ -93,6 +94,66 @@ test("Cursor first turn reads DB QA without transcript or starting content, once
     assert.equal(second.writes.length, 0);
     assert.deepEqual(quotaCalls, [], "Cursor must leave Add notices for clients that can display them");
   } finally { first.instance.close(); second?.instance.close(); await f.cleanup(); }
+});
+
+test("Cursor closes the CLI turn when the terminal trace event cannot be appended", async (t) => {
+  for (const [status, outcome, reason] of [
+    ["completed", "completed", "response_digest_missing"],
+    ["aborted", "interrupted", "interrupted"],
+  ]) await t.test(status, async () => {
+    const f = await fixture();
+    f.env.MEMORAX_CODE_CURSOR_TRACE_ENABLED = "true";
+    const diagnostics = [];
+    const { instance, writes } = runtime(f, {
+      diagnosticLogger: (name, fields) => diagnostics.push({ name, fields }),
+    });
+    const reader = { client: "cursor", memoraxCodeHome: f.home, expectedSessionId: f.sessionId };
+    try {
+      assert.equal((await instance.recordTurnStart(f.start)).recorded, true);
+      assert.equal((await readOpenTraceTurn(reader)).ok, true);
+      const events = clientTracePaths("cursor", f.home).eventsJsonl(f.sessionId);
+      await rm(events);
+      await mkdir(events);
+
+      assert.deepEqual(await instance.writeback(stop(f.start, status)), { ok: true, scheduled: false, reason });
+      assert.deepEqual(writes, []);
+      assert.deepEqual(diagnostics.filter(({ name }) => name === "cursor_trace.write_failed")
+        .map(({ fields }) => fields.label), ["turn_end"]);
+      assert.deepEqual(await readOpenTraceTurn(reader), { ok: false, reason: "closed", outcome });
+    } finally { instance.close(); await f.cleanup(); }
+  });
+});
+
+test("Cursor retains turn_end and diagnoses a read-only session current-turn file", async (t) => {
+  const f = await fixture();
+  f.env.MEMORAX_CODE_CURSOR_TRACE_ENABLED = "true";
+  const failures = [];
+  const { instance } = runtime(f, {
+    diagnosticLogger(name, fields) {
+      if (name === "cursor_trace.write_failed") failures.push(fields.label);
+    },
+  });
+  t.after(async () => { instance.close(); await f.cleanup(); });
+  assert.equal((await instance.recordTurnStart(f.start)).recorded, true);
+  const paths = clientTracePaths("cursor", f.home);
+  const scoped = paths.sessionCurrentTurnPath(f.sessionId);
+  await chmod(scoped, 0o400);
+  try {
+    try {
+      const file = await open(scoped, "r+");
+      await file.close();
+      return t.skip("this user can write mode-0400 files");
+    } catch (error) {
+      if (error.code !== "EACCES" && error.code !== "EPERM") throw error;
+    }
+    assert.equal((await instance.writeback(stop(f.start))).reason, "response_digest_missing");
+    const events = (await readFile(paths.eventsJsonl(f.sessionId), "utf8")).trim().split("\n").map(JSON.parse);
+    assert.deepEqual(events.filter((event) => event.type === "turn_end").map((event) => event.outcome), ["completed"]);
+    assert.equal(JSON.parse(await readFile(scoped, "utf8")).turn_state, "open");
+    assert.deepEqual(failures, ["current_turn_close"]);
+  } finally {
+    await chmod(scoped, 0o600);
+  }
 });
 
 test("Cursor projectless turns use the shared General scope without a workspace", async () => {

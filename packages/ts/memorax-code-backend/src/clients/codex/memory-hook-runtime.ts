@@ -5,7 +5,6 @@ import {
   type CodexRolloutTurn,
   type CodexRolloutTurnFailureReason,
 } from "./rollout-turn.js";
-import type { AutomaticMemoryWritebackRejectionReason } from "../../memory/automatic-writeback.js";
 import {
   createHarnessMemoryRuntime,
   type HarnessMemoryRuntime,
@@ -23,6 +22,7 @@ import type { MemoryDiagnosticLogger } from "../../memory/observability.js";
 import type {
   MemoryTurnCoordinator,
   MemoryTurnState,
+  MemoryTurnWritebackSkipReason,
 } from "../../memory/turn-coordinator.js";
 import { resolveConfiguredRepositoryMemory, type ConfiguredRepositoryMemoryResult } from "../../memory/repository-session.js";
 import { repositoryMemoryScopeContainsWorkspace } from "../../repository/scope.js";
@@ -63,11 +63,8 @@ type CodexMemoryHookWritebackSkipReason =
   | "missing_session_id"
   | "non_materialized_session"
   | "turn_id_missing"
-  | "turn_metadata_mismatch"
-  | "config_missing"
   | CodexRolloutTurnFailureReason
-  | RepositoryMemoryScopeFailureReason
-  | AutomaticMemoryWritebackRejectionReason;
+  | MemoryTurnWritebackSkipReason;
 
 export type CodexMemoryHookWritebackResult =
   | { ok: true; scheduled: true }

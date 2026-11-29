@@ -2,7 +2,7 @@ import {
   memoryProjectFromUnknown,
   resolveMemoryProject,
   type MemoryProjectIdentity,
-} from "../memory/project.js";
+} from "./project.js";
 
 export type TraceContextOrigin =
   | "codex-hook-body"

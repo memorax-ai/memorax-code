@@ -1,3 +1,4 @@
+import { defaultMemoraxCodeHome } from "../config/memorax-code.js";
 import {
   createAutomaticMemoryWritebackRuntime,
   type AutomaticMemoryWritebackEnqueue,
@@ -11,6 +12,7 @@ import type {
   MemoryObservabilitySource,
 } from "./observability.js";
 import {
+  claimQuotaNotice,
   createPendingQuotaNoticeRuntime,
   type PendingQuotaNoticeRuntime,
   type QuotaNoticeClaimer,
@@ -95,10 +97,14 @@ export function createHarnessMemoryRuntime(
   options: HarnessMemoryRuntimeOptions = {},
 ) {
   const now = options.now ?? (() => Date.now());
+  const env = options.env ?? process.env;
+  const effectiveHome = options.memoraxCodeHome?.trim() || defaultMemoraxCodeHome(env);
+  // Pin the home, but read current credentials and switches for each operation.
+  const effectiveEnv = () => ({ ...env, MEMORAX_CODE_HOME: effectiveHome });
   const pendingQuotaNotice = definition.quotaNotices === false ? undefined : options.pendingQuotaNotice ?? createPendingQuotaNoticeRuntime({
-    claimQuotaNotice: options.claimQuotaNotice,
+    claimQuotaNotice: (config, quota, noticeOptions) =>
+      (options.claimQuotaNotice ?? claimQuotaNotice)(config, quota, { ...noticeOptions, env: effectiveEnv() }),
     diagnosticLogger: options.diagnosticLogger,
-    env: options.env,
   });
   const automaticWriteback: {
     enqueue: AutomaticMemoryWritebackEnqueue;
@@ -109,6 +115,7 @@ export function createHarnessMemoryRuntime(
     : options.automaticWriteback
       ? { enqueue: options.automaticWriteback }
       : createAutomaticMemoryWritebackRuntime({
+        memoraxCodeHome: effectiveHome,
         diagnosticLogger: options.diagnosticLogger,
         queueQuotaNotice: pendingQuotaNotice?.queue,
       });
@@ -133,8 +140,8 @@ export function createHarnessMemoryRuntime(
       workspaceKind: input.workspaceKind,
       requireBoundScope: input.requireBoundScope,
       restoreScope: input.restoreScope,
-      memoraxCodeHome: options.memoraxCodeHome ?? options.env?.MEMORAX_CODE_HOME,
-      env: options.env,
+      memoraxCodeHome: effectiveHome,
+      env: effectiveEnv(),
     });
   }
 
@@ -172,10 +179,10 @@ export function createHarnessMemoryRuntime(
           workspaceScopeReason: repositoryMemory.ok ? undefined : repositoryMemory.reason,
         });
       }
+      const traceOptions = { memoraxCodeHome: effectiveHome, env: effectiveEnv() };
       await recordTraceBestEffort("turn_start_event", recordTraceEvent({
         eventId: traceTurnEventId(turn.traceContext, "turn_start"),
-        memoraxCodeHome: options.memoraxCodeHome,
-        env: options.env,
+        ...traceOptions,
         traceContext: turn.traceContext,
         type: "turn_start",
         source: definition.turnStartTraceSource ?? "unknown",
@@ -192,8 +199,7 @@ export function createHarnessMemoryRuntime(
         ? { ...turn.traceContext, cwd: scope.boundWorkspaceRoot, workspaceKind: "projectless" }
         : turn.traceContext;
       await recordTraceBestEffort("current_turn_write", writeCurrentTraceTurn(currentTurnContext, {
-        memoraxCodeHome: options.memoraxCodeHome,
-        env: options.env,
+        ...traceOptions,
         now: () => new Date(now()),
       }));
       const repoMemoryWorktree = resolvedRepoMemoryWorktree(repositoryMemory);
@@ -222,7 +228,7 @@ export function createHarnessMemoryRuntime(
         writeback: {
           client: definition.client,
           sessionKey: input.sessionId,
-          env: options.env ?? process.env,
+          env: effectiveEnv(),
           fetchImpl: options.fetchImpl,
           memoryObservability: options.memoryObservability,
           memoryObservabilitySource: definition.writebackSource,

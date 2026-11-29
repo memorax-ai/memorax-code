@@ -213,8 +213,8 @@ const rules = [
     forbidden: ["lifecycle/backend/service", "service-entrypoint"],
   },
   {
-    name: "Codex trace store stays independent from memory and server paths",
-    importers: ["trace/store.ts"],
+    name: "local trace stays independent from memory and server paths",
+    importers: await sourceModules(join(backendSrc, "trace")),
     forbidden: ["memory/", "server-", "entrypoints/", "transport/http/"],
   },
 ];

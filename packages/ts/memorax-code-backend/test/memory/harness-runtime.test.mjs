@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readdir, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -7,6 +7,74 @@ import { createHarnessMemoryRuntime } from "../../dist/memory/harness-runtime.js
 import { createRepositoryMemorySessionRuntime } from "../../dist/memory/repository-session.js";
 import { createMemoryTurnCoordinator } from "../../dist/memory/turn-coordinator.js";
 import { createPendingQuotaNoticeRuntime } from "../../dist/memory/quota-notice.js";
+import { claudeTracePaths } from "../../dist/trace/config.js";
+import { traceContextFromClaudeHookBody } from "../../dist/trace/context.js";
+
+test("standalone harness uses one home for scope, trace, automatic Add and quota notices", async (t) => {
+  for (const [name, homeOptions, changeEnv, userId = "home-user"] of [
+    ["explicit home only", (home) => ({ memoraxCodeHome: home })],
+    ["environment home only", (home) => ({ env: { MEMORAX_CODE_HOME: home } })],
+    ["explicit home overrides environment", (home, other) => ({ memoraxCodeHome: home, env: { MEMORAX_CODE_HOME: other } })],
+    ["blank explicit home uses environment", (home) => ({ memoraxCodeHome: " \t ", env: { MEMORAX_CODE_HOME: home } })],
+    ["explicit home stays pinned when the matching environment home changes",
+      (home) => ({ memoraxCodeHome: home, env: { MEMORAX_CODE_HOME: home } }),
+      (env, other) => { env.MEMORAX_CODE_HOME = other; }],
+    ["updated base user is visible with a conflicting environment home",
+      (home, other) => ({ memoraxCodeHome: home, env: { MEMORAX_CODE_HOME: other } }),
+      (env) => { env.MEMORAX_CODE_MEMORAX_USER_ID = "updated-user"; }, "updated-user"],
+  ]) await t.test(name, async (t) => {
+    const root = await mkdtemp(join(tmpdir(), "memorax-harness-home-"));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const home = join(root, "home"), other = join(root, "other"), cwd = join(root, "workspace");
+    await Promise.all([mkdir(home), mkdir(other), mkdir(cwd)]);
+    t.mock.property(process, "env", { MEMORAX_CODE_HOME: other });
+    await writeFile(join(home, "config.toml"), [
+      "[memorax]", 'endpoint = "http://home.test"', 'api_key = "test-key"', 'user_id = "home-user"',
+      "[memory.writeback]", "enabled = true", "buffer_enabled = false",
+      "[trace.claude]", "enabled = true",
+    ].join("\n"));
+    const requests = [];
+    let finishAdd;
+    const addFinished = new Promise((resolve) => { finishAdd = resolve; });
+    const options = homeOptions(home, other);
+    const runtime = createHarnessMemoryRuntime(definition("claude-code"), {
+      ...options,
+      fetchImpl: async (url, init) => {
+        requests.push({ url: String(url), userId: JSON.parse(init.body).user_id });
+        return Response.json({ success: true, data: { task_id: "add", status: "queued", balances: [{
+          product_code: "memory_api", feature_code: "memory_write", spec_key: "calls",
+          quota_unit: "times", remaining: 1, quota_limit: 10_000,
+        }] } });
+      },
+      diagnosticLogger(event, fields) {
+        if (event === "memory.automatic_writeback" && fields.accepted !== undefined) finishAdd(fields.accepted);
+      },
+    });
+    t.after(() => runtime.close());
+    changeEnv?.(options.env, other);
+    const sessionId = "home-session", clientTurnId = "first";
+    const traceContext = traceContextFromClaudeHookBody({ session_id: sessionId, prompt_id: clientTurnId, cwd });
+    const turn = { sessionId, clientTurnId, cwd, prompt: "Check the configured home.", createdAt: Date.now(), traceContext };
+    const scope = await runtime.resolveRepositoryMemory(turn);
+    assert.equal(scope.ok, true);
+    assert.equal(scope.memory.scope.baseUserId, userId);
+    assert.deepEqual(await runtime.recordTurnStart(turn), { ok: true });
+    const trace = claudeTracePaths(home);
+    assert.equal(JSON.parse(await readFile(trace.eventsJsonl(sessionId), "utf8")).type, "turn_start");
+    const metadata = runtime.turnCoordinator.getTurn({ client: "claude-code", sessionId, clientTurnId });
+    assert.deepEqual(await runtime.completeTurn({
+      ...turn, metadata, userText: turn.prompt, assistantText: "The configured home is consistent.",
+      resolveRepositoryMemory: () => runtime.resolveRepositoryMemory(turn),
+    }), { scheduled: true, metadataDisposition: "consumed" });
+    assert.equal(await addFinished, true);
+    assert.deepEqual(requests, [{ url: "http://home.test/v1/memories/add", userId: `${userId}@workspace` }]);
+    const next = await runtime.recordTurnStart({ ...turn, clientTurnId: "second", traceContext: undefined });
+    assert.ok(next.userNotice);
+    const notice = JSON.parse(await readFile(join(home, "runtime", "memory", "quota-notices.json"), "utf8"));
+    assert.equal(notice.last_notified_write_level, 10);
+    assert.deepEqual(await readdir(other), []);
+  });
+});
 
 test("turn start never searches with the legacy flag and still delivers pending Add notices", async () => {
   const root = await mkdtemp(join(tmpdir(), "memorax-harness-turn-start-"));
@@ -136,6 +204,7 @@ test("harness runtimes isolate identical turns and preserve injected resources w
     assert.equal(writebacks[0].userText, "Verified native prompt.");
     assert.equal(writebacks[0].assistantText, "Verified native reply.");
     assert.equal(writebacks[0].memoryObservabilitySource, "codebuddy_hook_writeback");
+    assert.equal(writebacks[0].env.MEMORAX_CODE_HOME, options.memoraxCodeHome);
   } finally {
     claude.close();
     codebuddy.close();

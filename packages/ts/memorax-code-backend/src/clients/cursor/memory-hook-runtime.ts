@@ -89,11 +89,15 @@ export function createCursorMemoryHookRuntime(
         memoraxCodeHome: home, env: options.env, traceContext,
         type: "turn_end", source: "cursor-hook", operation: "writeback", ok: true, outcome,
       });
+    } catch {
+      options.diagnosticLogger?.("cursor_trace.write_failed", { label: "turn_end" });
+    }
+    try {
       await markCurrentTraceTurnOutcome(traceContext, outcome, {
         client: "cursor", memoraxCodeHome: home, env: options.env, now: () => new Date(now()),
       });
     } catch {
-      options.diagnosticLogger?.("cursor_trace.write_failed", { label: "turn_end" });
+      options.diagnosticLogger?.("cursor_trace.write_failed", { label: "current_turn_close" });
     }
   }
 

@@ -6,7 +6,6 @@ import {
   type ClaudeTranscriptTurnFailureReason,
   type ClaudeTranscriptTurnResult,
 } from "./transcript-turn.js";
-import type { AutomaticMemoryWritebackRejectionReason } from "../../memory/automatic-writeback.js";
 import {
   createHarnessMemoryRuntime,
   type HarnessMemoryRuntimeOptions,
@@ -20,8 +19,8 @@ import type { MemoryDiagnosticLogger } from "../../memory/observability.js";
 import type {
   MemoryTurnCoordinator,
   MemoryTurnState,
+  MemoryTurnWritebackSkipReason,
 } from "../../memory/turn-coordinator.js";
-import type { RepositoryMemoryScopeFailureReason } from "../../repository/scope.js";
 import { traceContextFromClaudeHookBody, type TraceContext } from "../../trace/context.js";
 import {
   markCurrentClaudeTurnOutcome,
@@ -44,11 +43,8 @@ type ClaudeMemoryHookWritebackSkipReason =
   | "missing_session_id"
   | "prompt_id_missing"
   | "non_materialized_session"
-  | "turn_metadata_mismatch"
-  | "config_missing"
   | ClaudeTranscriptTurnFailureReason
-  | RepositoryMemoryScopeFailureReason
-  | AutomaticMemoryWritebackRejectionReason;
+  | MemoryTurnWritebackSkipReason;
 
 export type ClaudeMemoryHookWritebackResult =
   | { ok: true; scheduled: true }

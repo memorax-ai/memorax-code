@@ -640,7 +640,9 @@ Important distinctions:
 - All supported clients delegate their common memory lifecycle
   to `memory/harness-runtime.ts`. Turn start resolves repository scope, records
   Turn metadata and current-turn trace state, claims supported pending writeback
-  quota notices, and returns authorized worktree information. Completion passes
+  quota notices, and returns authorized worktree information. Scope, trace,
+  quota notices, and automatic writeback use the same MemoraX Code home.
+  An explicit home takes precedence over the environment setting. Completion passes
   validated native user/assistant content, exact identity, and a scope resolver
   to the Turn coordinator. Their client runtimes retain native parsing,
   correlation guards, retries, interruption recovery, and client-specific
@@ -654,10 +656,10 @@ Important distinctions:
   and the requirement for a prior session scope binding at completion. Its
   start trace keeps the `opencode-plugin` source; Turn-start diagnostics use
   the common metadata-registration stage before trace writes. Trae publishes
-  its active Turn snapshot through the synchronous `onTurnRegistered` callback,
-  immediately after coordinator registration and before trace processing
-  can yield to a concurrent Stop. Its per-session start queue, interruption
-  records, and active-state cleanup remain client-owned. DSH supplies a
+  its active Turn snapshot through the synchronous `onTurnRegistered` callback.
+  Its client runtime processes starts and Stops in arrival order within each
+  Session, including scope lookup, interruption, and active-state cleanup.
+  Other Sessions can progress independently. DSH supplies a
   start-trace request containing only `start_seq`, keeps the `dsh-cordis` source,
   and disables pending quota-notice claims.
   Persisted event-interval validation, interruption handling, and restart scope
@@ -778,7 +780,10 @@ metadata consumption, or delivery decisions. Normal skips and transient failures
 that recover do not produce terminal failure records.
 
 - For completed content, local enqueue acceptance is the metadata-consumption
-  point. Interrupted Turns can instead discard metadata with an explicit reason.
+  point. The coordinator keeps a bounded record of explicitly interrupted or
+  rolled-back Turns. It checks that record before and after asynchronous scope
+  resolution. Ordinary metadata replacement still permits an already
+  materialized Turn to enqueue.
   Unbuffered dispatch starts during enqueue. Buffering defers dispatch until a
   flush; turn or size limits can trigger that flush during enqueue.
 - Buffering and chunking belong to the memory capability; rollout, transcript,
@@ -1100,7 +1105,7 @@ The source root contains the compiled entrypoints and server facade listed below
 | `src/repository` | Read-only repository identity | Scope derivation does not execute Git or use synchronous filesystem reads |
 | `src/provider/memorax` | MemoraX config interpretation, Search/Add payloads, HTTP transport, and normalized results | Independent from server routing and plugin lifecycle |
 | `src/provider/jev` | Opt-in Jev configuration, bounded conversation text, semantic evaluation transport, binary Search/skip decisions, and distinct failure results | No native content acquisition, trace storage, session or scope authority, client model proxying, or Search execution |
-| `src/trace` | Client-qualified trace config/context/store, current-turn state, retention, and JSONL persistence | Trace core has no outbound-network authority |
+| `src/trace` | Client-qualified trace config/context/store, local project labels, current-turn state, retention, and JSONL persistence | Trace core has no outbound-network authority |
 | `src/config` | Backend, MemoraX Code, and proxy environment/config interpretation | Configuration parsing stays independent of route composition |
 | `src/shared` | Narrow utilities such as JSONL append, record guards, debug logging, and Windows invocation | Not a dumping ground for business types or policy |
 
@@ -1135,7 +1140,6 @@ graph remains acyclic:
 | `clients` and `lifecycle` | Clients implement lifecycle participants; orchestration consumes those participants |
 | `clients` and `trace` | Client runtimes record trace; trace Store/model code consumes client activity, token, and identity types |
 | `memory` and `provider` | Memory invokes the provider; provider emits memory-owned observability contracts |
-| `memory` and `trace` | Memory carries trace context; trace context uses the memory project identity |
 
 These are directory-level relationships, not source-module cycles. Do not draw
 a fictional global `entrypoint -> application -> domain -> infrastructure`
@@ -1143,9 +1147,11 @@ rule over this repository. Move composition outward, define narrow ports in
 the capability that owns their meaning, and keep the complete module graph
 acyclic.
 
-Other dependencies are one-way: lifecycle process helpers consume app
-state/security primitives, and memory workflows consume repository-scope
-resolution. HTTP composition does not import lifecycle, and repository-scope
+Lifecycle process helpers consume app state/security primitives. Memory
+workflows consume repository-scope resolution and trace context. Trace uses
+the root directory's name for its local project label after checking that
+`.git` is a regular file or directory.
+HTTP composition does not import lifecycle, and repository-scope
 resolution does not import memory workflows.
 
 ### 5.2 Important ports and contracts
@@ -1415,6 +1421,12 @@ operational role. Their read, write, and outcome updates are independent of
 `trace.enabled`, so disabling event capture does not change CLI workspace scope
 or remove exact recovery context. They retain only identity, path, and lifecycle
 metadata; Session checks, freshness checks, and session retention still apply.
+Cursor closes the current Turn even when its terminal event cannot be appended
+or its completed Stop is still waiting for native content.
+The Store bounds the number of sessions and roots cached for event counters,
+ID lookup, and retention checks. After eviction it reads retained events to avoid
+duplicate IDs. Trace also bounds the number of working directories cached for
+project lookup.
 The observability sink checks the effective trace configuration for each event
 rather than freezing the enabled clients at Backend startup.
 

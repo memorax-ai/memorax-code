@@ -180,7 +180,7 @@ test("Trae runtime preserves interruption authority after coordinator metadata e
   }
 });
 
-test("Trae runtime preserves a replacement Turn when an older Stop finishes", async () => {
+test("Trae finishes a pending Stop before replacing its Turn while another Session progresses", async () => {
   const fixture = await createFixture("overlapping-stop");
   const writes = [];
   const baseRepositoryMemorySession = createRepositoryMemorySessionRuntime();
@@ -213,15 +213,16 @@ test("Trae runtime preserves a replacement Turn when an older Stop finishes", as
   });
   const first = turnStart("trae-overlapping-stop", "Finish the first Turn.", fixture.workspace, now);
   const second = turnStart(first.sessionId, "Start a long replacement Turn.", fixture.workspace, now + 1);
-  let pendingStop;
+  const operations = [];
   try {
     await runtime.recordTurnStart(first);
-    pendingStop = runtime.writeback({ ...first, lastAssistantMessage: "The first Turn completed." });
+    operations.push(runtime.writeback({ ...first, lastAssistantMessage: "The first Turn completed." }));
     await stopStarted;
     now += 1;
-    await runtime.recordTurnStart(second);
+    operations.push(runtime.recordTurnStart(second));
+    await runtime.recordTurnStart(turnStart("independent-session", "Start an independent Turn.", fixture.workspace));
     releaseStop();
-    await pendingStop;
+    assert.deepEqual(await Promise.all(operations), [{ ok: true, scheduled: true }, { ok: true }]);
 
     // Expire coordinator metadata so only the retained active snapshot can
     // preserve the second Turn's interruption authority when it is replaced.
@@ -236,21 +237,20 @@ test("Trae runtime preserves a replacement Turn when an older Stop finishes", as
     const events = (await readFile(traeTracePaths(fixture.home).eventsJsonl(first.sessionId), "utf8"))
       .trim().split(/\r?\n/).map((line) => JSON.parse(line));
     assert.deepEqual(
-      events.filter((event) => event.type === "turn_end" && event.trace.turn_id === second.turnId)
-        .map((event) => event.outcome),
-      ["interrupted"],
+      events.filter((event) => event.type === "turn_end").map((event) => [event.trace.turn_id, event.outcome]),
+      [[first.turnId, "completed"], [second.turnId, "interrupted"], [third.turnId, "completed"]],
     );
     assert.deepEqual(writes.map(({ userText }) => userText), [first.prompt, third.prompt]);
   } finally {
     releaseStop();
-    if (pendingStop) await Promise.allSettled([pendingStop]);
+    await Promise.allSettled(operations);
     runtime.close();
     repositoryMemorySession.close();
     await fixture.cleanup();
   }
 });
 
-test("Trae accepts the replacement Turn Stop while its quota notice claim is pending", async () => {
+test("Trae queues a replacement Turn's Stop behind its pending quota claim", async (t) => {
   const fixture = await createFixture("pending-notice-stop");
   const writes = [];
   let now = 1_700_000_000_000;
@@ -259,6 +259,8 @@ test("Trae accepts the replacement Turn Stop while its quota notice claim is pen
   let releaseSecondNotice;
   const secondNoticeStarted = new Promise((resolve) => { markSecondNoticeStarted = resolve; });
   const secondNoticeGate = new Promise((resolve) => { releaseSecondNotice = resolve; });
+  const repositoryMemorySession = createRepositoryMemorySessionRuntime();
+  const resolveScope = t.mock.method(repositoryMemorySession, "resolve");
   const runtime = createTraeMemoryHookRuntime({
     env: configuredEnv(fixture.home, {
       MEMORAX_CODE_TRAE_TRACE_ENABLED: "false",
@@ -267,6 +269,7 @@ test("Trae accepts the replacement Turn Stop while its quota notice claim is pen
     ttlMs: 5,
     cleanupIntervalMs: 60_000,
     automaticWriteback: (request) => { writes.push(request); return { accepted: true }; },
+    repositoryMemorySession,
     pendingQuotaNotice: {
       queue() {},
       async claim() {
@@ -281,34 +284,68 @@ test("Trae accepts the replacement Turn Stop while its quota notice claim is pen
   });
   const first = turnStart("trae-pending-session", "Start the first Turn.", fixture.workspace, now);
   const second = turnStart("trae-pending-session", "Replace it with the second Turn.", fixture.workspace, now + 1);
-  let pendingStart;
+  const operations = [];
   try {
     await runtime.recordTurnStart(first);
     now += 1;
-    pendingStart = runtime.recordTurnStart(second);
+    operations.push(runtime.recordTurnStart(second));
     await secondNoticeStarted;
-    // Stop prunes coordinator metadata at this time. The active snapshot must
-    // already refer to the replacement even though its start has not returned.
+    // Queued Stop must recover the active snapshot even after coordinator expiry.
     now += 10;
-    assert.deepEqual(await runtime.writeback({
+    const stopObservedAt = now;
+    operations.push(runtime.writeback({
       ...second,
-      lastAssistantMessage: "The replacement completed before its notice claim returned.",
-    }), { ok: true, scheduled: true });
-    assert.deepEqual(await runtime.writeback({
+      lastAssistantMessage: "The replacement completed while its notice claim was pending.",
+    }));
+    operations.push(runtime.writeback({
       ...first,
       lastAssistantMessage: "The original completion arrived late.",
-    }), { ok: true, scheduled: false, reason: "interrupted" });
+    }));
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(resolveScope.mock.callCount(), 2, "a same-session Stop must wait for the pending start");
+    now += 10;
+    releaseSecondNotice();
+    assert.deepEqual(await Promise.all(operations), [
+      { ok: true }, { ok: true, scheduled: true }, { ok: true, scheduled: false, reason: "interrupted" },
+    ]);
     assert.deepEqual(writes.map(({ userText }) => userText), [second.prompt]);
+    assert.equal(writes[0].assistantTimestamp, stopObservedAt);
     assert.equal(runtime.size(), 0);
     assert.equal(noticeClaims, 2);
-    releaseSecondNotice();
-    assert.deepEqual(await pendingStart, { ok: true });
   } finally {
     releaseSecondNotice();
-    if (pendingStart) await Promise.allSettled([pendingStart]);
+    await Promise.allSettled(operations);
     runtime.close();
+    repositoryMemorySession.close();
     await fixture.cleanup();
   }
+});
+
+test("Trae propagates a failed Stop and runs the next queued start in the same Session", async (t) => {
+  const fixture = await createFixture("failed-stop");
+  t.after(fixture.cleanup);
+  const repositoryMemorySession = createRepositoryMemorySessionRuntime();
+  const resolveScope = t.mock.method(repositoryMemorySession, "resolve");
+  t.after(() => repositoryMemorySession.close());
+  const writes = [];
+  const runtime = createTraeMemoryHookRuntime({
+    env: configuredEnv(fixture.home, { MEMORAX_CODE_TRAE_TRACE_ENABLED: "false" }),
+    automaticWriteback: (request) => { writes.push(request); return { accepted: true }; },
+    repositoryMemorySession,
+  });
+  t.after(() => runtime.close());
+  const first = turnStart("failed-stop-session", "First Turn.", fixture.workspace);
+  const second = turnStart(first.sessionId, "Second Turn.", fixture.workspace);
+  await runtime.recordTurnStart(first);
+  resolveScope.mock.mockImplementationOnce(async () => { throw new Error("fixture scope read failed"); });
+  const stop = runtime.writeback({ ...first, lastAssistantMessage: "First reply." });
+  const start = runtime.recordTurnStart(second);
+  await assert.rejects(stop, /fixture scope read failed/);
+  assert.deepEqual(await start, { ok: true });
+  assert.deepEqual(await runtime.writeback({ ...second, lastAssistantMessage: "Second reply." }), {
+    ok: true, scheduled: true,
+  });
+  assert.deepEqual(writes.map(({ userText }) => userText), [second.prompt]);
 });
 
 test("Trae complete Hook payload restores writeback after Backend runtime restart", async () => {
