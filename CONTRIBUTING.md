@@ -7,10 +7,10 @@ change.
 ## Development Setup
 
 Run the commands below from the repository root. Source development requires
-Git, Node.js 24 with npm, Python 3 (`python3`), GNU Make, Bash, `curl`, and standard
+Git, Node.js 24 with npm, GNU Make, Bash, `curl`, and standard
 Unix command-line tools. The Makefile and package gates invoke Bash scripts,
 so PowerShell alone is insufficient. Use macOS or Linux for these examples.
-If using WSL on Windows, keep the checkout and Node, npm, Git, and Python in
+If using WSL on Windows, keep the checkout, Node, npm, and Git in
 the Linux environment; those results cover Linux behavior, not native Windows.
 Native Windows checks use Windows Node.js and PowerShell 7+ where required by
 the platform scripts. Shared Skill provider-response fixtures also require Git
