@@ -132,6 +132,37 @@ test("same-named files are selected only through their resolved runner paths", (
   assert.deepEqual(selectClients({ ...options, changed: [cursor] }).clients, ["opencode", "codebuddy", "cursor"]);
 });
 
+test("template expressions and single shell directory prefixes retain exact path edges", () => {
+  const driver = "scripts/ci/claude/test/driver.mjs";
+  const otherDriver = "scripts/ci/cursor/test/driver.mjs";
+  const js = "scripts/ci/opencode/opencode-check.mjs";
+  const sh = "scripts/ci/claude/claude-check.sh";
+  const examples = [
+    [js, 'import(`../claude/test/driver.mjs`);', ["opencode"]],
+    [js, 'const argument = `--import=${join(base, "../claude/test/driver.mjs")}`;', ["opencode"]],
+    [js, "const argument = `--import=${join(base, '../claude/test/driver.mjs')}`;", ["opencode"]],
+    [sh, 'node "$repo_root/scripts/ci/claude/test/driver.mjs"', ["claude"]],
+    [sh, 'node "${repo_root}/scripts/ci/claude/test/driver.mjs"', ["claude"]],
+    [sh, 'node "$script_dir/test/driver.mjs"', ["claude"]],
+    [sh, "node ${script_dir}/test/driver.mjs", ["claude"]],
+    [sh, "node {test/driver.mjs,missing.mjs}", ["claude"]],
+    [sh, 'node "$repo_root/$client/test/driver.mjs"', []],
+    [js, 'import(`../${client}/test/driver.mjs`);', []],
+    [js, 'const a = `head-${variant}`; await import("../claude/test/driver.mjs"); const b = `plain`;', ["opencode"]],
+    [js, 'const commandPath = "$repo_root/scripts/ci/claude/test/driver.mjs";', ["opencode"]],
+    [js, 'const argument = `${locate({ enabled: true }, "../claude/test/driver.mjs")}`;', ["opencode"]],
+    [js, 'import(`${client}/scripts/ci/claude/test/driver.mjs`);', []],
+    [js, 'const text = `mention "../claude/test/driver.mjs" from ${client}`;', []],
+  ];
+  const results = examples.map(([runner, source]) => {
+    const files = { ...FILES, [driver]: "", [otherDriver]: "", [runner]: source };
+    const scope = selectClients({ changed: [driver, otherDriver], files: Object.keys(files),
+      read: (name) => files[name], workflow: WORKFLOW_TEXT });
+    return [source, ...scope.files.map(({ clients }) => clients)];
+  });
+  assert.deepEqual(results, examples.map(([, source, clients]) => [source, clients, []]));
+});
+
 test("a pull request selects the union of its files' clients, and documentation alone selects none", () => {
   assert.deepEqual(synthetic(["README.md", "test/cursor-fixture.mjs", "scripts/ci/codebuddy-workbuddy/workbuddy-check.mjs"]).clients,
     ["cursor", "workbuddy"]);
@@ -166,6 +197,7 @@ test("this repository's changes select the clients that can be affected", () => 
     ["scripts/ci/opencode/opencode-native-check.mjs", ["opencode"]],
     ["scripts/ci/claude/claude-install-smoke.mjs", ["claude"]],
     ["scripts/ci/codebuddy-workbuddy/codebuddy-native-check.mjs", ["codebuddy"]],
+    ["scripts/ci/codebuddy-workbuddy/codebuddy-install-interruption-driver.mjs", ["codebuddy", "workbuddy"]],
     ["scripts/ci/cursor/cursor-app-release.mjs", ["cursor"]],
     ["scripts/ci/codebuddy-workbuddy/workbuddy-release-matrix.mjs", ["workbuddy"]],
     ["scripts/ci/codebuddy-workbuddy/workbuddy-winget-parser.test.mjs", ["workbuddy"]],

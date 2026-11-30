@@ -43,6 +43,32 @@ const OWNERS = [
 const NOT_A_RUNNER = (file) => DOCUMENTATION.test(file) || /^(?:\.github\/|Makefile$)|\.md$/.test(file);
 const escape = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
+const quotedToken = /"((?:\\.|[^"\\\r\n])*)"|'((?:\\.|[^'\\\r\n])*)'/;
+const pathTokens = new RegExp([
+  quotedToken.source,
+  /`((?:\\.|[^`\\$\r\n])*)`/.source,
+  /`((?:\\.|[^`\\\r\n])*)`/.source,
+  /((?:\$\{[A-Za-z_]\w*\}|[^\s"'`()\[\]{},;=])+)/.source,
+].join("|"), "g");
+
+// Within a dynamic template only quoted operands in its expressions can name a literal file.
+function* pathsInTemplateExpressions(template) {
+  const text = /\\[\s\S]|\$\{/g;
+  const expression = new RegExp(`${quotedToken.source}|[{}]`, "g");
+  let depth = 0;
+  let index = 0;
+  while (index < template.length) {
+    const scan = depth ? expression : text;
+    scan.lastIndex = index;
+    const token = scan.exec(template);
+    if (!token) break;
+    index = scan.lastIndex;
+    if (token[0] === "${" || token[0] === "{") depth += 1;
+    else if (token[0] === "}") depth -= 1;
+    else if (depth) yield token[1] ?? token[2];
+  }
+}
+
 // The repository paths, directories and globs each client's native job names, read from the workflow.
 export function nativeSteps(workflow, files) {
   const roots = [...new Set(files.filter((file) => file.includes("/")).map((file) => file.split("/")[0]))];
@@ -72,15 +98,22 @@ export function selectClients({ changed, files, read, workflow }) {
     const matches = new Set();
     const source = read(runner);
     function add(token) {
-      if (!token || posix.isAbsolute(token) || /[:$\\]/.test(token)) return;
-      const root = token.replace(/^\.\//, "");
+      // A shell runner can anchor a literal path at its script directory or the repository root.
+      const path = token.replace(/^\$(?:\{[A-Za-z_]\w*\}|[A-Za-z_]\w*)\//, "");
+      if (!path || posix.isAbsolute(path) || /[:$\\]/.test(path)) return;
+      const root = path.replace(/^\.\//, "");
       if (known.has(root)) matches.add(root);
-      const local = posix.join(directory, token);
+      const local = posix.join(directory, path);
       if (known.has(local)) matches.add(local);
     }
-    // Keep each literal intact so a different directory or a longer filename cannot match.
-    const tokens = /"((?:\\.|[^"\\\r\n])*)"|'((?:\\.|[^'\\\r\n])*)'|`([^`\r\n]*)`|([^\s"'`()\[\]{},;=]+)/g;
-    for (const match of source.matchAll(tokens)) add(match[1] ?? match[2] ?? match[3] ?? match[4]);
+    for (const match of source.matchAll(pathTokens)) {
+      const [, doubleQuoted, singleQuoted, staticTemplate, dynamicTemplate, bare] = match;
+      if (dynamicTemplate !== undefined) {
+        for (const path of pathsInTemplateExpressions(dynamicTemplate)) add(path);
+      } else {
+        add(doubleQuoted ?? singleQuoted ?? staticTemplate ?? bare);
+      }
+    }
     targets.set(runner, matches);
     return matches;
   };

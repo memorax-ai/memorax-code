@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 const src = fileURLToPath(new URL("../src/", import.meta.url));
 const commonSrc = "memorax-code-adapter-common/src";
 const clientAware = new Set(["default-workspace.mjs", "windows-cli-invocation.mjs"]);
-const descriptorConsumers = new Set(["hooks/ensure-backend-runner.mjs", "memorax-code-config-defaults.mjs"]);
+const descriptorConsumers = new Set(["hooks/ensure-backend-runner.mjs", "hooks/hook-diagnostics.mjs", "memorax-code-config-defaults.mjs"]);
 
 // Keep quoted tokens whole so documentation examples and comments are not module edges.
 function moduleSpecifiers(source) {
@@ -62,9 +62,11 @@ test("the boundary covers re-exports, lazy imports and exact descriptor exceptio
     "@memorax-code/backend", "../../../memorax-code-backend/dist/server.js",
   ]);
   const descriptor = 'import { CLIENT_DESCRIPTORS } from "../clients/client-descriptors.mjs";';
-  assert.deepEqual(forbiddenImports("hooks/ensure-backend-runner.mjs", descriptor), []);
+  for (const importer of ["hooks/ensure-backend-runner.mjs", "hooks/hook-diagnostics.mjs"]) {
+    assert.deepEqual(forbiddenImports(importer, descriptor), []);
+    assert.deepEqual(forbiddenImports(importer, 'import "../clients/other.mjs";'), ["../clients/other.mjs"]);
+  }
   assert.deepEqual(forbiddenImports("hooks/other.mjs", descriptor), ["../clients/client-descriptors.mjs"]);
-  assert.deepEqual(forbiddenImports("hooks/ensure-backend-runner.mjs", 'import "../clients/other.mjs";'), ["../clients/other.mjs"]);
   assert.deepEqual(forbiddenImports("clients/registry.mjs", 'import "./other.mjs"; import "@memorax-code/dsh-memorax-code";'), ["@memorax-code/dsh-memorax-code"]);
   assert.deepEqual(forbiddenImports("default-workspace.mjs", 'import "./clients/other.mjs";'), []);
 });

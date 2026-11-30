@@ -1269,7 +1269,7 @@ and
 | Concern | Authority | Derived or non-authoritative views |
 | --- | --- | --- |
 | Client models, model-provider credentials, native tools, and model-provider traffic | The native client | Backend and adapters must not proxy or persist this authority |
-| CLI/config, Hook wire, trace and adapter state directory identities | `adapter-common/src/client-descriptors.mjs`, exposed through `src/clients/client-descriptors.mjs` as `CLIENT_DESCRIPTORS` | Lifecycle reports, Hook diagnostics and writeback use the ID for their respective boundary |
+| CLI/config, Hook wire, trace and adapter state directory identities | `CLIENT_DESCRIPTORS` in `adapter-common/src/clients/client-descriptors.mjs` | Lifecycle reports, Hook diagnostics and writeback use the ID for their respective boundary |
 | Jev semantic evaluation | Explicit Jev configuration and separate credential; caller-supplied normalized text | A probabilistic recommendation, never session, scope, completion, or permission authority |
 | Hook command identity | Versioned, client-qualified command plus validated required session/turn fields | Parsed HTTP request objects |
 | Automatic writeback content | The matching client and Turn's [native authority](#native-writeback-authority) | Hook or plugin text is not a fallback outside Trae's primary authority; trace, latest-Turn guesses, local database guesses, and another client's format are never fallbacks |
