@@ -1,10 +1,13 @@
 import { attachDeploymentFailure, deploymentFailure } from "../../../../memorax-code-adapter-common/src/deployment-failure.mjs";
 import { join } from "node:path";
+import { recordedRemovalHome, resolveRemovalOptions } from "../../lifecycle/adapter-participant.js";
+import { argValue } from "../../lifecycle/cli-args.js";
 import type {
   AdapterLifecycleBackendContext,
   AdapterLifecycleContext,
   AdapterLifecycleParticipant,
   AdapterPluginLifecycleReport,
+  AdapterRemovalReport,
   AdapterReport,
 } from "../../lifecycle/participant.js";
 
@@ -92,7 +95,18 @@ export const claudeAdapterLifecycle = {
       };
     }
   },
-} satisfies AdapterLifecycleParticipant<AdapterPluginLifecycleReport>;
+  packageRemovalAction: "claude-plugin-remove",
+  async prepareRemove(input) {
+    const plugin = await loadClaudePluginInstaller();
+    const options = resolveRemovalOptions(input);
+    const target = {
+      memoraxCodeHome: options.memoraxCodeHome,
+      claudeHome: recordedRemovalHome(options, "claude", "claudeHome"),
+      claudeCommand: options.claudeCommand || undefined,
+    };
+    return async () => plugin.removeClaudePluginInstallation(target);
+  },
+} satisfies AdapterLifecycleParticipant<AdapterRemovalReport>;
 
 function isClaudeCliUnavailable(report: { reason?: string }): boolean {
   return report.reason === "claude_cli_unavailable";
@@ -153,16 +167,11 @@ async function loadClaudeAdapterConfig(): Promise<{
 
 async function loadClaudePluginInstaller(): Promise<{
   ensureClaudePluginInstalled: (options: Record<string, unknown>) => AdapterPluginLifecycleReport;
-  removeClaudePluginInstallation: (options: Record<string, unknown>) => AdapterPluginLifecycleReport;
+  removeClaudePluginInstallation: (options: Record<string, unknown>) => AdapterRemovalReport;
   readClaudePluginStatus: (options: Record<string, unknown>) => AdapterReport;
 }> {
   return await import(new URL("../../../../memorax-code-claude-adapter/src/plugin-install.mjs", import.meta.url).href)
     .catch((error) => { throw attachDeploymentFailure(error, "adapter-load"); });
-}
-
-function argValue(argv: string[], name: string): string | undefined {
-  const index = argv.indexOf(name);
-  return index >= 0 ? argv[index + 1] : undefined;
 }
 
 function nonEmptyString(value: unknown): value is string {

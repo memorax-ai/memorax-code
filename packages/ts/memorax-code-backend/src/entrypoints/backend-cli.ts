@@ -8,6 +8,8 @@ import {
   writeBackendToken,
 } from "../lifecycle/backend/service.js";
 import type { BackendServiceOptions } from "../lifecycle/contracts.js";
+import { argValue, hasFlag, hasOption } from "../lifecycle/cli-args.js";
+import { CLIENT_DESCRIPTORS } from "../../../memorax-code-adapter-common/src/clients/client-descriptors.mjs";
 import {
   BackendConnectionAuthorityError,
   resolveBackendConnection,
@@ -33,12 +35,7 @@ import {
   startBackendAutomaticUpdateScheduler,
   type AutomaticUpdateScheduler,
 } from "../lifecycle/automatic-update-scheduler.js";
-import {
-  activateCodexPlugin,
-  inspectCodexPluginRegistration,
-  installCodexPlugin,
-} from "../clients/codex/plugin-install.js";
-import { inspectCodexPluginHooks, trustCodexPluginHooks, type CodexHook } from "../clients/codex/plugin-hooks.js";
+import type { CodexHook } from "../clients/codex/plugin-hooks.js";
 import {
   backendConnectionStatusFailure,
   collectMemoraxCodeStatus,
@@ -80,12 +77,7 @@ export function runBackendCli(argv = process.argv): void {
   const program = basename(argv[1] ?? "memorax-code-backend");
   const usageName = program === "memorax-code" || program === "memorax-code.js" ? "memorax-code" : "memorax-code-backend";
   const command = argv[2];
-  // Lifecycle participants consume the split form. As with other CLI
-  // options, an existing split option takes precedence over an inline one.
-  if (command && ["start", "stop", "restart", "status", "uninstall"].includes(command) && !argv.includes("--clients")) {
-    argv = argv.flatMap((arg) => arg.startsWith("--clients=") ? ["--clients", arg.slice("--clients=".length)] : [arg]);
-  }
-  if (argv.includes("--help") || argv.includes("-h")) {
+  if (hasFlag(argv, "--help") || hasFlag(argv, "-h")) {
     const commands = usageName === "memorax-code"
       ? "start|stop|restart|uninstall|logs|token|status"
       : "status|logs";
@@ -121,7 +113,7 @@ export function runBackendCli(argv = process.argv): void {
     console.error(`${usageName}: unknown command '${command}'. Run '${usageName} --help' for usage.`);
     process.exit(1);
   }
-  if (command === "logs" && argv.some((arg) => ["--diagnostics", "--id", "--limit"].some((name) => arg === name || arg.startsWith(`${name}=`)))) {
+  if (command === "logs" && ["--diagnostics", "--id", "--limit"].some((name) => hasOption(argv, name))) {
     runDiagnosticLogs(argv);
     return;
   }
@@ -158,7 +150,7 @@ export function runBackendCli(argv = process.argv): void {
     });
   } else if (command === "codex-plugin") {
     runCodexPluginCommand(argv).then((result) => {
-      if (argv.includes("--json")) console.log(JSON.stringify(result, null, 2));
+      if (hasFlag(argv, "--json")) console.log(JSON.stringify(result, null, 2));
       else printCodexPluginInstallResult(result);
       process.exit(result.ok ? 0 : 1);
     }).catch((error) => {
@@ -166,7 +158,7 @@ export function runBackendCli(argv = process.argv): void {
         : argv[3] === "trust-hooks" ? "hooks-write"
           : ["hooks", "registration"].includes(argv[3] ?? "") ? "verify-native" : "plugin-install";
       const detail = diagnoseClientDeployment("codex", deploymentFailure(error, stage), "deploy", serviceOptions);
-      if (argv.includes("--json")) console.log(JSON.stringify({ ok: false, action: "codex-plugin", clientFailures: [detail] }, null, 2));
+      if (hasFlag(argv, "--json")) console.log(JSON.stringify({ ok: false, action: "codex-plugin", clientFailures: [detail] }, null, 2));
       else for (const line of clientDeploymentDiagnosticLines(detail)) console.error(`${BACKEND_PREFIX} ${line}`);
       process.exit(1);
     });
@@ -176,7 +168,7 @@ export function runBackendCli(argv = process.argv): void {
     }).then((result) => {
       // Let pending output and child-process handles drain before exiting.
       const report = diagnoseLifecycleReport(result, serviceOptions);
-      if (argv.includes("--json")) console.log(JSON.stringify(report, null, 2));
+      if (hasFlag(argv, "--json")) console.log(JSON.stringify(report, null, 2));
       else printLifecycleResult(report);
       process.exitCode = result.ok ? 0 : 1;
     }).catch((error) => {
@@ -186,7 +178,7 @@ export function runBackendCli(argv = process.argv): void {
   } else if (command === "stop") {
     stopMemoraxCodeService(serviceOptions, argv).then((result) => {
       const report = diagnoseLifecycleReport(result, serviceOptions);
-      if (argv.includes("--json")) console.log(JSON.stringify(report, null, 2));
+      if (hasFlag(argv, "--json")) console.log(JSON.stringify(report, null, 2));
       else printLifecycleResult(report);
       process.exitCode = result.ok ? 0 : 1;
     }).catch((error) => {
@@ -198,7 +190,7 @@ export function runBackendCli(argv = process.argv): void {
       activatePendingClientHookRuntime(pendingClientHookRuntime);
     }).then((result) => {
       const report = diagnoseLifecycleReport(result, serviceOptions);
-      if (argv.includes("--json")) console.log(JSON.stringify(report, null, 2));
+      if (hasFlag(argv, "--json")) console.log(JSON.stringify(report, null, 2));
       else printLifecycleResult(report);
       process.exitCode = result.ok ? 0 : 1;
     }).catch((error) => {
@@ -207,7 +199,7 @@ export function runBackendCli(argv = process.argv): void {
     });
   } else if (command === "uninstall") {
     uninstallMemoraxCodeService(serviceOptions, argv).then((result) => {
-      if (argv.includes("--json")) console.log(JSON.stringify(result, null, 2));
+      if (hasFlag(argv, "--json")) console.log(JSON.stringify(result, null, 2));
       else printLifecycleResult(result);
       process.exitCode = result.ok ? 0 : 1;
     }).catch((error) => {
@@ -287,16 +279,13 @@ async function startRawBackendServer(
     });
     const cleanup = await clientPluginCleanup?.();
     if (cleanup?.ok === false) {
-      backendDebug("install_watchdog.client_plugin_cleanup_failed", {
-        codexOk: cleanup.codexPlugin.ok,
-        codexReason: "reason" in cleanup.codexPlugin ? cleanup.codexPlugin.reason : undefined,
-        claudeOk: cleanup.claudePlugin.ok,
-        claudeReason: cleanup.claudePlugin.reason,
-        dshOk: cleanup.dshPlugin.ok,
-        dshReason: cleanup.dshPlugin.reason,
-        opencodeOk: cleanup.opencodePlugin.ok,
-        opencodeReason: cleanup.opencodePlugin.reason,
-      });
+      const fields: Record<string, unknown> = {};
+      for (const { id } of CLIENT_DESCRIPTORS) {
+        const report = cleanup[`${id}Plugin`];
+        fields[`${id}Ok`] = report.ok;
+        if ("reason" in report) fields[`${id}Reason`] = report.reason;
+      }
+      backendDebug("install_watchdog.client_plugin_cleanup_failed", fields);
     }
     server.close(() => {
       if (installWatchdogConfig?.exitProcess !== false) {
@@ -464,13 +453,12 @@ function isClientHookRuntimeGeneration(
     && Number.isFinite(Date.parse(value.createdAt));
 }
 
-type CodexPluginCommandReport = Awaited<ReturnType<
-  typeof installCodexPlugin | typeof activateCodexPlugin | typeof inspectCodexPluginRegistration | typeof inspectCodexPluginHooks | typeof trustCodexPluginHooks
->>;
+type CodexPluginCommandReport = Awaited<ReturnType<typeof runCodexPluginCommand>>;
 
-async function runCodexPluginCommand(argv: string[]): Promise<CodexPluginCommandReport> {
+async function runCodexPluginCommand(argv: string[]) {
   const subcommand = argv[3] ?? "install";
   if (subcommand === "activate") {
+    const { activateCodexPlugin } = await import("../clients/codex/plugin-install.js");
     return await activateCodexPlugin({
       codexHome: argValue(argv, "--codex-home"),
       memoraxCodeHome: argValue(argv, "--home"),
@@ -478,10 +466,11 @@ async function runCodexPluginCommand(argv: string[]): Promise<CodexPluginCommand
       pluginSourcePath: argValue(argv, "--plugin-source-path"),
       codexCommand: argValue(argv, "--codex-command"),
       workspace: argValue(argv, "--workspace"),
-      yes: argv.includes("--yes"),
+      yes: hasFlag(argv, "--yes"),
     });
   }
   if (subcommand === "registration") {
+    const { inspectCodexPluginRegistration } = await import("../clients/codex/plugin-install.js");
     return await inspectCodexPluginRegistration({
       codexHome: argValue(argv, "--codex-home"),
       codexCommand: argValue(argv, "--codex-command"),
@@ -489,6 +478,7 @@ async function runCodexPluginCommand(argv: string[]): Promise<CodexPluginCommand
     });
   }
   if (subcommand === "hooks") {
+    const { inspectCodexPluginHooks } = await import("../clients/codex/plugin-hooks.js");
     return await inspectCodexPluginHooks({
       codexHome: argValue(argv, "--codex-home"),
       codexCommand: argValue(argv, "--codex-command"),
@@ -496,17 +486,19 @@ async function runCodexPluginCommand(argv: string[]): Promise<CodexPluginCommand
     });
   }
   if (subcommand === "trust-hooks") {
+    const { trustCodexPluginHooks } = await import("../clients/codex/plugin-hooks.js");
     return await trustCodexPluginHooks({
       codexHome: argValue(argv, "--codex-home"),
       codexCommand: argValue(argv, "--codex-command"),
       workspace: argValue(argv, "--workspace"),
-      yes: argv.includes("--yes"),
-      check: argv.includes("--check"),
+      yes: hasFlag(argv, "--yes"),
+      check: hasFlag(argv, "--check"),
       previousHooks: codexHooksFromEnv("MEMORAX_CODE_CODEX_PREVIOUS_HOOKS_JSON"),
       selectedHooks: codexHooksFromEnv("MEMORAX_CODE_CODEX_HOOK_TRUST_SELECTION_JSON"),
     });
   }
   if (subcommand !== "install") throw new Error(`memorax-code codex-plugin: unknown command '${subcommand}'. Run 'memorax-code --help' for usage.`);
+  const { installCodexPlugin } = await import("../clients/codex/plugin-install.js");
   return await installCodexPlugin({
     codexHome: argValue(argv, "--codex-home"),
     memoraxCodeHome: argValue(argv, "--home"),
@@ -613,7 +605,7 @@ export function printMemoraxCodeStatus(report: MemoraxCodeStatusReport): void {
 // Keep the collector and its exit status independent of diagnostic availability.
 function printStatusWithDiagnostics(report: MemoraxCodeStatusReport, options: BackendServiceOptions, argv: string[]): void {
   const diagnostics = readDiagnosticHistory(backendServiceHome(options), { limit: 3 });
-  if (argv.includes("--json")) console.log(JSON.stringify({ ...report, diagnostics }, null, 2));
+  if (hasFlag(argv, "--json")) console.log(JSON.stringify({ ...report, diagnostics }, null, 2));
   else {
     printMemoraxCodeStatus(report);
     backendLog("Recent failures (retained history; not current service health):");
@@ -636,13 +628,13 @@ function runDiagnosticLogs(argv: string[]): void {
   }
   catch {
     const failure = { ok: false, action: "diagnostics", errorCode: "DIAGNOSTIC_ARGUMENT_INVALID", error: "Use logs --diagnostics [--limit 1..1000] [--id ID] [--json] [--home DIR]." };
-    if (argv.includes("--json")) console.log(JSON.stringify(failure, null, 2));
+    if (hasFlag(argv, "--json")) console.log(JSON.stringify(failure, null, 2));
     else console.error(`${failure.errorCode}: ${failure.error}`);
     process.exitCode = 2;
     return;
   }
   const result = readDiagnosticHistory(home, query);
-  if (argv.includes("--json")) console.log(JSON.stringify({ action: "diagnostics", ...result }, null, 2));
+  if (hasFlag(argv, "--json")) console.log(JSON.stringify({ action: "diagnostics", ...result }, null, 2));
   else printDiagnosticHistory(result);
   // Large history output can still be buffered in a pipe after console.log.
   // Let Node drain it before exiting so successful exports remain complete.
@@ -726,7 +718,7 @@ export async function runBackendTokenCommand(
 ): Promise<Record<string, unknown> & { ok: boolean; action: "token" }> {
   try {
     return await withBackendLifecycleLock(serviceOptions, () => {
-      if (argv.includes("--rotate")) {
+      if (hasFlag(argv, "--rotate")) {
         const state = readBackendServiceState(serviceOptions);
         if (state && isProcessAlive(state.pid)) {
           return {
@@ -736,11 +728,11 @@ export async function runBackendTokenCommand(
           };
         }
       }
-      const record = argv.includes("--show")
+      const record = hasFlag(argv, "--show")
         ? readBackendToken(serviceOptions)
         : writeBackendToken(
             serviceOptions,
-            argv.includes("--rotate"),
+            hasFlag(argv, "--rotate"),
             recordWriteRuntime,
           );
       if (!record) {
@@ -1117,17 +1109,9 @@ function dshAdapterStatusLine(report: AdapterReport): string {
   return `${adapterStatusLine(report)}${version ? ` version=${version}` : ""}`;
 }
 
-function argValue(argv: string[], name: string): string | undefined {
-  const index = argv.indexOf(name);
-  if (index >= 0) return argv[index + 1];
-  const inline = argv.find((arg) => arg.startsWith(`${name}=`));
-  return inline?.slice(name.length + 1);
-}
-
 function parseServiceOptions(argv: string[]): BackendServiceOptions {
   const home = argValue(argv, "--home");
-  if (argv.some((arg) => arg === "--home" || arg.startsWith("--home="))
-    && !home?.trim()) {
+  if (hasOption(argv, "--home") && !home?.trim()) {
     throw new Error("memorax-code: --home requires a directory");
   }
   return {

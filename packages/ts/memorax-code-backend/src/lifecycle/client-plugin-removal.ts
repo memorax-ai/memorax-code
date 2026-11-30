@@ -1,123 +1,22 @@
-import { existsSync } from "node:fs";
-import { readFile } from "node:fs/promises";
-import { homedir } from "node:os";
-import { join, resolve } from "node:path";
 import { CLIENT_DESCRIPTORS, type ClientDescriptor } from "../../../memorax-code-adapter-common/src/clients/client-descriptors.mjs";
-import {
-  cleanupCodexAfterBackendRemoval,
-  type BackendRemovalCleanupReport,
-} from "../clients/codex/plugin-install.js";
+import { dshPackageRemoval } from "../clients/dsh/lifecycle.js";
+import { resolveRemovalOptions } from "./adapter-participant.js";
+import { ADAPTER_PARTICIPANTS } from "./adapter-participants.js";
 import { withBackendLifecycleLock } from "./lock.js";
+import type { AdapterRemovalReport, ClientPluginRemovalOptions } from "./participant.js";
 
-type ClaudePluginRemovalReport = {
-  ok: boolean;
-  action: string;
-  reason?: string;
-  message?: string;
-};
+export type { ClientPluginRemovalOptions } from "./participant.js";
 
-type ClaudePluginInstaller = {
-  removeClaudePluginInstallation: (options: Record<string, unknown>) => ClaudePluginRemovalReport;
-};
-
-type OpenCodePluginRemovalReport = {
-  ok: boolean;
-  action: string;
-  reason?: string;
-  message?: string;
+const PACKAGE_REMOVERS = { ...ADAPTER_PARTICIPANTS, dsh: dshPackageRemoval };
+type ClientId = ClientDescriptor["id"];
+type PreparedRemoval<Id extends ClientId> = Awaited<ReturnType<(typeof PACKAGE_REMOVERS)[Id]["prepareRemove"]>>;
+type PluginReports = {
+  [Id in ClientId as `${Id}Plugin`]: Awaited<ReturnType<PreparedRemoval<Id>>> | ClientPluginRemovalFailure;
 };
 
-type OpenCodePluginInstaller = {
-  removeOpenCodePluginInstallation: (options: Record<string, unknown>) => OpenCodePluginRemovalReport;
-};
-
-type CodeBuddyPluginRemovalReport = {
-  ok: boolean;
-  action: string;
-  reason?: string;
-  message?: string;
-};
-
-type CodeBuddyPluginInstaller = {
-  removeCodeBuddyPluginInstallation: (options: Record<string, unknown>) => CodeBuddyPluginRemovalReport;
-};
-
-type TraePluginRemovalReport = {
-  ok: boolean;
-  action: string;
-  reason?: string;
-  message?: string;
-};
-
-type CursorPluginRemovalReport = {
-  ok: boolean;
-  action: string;
-  reason?: string;
-  message?: string;
-};
-type QoderPluginRemovalReport = {
-  ok: boolean;
-  action: string;
-  reason?: string;
-  message?: string;
-};
-
-type TraePluginInstaller = {
-  removeTraeAdapterInstallation: (options: Record<string, unknown>) => Promise<TraePluginRemovalReport>;
-};
-
-type CursorPluginInstaller = {
-  removeCursorAdapterInstallation: (options: Record<string, unknown>) => Promise<CursorPluginRemovalReport>;
-};
-type QoderPluginInstaller = {
-  removeQoderAdapter: (options: Record<string, unknown>) => Promise<QoderPluginRemovalReport>;
-};
-
-type DshPluginRemovalReport = {
-  ok: boolean;
-  action: string;
-  skipped?: boolean;
-  reason?: string;
-  message?: string;
-};
-
-type DshProfileLifecycleModule = {
-  withDshPluginLifecycleLock<T>(
-    options: Record<string, unknown>,
-    operation: (lifecycle: { remove(): DshPluginRemovalReport }) => T | Promise<T>,
-  ): Promise<T>;
-};
-
-export type ClientPluginRemovalOptions = {
-  memoraxCodeHome?: string;
-  homeDir?: string;
-  codexHome?: string;
-  claudeHome?: string;
-  dshHome?: string;
-  dshAdapterRoot?: string;
-  openCodeConfigDir?: string;
-  codeBuddyHome?: string;
-  workBuddyHome?: string;
-  traeHome?: string;
-  cursorHome?: string;
-  qoderHome?: string;
-  codexCommand?: string;
-  claudeCommand?: string;
-  dshCommand?: string;
-};
-
-export type ClientPluginRemovalReport = {
+export type ClientPluginRemovalReport = PluginReports & {
   ok: boolean;
   action: "client-plugin-removal-cleanup";
-  codexPlugin: BackendRemovalCleanupReport | ClientPluginRemovalFailure;
-  claudePlugin: ClaudePluginRemovalReport | ClientPluginRemovalFailure;
-  dshPlugin: DshPluginRemovalReport | ClientPluginRemovalFailure;
-  opencodePlugin: OpenCodePluginRemovalReport | ClientPluginRemovalFailure;
-  codebuddyPlugin: CodeBuddyPluginRemovalReport | ClientPluginRemovalFailure;
-  workbuddyPlugin: CodeBuddyPluginRemovalReport | ClientPluginRemovalFailure;
-  traePlugin: TraePluginRemovalReport | ClientPluginRemovalFailure;
-  cursorPlugin: CursorPluginRemovalReport | ClientPluginRemovalFailure;
-  qoderPlugin: QoderPluginRemovalReport | ClientPluginRemovalFailure;
 };
 
 type ClientPluginRemovalFailure = {
@@ -127,178 +26,54 @@ type ClientPluginRemovalFailure = {
   message: string;
 };
 
+type PluginEntry = readonly [`${ClientId}Plugin`, AdapterRemovalReport];
+
 export async function prepareClientPluginRemovalCleanup(
   options: ClientPluginRemovalOptions = {},
 ): Promise<() => Promise<ClientPluginRemovalReport>> {
-  const claudePluginInstaller = await loadClaudePluginInstaller();
-  const dshProfileLifecycle = await loadDshProfileLifecycle();
-  const openCodePluginInstaller = await loadOpenCodePluginInstaller();
-  const codeBuddyPluginInstaller = await loadCodeBuddyPluginInstaller();
-  const traePluginInstaller = await loadTraePluginInstaller();
-  const cursorPluginInstaller = await loadCursorPluginInstaller();
-  const qoderPluginInstaller = await loadQoderPluginInstaller();
-  const home = resolveHome(options.homeDir);
-  const memoraxCodeHome = resolve(options.memoraxCodeHome ?? process.env.MEMORAX_CODE_HOME ?? join(home, ".memorax-code"));
-  const readAdapterState = (id: ClientDescriptor["id"]) => {
-    const { adapterStateDir } = CLIENT_DESCRIPTORS.find((client) => client.id === id)!;
-    return readJsonRecord(join(memoraxCodeHome, "adapters", adapterStateDir, "state.json"));
-  };
-  const claudeState = await readAdapterState("claude");
-  const claudeHome = options.claudeHome ?? stringField(claudeState, "claudeHome");
-  const traeState = await readAdapterState("trae");
-  const traeHome = options.traeHome ?? stringField(traeState, "traeHome");
-  const cursorState = await readAdapterState("cursor");
-  const cursorHome = options.cursorHome ?? stringField(cursorState, "cursorHome");
-  const qoderState = await readAdapterState("qoder");
-  const qoderHome = options.qoderHome ?? stringField(qoderState, "qoderHome");
-
+  const resolved = resolveRemovalOptions(options);
+  const removals = await Promise.all(CLIENT_DESCRIPTORS.map(({ id }) => prepareRemoval(id, resolved)));
   return async () => {
     try {
-      return await withBackendLifecycleLock({ home: memoraxCodeHome }, async () => {
-        const [codexPlugin, claudePlugin, dshPlugin, opencodePlugin, codebuddyPlugin, workbuddyPlugin, traePlugin, cursorPlugin, qoderPlugin] = await Promise.all([
-          cleanupCodexAfterBackendRemoval({
-            memoraxCodeHome,
-            homeDir: home,
-            codexHome: options.codexHome,
-            codexCommand: options.codexCommand,
-          }).catch((error) => removalFailure("backend-removal-cleanup", error)),
-          Promise.resolve()
-            .then(() => claudePluginInstaller.removeClaudePluginInstallation({
-              memoraxCodeHome,
-              ...(claudeHome ? { claudeHome } : {}),
-              ...(options.claudeCommand ? { claudeCommand: options.claudeCommand } : {}),
-            }))
-            .catch((error) => removalFailure("claude-plugin-remove", error)),
-          dshProfileLifecycle.withDshPluginLifecycleLock({
-            memoraxCodeHome,
-            homeDir: home,
-            ...(options.dshHome ? { dshHome: options.dshHome } : {}),
-            ...(options.dshAdapterRoot ? { adapterRoot: options.dshAdapterRoot } : {}),
-            ...(options.dshCommand ? { dshCommand: options.dshCommand } : {}),
-          }, (lifecycle) => lifecycle.remove())
-            .catch((error) => removalFailure("dsh-plugin-remove", error)),
-          Promise.resolve()
-            .then(() => openCodePluginInstaller.removeOpenCodePluginInstallation({
-              memoraxCodeHome,
-              ...(options.openCodeConfigDir
-                ? { openCodeConfigDir: options.openCodeConfigDir }
-                : {}),
-            }))
-            .catch((error) => removalFailure("opencode-plugin-remove", error)),
-          Promise.resolve()
-            .then(() => codeBuddyPluginInstaller.removeCodeBuddyPluginInstallation({
-              memoraxCodeHome,
-              ...(options.codeBuddyHome ? { codeBuddyHome: options.codeBuddyHome } : {}),
-            }))
-            .catch((error) => removalFailure("codebuddy-plugin-remove", error)),
-          Promise.resolve()
-            .then(() => codeBuddyPluginInstaller.removeCodeBuddyPluginInstallation({
-              client: "workbuddy",
-              memoraxCodeHome,
-              ...(options.workBuddyHome ? { codeBuddyHome: options.workBuddyHome } : {}),
-            }))
-            .catch((error) => removalFailure("workbuddy-plugin-remove", error)),
-          traePluginInstaller.removeTraeAdapterInstallation({
-            memoraxCodeHome,
-            ...(traeHome ? { traeHome } : {}),
-          }).catch((error) => removalFailure("trae-adapter-remove", error)),
-          cursorPluginInstaller.removeCursorAdapterInstallation({
-            memoraxCodeHome,
-            ...(cursorHome ? { cursorHome } : {}),
-          }).catch((error) => removalFailure("cursor-adapter-remove", error)),
-          qoderPluginInstaller.removeQoderAdapter({
-            memoraxCodeHome,
-            ...(qoderHome ? { qoderHome } : {}),
-          }).catch((error) => removalFailure("qoder-adapter-remove", error)),
-        ]);
-        return {
-          ok: codexPlugin.ok && claudePlugin.ok && dshPlugin.ok && opencodePlugin.ok && codebuddyPlugin.ok && workbuddyPlugin.ok && traePlugin.ok && cursorPlugin.ok && qoderPlugin.ok,
-          action: "client-plugin-removal-cleanup" as const,
-          codexPlugin,
-          claudePlugin,
-          dshPlugin,
-          opencodePlugin,
-          codebuddyPlugin,
-          workbuddyPlugin,
-          traePlugin,
-          cursorPlugin,
-          qoderPlugin,
-        };
-      });
+      return await withBackendLifecycleLock({ home: resolved.memoraxCodeHome }, async () =>
+        cleanupReport(await Promise.all(removals.map((remove) => remove()))));
     } catch (error) {
       const failure = removalFailure("client-plugin-removal-cleanup", error);
-      return {
-        ok: false,
-        action: "client-plugin-removal-cleanup",
-        codexPlugin: failure,
-        claudePlugin: failure,
-        dshPlugin: failure,
-        opencodePlugin: failure,
-        codebuddyPlugin: failure,
-        workbuddyPlugin: failure,
-        traePlugin: failure,
-        cursorPlugin: failure,
-        qoderPlugin: failure,
-      };
+      return cleanupReport(CLIENT_DESCRIPTORS.map(({ id }) => [`${id}Plugin`, failure]));
     }
   };
 }
 
-async function loadClaudePluginInstaller(): Promise<ClaudePluginInstaller> {
-  return await import(new URL("../../../memorax-code-claude-adapter/src/plugin-install.mjs", import.meta.url).href);
-}
-
-async function loadOpenCodePluginInstaller(): Promise<OpenCodePluginInstaller> {
-  return await import(new URL("../../../memorax-code-opencode-adapter/src/plugin-install.mjs", import.meta.url).href);
-}
-
-async function loadCodeBuddyPluginInstaller(): Promise<CodeBuddyPluginInstaller> {
-  return await import(new URL("../../../memorax-code-codebuddy-adapter/src/config.mjs", import.meta.url).href);
-}
-
-async function loadTraePluginInstaller(): Promise<TraePluginInstaller> {
-  return await import(new URL("../../../memorax-code-trae-adapter/src/config.mjs", import.meta.url).href);
-}
-
-async function loadCursorPluginInstaller(): Promise<CursorPluginInstaller> {
-  return await import(new URL("../../../memorax-code-cursor-adapter/src/config.mjs", import.meta.url).href);
-}
-async function loadQoderPluginInstaller(): Promise<QoderPluginInstaller> {
-  return await import(new URL("../../../memorax-code-qoder-adapter/src/config.mjs", import.meta.url).href);
-}
-
-async function loadDshProfileLifecycle(): Promise<DshProfileLifecycleModule> {
-  return await import(new URL("../../../memorax-code-dsh-adapter/src/profile-lifecycle.mjs", import.meta.url).href);
-}
-
-async function readJsonRecord(path: string): Promise<Record<string, unknown> | undefined> {
-  if (!existsSync(path)) return undefined;
+async function prepareRemoval(id: ClientId, options: ClientPluginRemovalOptions): Promise<() => Promise<PluginEntry>> {
+  const participant = PACKAGE_REMOVERS[id];
+  let remove: () => Promise<AdapterRemovalReport>;
   try {
-    const parsed: unknown = JSON.parse(await readFile(path, "utf8"));
-    return isRecord(parsed) ? parsed : undefined;
-  } catch {
-    return undefined;
+    remove = await participant.prepareRemove(options);
+  } catch (error) {
+    // The Backend can start even when one optional installer is unavailable.
+    return async () => [`${id}Plugin`, removalFailure(participant.packageRemovalAction, error)];
   }
+  return async () => {
+    try {
+      return [`${id}Plugin`, await remove()];
+    } catch (error) {
+      return [`${id}Plugin`, removalFailure(participant.packageRemovalAction, error)];
+    }
+  };
 }
 
-function stringField(record: Record<string, unknown> | undefined, key: string): string | undefined {
-  const value = record?.[key];
-  return typeof value === "string" && value.trim() ? value : undefined;
-}
-
-function resolveHome(value: string | undefined): string {
-  return resolve(value ?? process.env.HOME ?? homedir());
+function cleanupReport(entries: PluginEntry[]): ClientPluginRemovalReport {
+  return {
+    ok: entries.every(([, report]) => report.ok),
+    action: "client-plugin-removal-cleanup",
+    // Both the prepared removals and lock failures supply one entry per descriptor.
+    ...Object.fromEntries(entries) as PluginReports,
+  };
 }
 
 function removalFailure(action: string, error: unknown): ClientPluginRemovalFailure {
   return {
-    ok: false,
-    action,
-    reason: "plugin_remove_failed",
+    ok: false, action, reason: "plugin_remove_failed",
     message: error instanceof Error ? error.message : String(error),
   };
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }

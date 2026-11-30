@@ -1,5 +1,6 @@
 import { loadLifecycleMemoraxCodeConfig, type MemoraxCodeConfig } from "../config/memorax-code.js";
 import { CLIENT_DESCRIPTORS, type ClientDescriptor } from "../../../memorax-code-adapter-common/src/clients/client-descriptors.mjs";
+import { argValue, hasOption } from "./cli-args.js";
 
 // Preserve explicit false fields in legacy selection records. Later clients
 // remain absent unless selected; this is distinct from discovery defaults.
@@ -13,8 +14,7 @@ const allClients: ManagedClients = Object.freeze(Object.fromEntries(
 ) as ManagedClients);
 
 export function resolveManagedClients(argv: readonly string[], config: MemoraxCodeConfig = {}): ManagedClients {
-  const explicit = argValue(argv, "--clients");
-  if (explicit !== undefined) return parseManagedClients(explicit);
+  if (hasOption(argv, "--clients")) return parseManagedClients(argValue(argv, "--clients") ?? "");
 
   if (config.clients !== undefined) {
     return {
@@ -51,9 +51,4 @@ export function parseManagedClients(value: string): ManagedClients {
 
 export function loadManagedClientsConfig(memoraxCodeHome: string): MemoraxCodeConfig {
   return loadLifecycleMemoraxCodeConfig(memoraxCodeHome);
-}
-
-function argValue(argv: readonly string[], name: string): string | undefined {
-  const index = argv.indexOf(name);
-  return index >= 0 ? argv[index + 1] ?? "" : undefined;
 }
