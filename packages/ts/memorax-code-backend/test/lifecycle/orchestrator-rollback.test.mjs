@@ -29,6 +29,7 @@ for (const [failedClient, recoverySucceeds] of [["claude", true], ["claude", fal
     const events = [];
     writeActiveManagedClients(options.home, { codex: false, claude: false, dsh: false, opencode: true });
     for (const [id, participant] of Object.entries(participants)) {
+      t.mock.method(participant, "status", async () => ({ ok: true, enabled: id === "opencode" }));
       t.mock.method(participant, "prepareEnable", async () => {
         events.push(`prepare:${id}`);
         if (id === failedClient && !recoverySucceeds) await preventBackendStart(options.home);
@@ -67,10 +68,66 @@ for (const [failedClient, recoverySucceeds] of [["claude", true], ["claude", fal
   });
 }
 
+test("consecutive preparation failures roll back only integrations enabled by each attempt", async (t) => {
+  const options = await serviceFixture(t);
+  const selected = {
+    codex: codexAdapterLifecycle, claude: claudeAdapterLifecycle, opencode: openCodeAdapterLifecycle,
+    codebuddy: codeBuddyAdapterLifecycle, workbuddy: workBuddyAdapterLifecycle,
+    trae: traeAdapterLifecycle, cursor: cursorAdapterLifecycle, qoder: qoderAdapterLifecycle,
+  };
+  const retained = ["claude", "opencode", "workbuddy", "qoder"];
+  const enabled = new Set(retained);
+  const attempts = [];
+  const calls = [];
+  for (const [id, participant] of Object.entries(selected)) {
+    t.mock.method(participant, "status", async () => {
+      calls.push(`status:${id}`);
+      if (id === "claude") {
+        if (attempts.length) throw new Error("status unavailable");
+        return { ok: false, enabled: false };
+      }
+      if (id === "workbuddy") return { ok: true, enabled: false, state: { unreadable: true } };
+      if (id === "qoder") return { ok: true, enabled: false, state: { enabled: true } };
+      return { ok: true, enabled: enabled.has(id) };
+    });
+    t.mock.method(participant, "prepareEnable", async () => {
+      calls.push(`prepare:${id}`);
+      if (id === "cursor") return { ok: false };
+      if (id === "trae") return { ok: true, skipped: true };
+      enabled.add(id);
+      return { ok: true, enabled: true };
+    });
+    t.mock.method(participant, "disable", async () => {
+      calls.push(`disable:${id}`);
+      enabled.delete(id);
+      return { ok: true, enabled: false };
+    });
+  }
+  const ids = Object.keys(selected);
+  writeActiveManagedClients(options.home, Object.fromEntries(ids.map(id => [id, enabled.has(id)])));
+  for (let attempt = 1; attempt <= 2; attempt += 1) {
+    calls.length = 0;
+    const result = await startMemoraxCodeService(options, ["--clients", ids.join(",")]);
+    const marker = JSON.parse(await readFile(join(options.home, "runtime", "backend", "managed-clients.json"), "utf8"));
+    attempts.push({ result, enabled: [...enabled], calls: [...calls], marker });
+  }
+  assert.deepEqual(attempts.map(attempt => attempt.enabled), [retained, retained]);
+  for (const { result, calls, marker } of attempts) {
+    assert.equal(result.ok, false);
+    assert.equal(result.backend.reason, "cursor_adapter_enable_failed_backend_recovered");
+    assert.deepEqual(calls, [
+      ...ids.flatMap(id => [`status:${id}`, `prepare:${id}`]),
+      "disable:codebuddy", "disable:codex",
+    ]);
+    for (const id of ids) assert.equal(marker[id], true);
+  }
+});
+
 test("Backend start failure disables Claude with the other prepared integrations", async (t) => {
   const options = await serviceFixture(t);
   const events = [];
   for (const [id, participant] of [["codex", codexAdapterLifecycle], ["claude", claudeAdapterLifecycle]]) {
+    t.mock.method(participant, "status", async () => ({ ok: true, enabled: id === "claude" }));
     t.mock.method(participant, "prepareEnable", async () => {
       events.push(`prepare:${id}`);
       if (id === "claude") await preventBackendStart(options.home);
@@ -92,6 +149,7 @@ test("Backend start failure disables Claude with the other prepared integrations
 
 test("Codex preparation failure stops before the middle group starts", async (t) => {
   const options = await serviceFixture(t);
+  t.mock.method(codexAdapterLifecycle, "status", async () => ({ ok: true, enabled: false }));
   t.mock.method(codexAdapterLifecycle, "prepareEnable", async () => {
     await preventBackendStart(options.home);
     return { ok: false, action: "prepare" };

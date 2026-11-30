@@ -216,6 +216,26 @@ test("relative MEMORAX_CODE_HOME is resolved before lifecycle commands change cw
   }
 });
 
+test("manual update runs both npm install scripts in the selected home including trailing whitespace", async (t) => {
+  const fixture = await createFixture({
+    pid: process.pid, publicUpdate: true, npmMode: "install-scripts",
+    homeName: process.platform === "win32" ? "package = home\u00a0" : "package = home ",
+  });
+  t.after(fixture.cleanup);
+  const configPath = join(fixture.home, "config.toml");
+  await writeFile(configPath, "[clients]\ncodex = true\n");
+  const result = await runEntry(fixture, "update");
+  assert.equal(result.code, 0, result.stderr);
+  const calls = await readCalls(fixture);
+  assert.deepEqual(calls.map(call => call.command), ["stop", "start", "status"]);
+  for (const call of calls) assert.equal(call.args[call.args.indexOf("--home") + 1], fixture.home);
+  assert.deepEqual(parse(await readFile(configPath, "utf8")), {
+    clients: { codex: true }, jev: { enabled: false, api_key: "" },
+  });
+  assert.equal(await pathExists(fixture.transitionPath), false);
+  assert.equal(await pathExists(fixture.home.trimEnd()), false);
+});
+
 test("managed DSH state is quiesced and restored without Backend PID authority", async () => {
   const fixture = await createFixture({ withDshState: true });
   const path = join(fixture.home, "config.toml");
@@ -641,6 +661,7 @@ test("absent postinstall never waits for an open stdin pipe", { timeout: 3_000 }
 });
 
 async function createFixture({
+  homeName = "memorax-code-home",
   pid,
   pidText,
   transitionText,
@@ -654,7 +675,7 @@ async function createFixture({
   npmMode,
 } = {}) {
   const root = await mkdtemp(join(tmpdir(), "memorax-code-package-transition-"));
-  const home = join(root, "memorax-code-home");
+  const home = join(root, homeName);
   const logPath = join(root, "commands.jsonl");
   const npmLogPath = join(root, "npm-calls.jsonl");
   const transitionPath = join(home, transitionRelativePath);
@@ -701,7 +722,7 @@ async function createFixture({
       '',
     ].join("\n"));
   }
-  if (npmMode) await writeFile(join(root, "lib", "npm-invocation.mjs"), fakeNpmSource({ root, npmLogPath }));
+  if (npmMode) await writeFile(join(root, "lib", "npm-invocation.mjs"), fakeNpmSource({ root, npmLogPath, npmMode }));
   await writeFile(join(root, "package.json"), `${JSON.stringify({
     name: "@memorax/memorax-code-transition-test",
     version: "9.8.7-test",
@@ -744,8 +765,15 @@ async function createFixture({
   };
 }
 
-function fakeNpmSource({ root, npmLogPath }) {
-  const runner = [
+function fakeNpmSource({ root, npmLogPath, npmMode }) {
+  const runner = npmMode === "install-scripts" ? [
+    'import { spawnSync } from "node:child_process";',
+    `const scripts = ${JSON.stringify(["memorax-code-npm-preinstall", "memorax-code-plugin-postinstall"].map(name => join(root, "bin", name + ".mjs")))};`,
+    'for (const script of scripts) {',
+    '  const child = spawnSync(process.execPath, [script], { stdio: "inherit" });',
+    '  if (child.status !== 0) process.exit(child.status ?? 1);',
+    '}',
+  ].join("\n") : [
     'import { readFileSync, writeFileSync } from "node:fs";',
     'import { join } from "node:path";',
     `import { runNpmPreinstallPackageTransition, runNpmPostinstallPackageTransition } from ${JSON.stringify(pathToFileURL(join(root, "lib", "package-transition.mjs")).href)};`,

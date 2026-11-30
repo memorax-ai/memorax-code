@@ -8,6 +8,7 @@ import { join, resolve } from "node:path";
 import { reportUpdateFailure, updateFailure } from "./update-diagnostics.mjs";
 import { withJsonFileLock, withJsonFileLockAsync } from "./memorax-code-adapter-common/src/config-utils.mjs";
 import {
+  nonBlankPath,
   readJsonRuntimeRecord,
   RuntimeRecordError,
   writePrivateJsonRecord,
@@ -133,7 +134,7 @@ export function runNpmPreinstallPackageTransition(options = {}) {
 }
 
 function preinstallPackageTransition(options, context) {
-  const memoraxCodeHome = resolve(nonEmptyString(options.memoraxCodeHome) ?? defaultMemoraxCodeHome());
+  const memoraxCodeHome = resolve(nonBlankPath(options.memoraxCodeHome) ?? defaultMemoraxCodeHome());
   const memoraxCodeBin = requiredString(options.memoraxCodeBin, "memoraxCodeBin");
   const packageVersion = requiredString(options.packageVersion, "packageVersion");
   context.stage = "recovery_authority";
@@ -236,7 +237,7 @@ export async function runNpmPostinstallPackageTransition(options = {}) {
 }
 
 async function postinstallPackageTransition(options, context) {
-  const memoraxCodeHome = resolve(nonEmptyString(options.memoraxCodeHome) ?? defaultMemoraxCodeHome());
+  const memoraxCodeHome = resolve(nonBlankPath(options.memoraxCodeHome) ?? defaultMemoraxCodeHome());
   const memoraxCodeBin = requiredString(options.memoraxCodeBin, "memoraxCodeBin");
   const transitionPath = packageTransitionPath(memoraxCodeHome);
   if (readJsonRuntimeRecord(transitionPath).status === "absent") {

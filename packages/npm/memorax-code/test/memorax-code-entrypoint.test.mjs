@@ -624,6 +624,41 @@ test("start and restart stage a pending Hook generation for the effective client
       }
     });
   }
+
+  await t.test("repeated home options stage at the first split home or the first inline home", async () => {
+    const home = join(fixture.root, "Hook state = selected ");
+    const other = join(fixture.root, "unused Hook state");
+    for (const options of [
+      ["--home", home, `--home=${other}`], [`--home=${other}`, "--home", home],
+      ["--home", home, "--home", other], [`--home=${home}`, `--home=${other}`],
+    ]) {
+      const result = runCli(fixture, ["start", "--clients=codex", ...options]);
+      assert.equal(result.status, 0, result.stderr);
+      const pending = JSON.parse(result.stdout);
+      assert.equal(pending.memoraxCodeHome, home);
+      assert.equal(await pathExists(join(home, "runtime", "client-hooks", "generations", pending.generation.generationId)), true);
+      assert.equal(await pathExists(other), false);
+    }
+  });
+
+  await t.test("an invalid home rejects staging before a valid home is touched", async () => {
+    const home = join(fixture.root, "untouched");
+    for (const command of ["account", "setup"]) {
+      const result = runCli(fixture, [command, "--home", home, "--home", "--help"]);
+      assert.equal(result.status, 2);
+      assert.equal(result.stderr.trim(), `memorax-code ${command}: --home requires a directory`);
+    }
+    for (const options of [
+      ["--home"], ["--home="], ["--home", "--json"], ["--home", "  "],
+      ["--home", home, "--home"], [`--home=${home}`, "--home="],
+    ]) {
+      const result = runCli(fixture, ["restart", "--clients=claude", ...options], { cwd: fixture.root });
+      assert.equal(result.status, 1);
+      assert.equal(result.stderr.trim(), "memorax-code: failed to stage client Hook runtime: --home requires a directory");
+      assert.equal(result.stdout, "");
+      assert.equal(await pathExists(home), false);
+    }
+  });
 });
 
 async function readSetupDiagnostics(fixture) {
@@ -748,6 +783,7 @@ function runCli(fixture, args = [], {
   assumeInteractive = false,
   backendExitCode = 0,
   bin = "memorax-code",
+  cwd,
   extraEnv = {},
   setupExitCode = 0,
   input,
@@ -778,6 +814,7 @@ function runCli(fixture, args = [], {
   else delete env.MEMORAX_CODE_SETUP_ASSUME_INTERACTIVE;
   const cliArgs = [stdinIsTTY ? join(fixture.root, "entrypoint-tty.mjs") : join(fixture.root, "bin", `${bin}.mjs`), ...args];
   const options = {
+    cwd,
     env,
     stdio: [input === undefined && !inputChunks ? "ignore" : "pipe", "pipe", "pipe"],
     timeout,

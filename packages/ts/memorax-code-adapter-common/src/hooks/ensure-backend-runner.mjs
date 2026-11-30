@@ -67,7 +67,7 @@ export async function ensureBackendAvailable(options, input = {}) {
       if (recoveryArguments === undefined || deadline <= Date.now() || !memoraxCodeCommandAvailable(command.value)) return;
       // Client authority may have been revoked while health checks or this lock
       // were pending. A skipped recovery is not a successful process start.
-      if (options.shouldRecover && await options.shouldRecover() !== true) return;
+      if (options.shouldRecover && await options.shouldRecover({ homes, backendUrl: connection.url }) !== true) return;
       const remainingStartMs = deadline - Date.now();
       if (remainingStartMs <= 0) return;
       const result = await runMemoraxCode(
@@ -75,7 +75,7 @@ export async function ensureBackendAvailable(options, input = {}) {
         [...options.buildStartArgs(homes, recoveryArguments), "--preserve-clients", "--json"],
         remainingStartMs,
         options.nodePath,
-        recoveryEnvironment(options.recoveryEnv, metadata),
+        recoveryEnvironment(options.client, options.recoveryEnv, metadata),
       );
       if ((result.code !== 0 || result.signal) && !result.diagnosticRecorded) {
         const errorCode = result.timedOut ? "HOOK_BACKEND_START_TIMEOUT"
@@ -138,15 +138,18 @@ function memoraxCodeCommandInfo(explicitCommand, metadata, platform = process.pl
   return { value: "memorax-code", removed: false };
 }
 
-function recoveryEnvironment(recoveryEnv, metadata) {
-  if (stringValue(recoveryEnv?.MEMORAX_CODE_NPM_EXEC_PATH)
-    || stringValue(process.env.MEMORAX_CODE_NPM_EXEC_PATH)) {
-    return recoveryEnv;
+function recoveryEnvironment(client, recoveryEnv, metadata) {
+  const env = { ...process.env, ...recoveryEnv };
+  delete env.MEMORAX_CODE_HOOK_RECOVERY_CLIENT;
+  if (client !== undefined && client !== "dsh" && env.MEMORAX_CODE_DSH_ADAPTER_RECOVERY !== "1") {
+    const descriptor = CLIENT_DESCRIPTORS.find(({ id, wireClientId }) => id === client || wireClientId === client);
+    env.MEMORAX_CODE_HOOK_RECOVERY_CLIENT = descriptor?.id ?? "unknown";
   }
-  const npmExecPath = metadataNpmExecPath(metadata);
-  return npmExecPath
-    ? { ...(recoveryEnv ?? {}), MEMORAX_CODE_NPM_EXEC_PATH: npmExecPath }
-    : recoveryEnv;
+  if (!stringValue(env.MEMORAX_CODE_NPM_EXEC_PATH)) {
+    const npmExecPath = metadataNpmExecPath(metadata);
+    if (npmExecPath) env.MEMORAX_CODE_NPM_EXEC_PATH = npmExecPath;
+  }
+  return env;
 }
 
 function metadataNpmExecPath(metadata) {
@@ -177,7 +180,7 @@ function runMemoraxCode(command, args, timeoutMs, nodePath, recoveryEnv) {
     let stdoutBytes = 0;
     let settled = false;
     const child = spawn(childCommand, childArgs, {
-      env: recoveryEnv === undefined ? process.env : { ...process.env, ...recoveryEnv },
+      env: recoveryEnv,
       stdio: ["ignore", "pipe", "pipe"],
     });
     const finish = (result) => {

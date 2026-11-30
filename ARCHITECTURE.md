@@ -461,6 +461,11 @@ absent, so a selection changed during the run is kept. Its failure cannot fail
 the update check. Per-client retry deadlines live in a private record. Setup
 owns subsequent changes to `[clients]`.
 
+The npm wrapper and Backend use the first `--home DIR` in the argument list,
+or the first `--home=DIR` when all occurrences are inline. Each occurrence
+must supply a directory. Hook staging, Backend connection records and package
+replacement use that same directory, including spaces in its name.
+
 Codex and Claude Code consume the shared Hook generation. With an explicit
 client subset, npm start and restart stage it when either client is selected.
 Implicit or preserved selections keep staging available. Publication syncs the
@@ -469,11 +474,21 @@ cache hit validates the manifest, identity, and full content digest without
 resyncing the published tree. Backend readiness gates activation. Cross-process
 lifecycle decisions use versioned durable records and bounded locks.
 
-Concurrent shared Hook recovery is serialized per Backend home and rechecks
-connection authority and health before starting another Backend. Recovery
-preserves the current managed client set, falling back to configured selection
-when no valid active marker is available; the triggering client does not narrow the
-shared integration set. Saved child diagnostics are reused for every recognized
+Shared Hooks serialize recovery per Backend home. For clients other than DSH,
+the recovery command acquires the lifecycle lock and rechecks the initiating
+client's selection and persisted enabled state. It checks Backend health against the managed service URL,
+instance ID and session home. A revoked client or an already healthy matching
+instance ends recovery before adapter preparation or Hook generation activation.
+An authorized recovery restores the full active selection, using the configured
+clients when the active marker is absent. The recovery client ID is consumed
+by the command. Codex takes the same lifecycle lock before repairing a missing
+or enabled adapter on a healthy Backend and rechecks its state inside the lock.
+
+If adapter preparation fails during start, the Backend disables newly enabled
+adapters in reverse order. It identifies them from each participant's status
+before preparation. The managed-client record retains the scope for a later
+cleanup. DSH retains its separate quiesce and activation sequence.
+Saved child diagnostics are reused for every recognized
 lifecycle client; the accepted report bound follows the client map.
 
 Control-plane implementations are grouped by ownership:
@@ -918,7 +933,9 @@ runtimes, which do not implement cross-worktree sharing.
 The startup lock remains owned while its process is alive, including slow snapshot
 preparation; elapsed initialization time alone does not permit takeover. Launchers
 recheck ownership before starting a worker or publishing a native delegation.
-Reading the active marker classifies the job without removing the file.
+The marker check is read-only. An active shared marker takes precedence. If
+the shared marker is missing or inactive, an active legacy worktree marker
+also prevents the supervisor from starting a second worker.
 CLI workers hold the repository startup lock while verifying ownership, publishing
 the shared baseline, recording success, and removing their marker.
 
@@ -1459,7 +1476,9 @@ Current-turn records share the trace Store and existing paths but serve an
 operational role. Their read, write, and outcome updates are independent of
 `trace.enabled`, so disabling event capture does not change CLI workspace scope
 or remove exact recovery context. They retain only identity, path, and lifecycle
-metadata; Session checks, freshness checks, and session retention still apply.
+metadata. Each global or session record is published by a same-directory rename,
+including terminal updates. A supplied working directory must be absolute as
+stored. Session checks, freshness checks, and session retention still apply.
 Cursor closes the current Turn even when its terminal event cannot be appended
 or its completed Stop is still waiting for native content.
 The Store bounds the number of sessions and roots cached for event counters,

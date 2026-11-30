@@ -107,7 +107,7 @@ test("memorax-code update resolves argument and environment homes before npm cha
   const fakeBin = join(root, "fake-bin");
   const capturePath = join(root, "npm-invocation.json");
   const userHome = join(root, "user-home");
-  const relativeHome = "./custom memorax-code home";
+  const relativeHome = "./custom = memorax-code home ";
   const memoraxCodeHome = join(root, relativeHome);
   try {
     await mkdir(fakeBin, { recursive: true });
@@ -131,6 +131,10 @@ test("memorax-code update resolves argument and environment homes before npm cha
 
     for (const [args, envHome] of [
       [["--home", relativeHome], join(root, "wrong-home")],
+      [["--home", relativeHome, "--home=other"], join(root, "wrong-home")],
+      [["--home=other", "--home", relativeHome], join(root, "wrong-home")],
+      [["--home", relativeHome, "--home", "other"], join(root, "wrong-home")],
+      [[`--home=${relativeHome}`, "--home=other"], join(root, "wrong-home")],
       [[], relativeHome],
     ]) {
       const result = spawnSync(
@@ -257,9 +261,15 @@ test("manual and automatic npm failures reuse their lifecycle hook diagnostic", 
 test("memorax-code update rejects a missing home value", async () => {
   const root = await createPackageFixture("0.0.1");
   try {
-    const result = runUpdate(root, "--home");
-    assert.equal(result.status, 2);
-    assert.match(result.stderr, /--home requires a directory/);
+    for (const args of [
+      ["--home"], ["--home="], ["--home", "  "], ["--home", "--latest"],
+      ["--home", root, "--home"], [`--home=${root}`, "--home= "],
+    ]) {
+      const result = runUpdate(root, "--dry-run", ...args);
+      assert.equal(result.status, 2, args.join(" "));
+      assert.equal(result.stderr.trim(), "memorax-code update: --home requires a directory");
+      assert.match(result.stdout, /^Usage: memorax-code update/m);
+    }
   } finally {
     await rm(root, { recursive: true, force: true });
   }

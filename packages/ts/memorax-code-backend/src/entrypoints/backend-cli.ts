@@ -8,7 +8,7 @@ import {
   writeBackendToken,
 } from "../lifecycle/backend/service.js";
 import type { BackendServiceOptions } from "../lifecycle/contracts.js";
-import { argValue, hasFlag, hasOption } from "../lifecycle/cli-args.js";
+import { argValue, hasFlag, hasOption, homeArgValue } from "../lifecycle/cli-args.js";
 import { CLIENT_DESCRIPTORS } from "../../../memorax-code-adapter-common/src/clients/client-descriptors.mjs";
 import {
   BackendConnectionAuthorityError,
@@ -77,7 +77,14 @@ export function runBackendCli(argv = process.argv): void {
   const program = basename(argv[1] ?? "memorax-code-backend");
   const usageName = program === "memorax-code" || program === "memorax-code.js" ? "memorax-code" : "memorax-code-backend";
   const command = argv[2];
-  if (hasFlag(argv, "--help") || hasFlag(argv, "-h")) {
+  let serviceOptions: BackendServiceOptions;
+  try {
+    serviceOptions = parseServiceOptions(argv);
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : String(error));
+    process.exit(1);
+  }
+  if (argv.some((arg, index) => (arg === "--help" || arg === "-h") && argv[index - 1] !== "--home")) {
     const commands = usageName === "memorax-code"
       ? "start|stop|restart|uninstall|logs|token|status"
       : "status|logs";
@@ -114,13 +121,11 @@ export function runBackendCli(argv = process.argv): void {
     process.exit(1);
   }
   if (command === "logs" && ["--diagnostics", "--id", "--limit"].some((name) => hasOption(argv, name))) {
-    runDiagnosticLogs(argv);
+    runDiagnosticLogs(argv, serviceOptions);
     return;
   }
-  let serviceOptions: BackendServiceOptions;
   let pendingClientHookRuntime: PendingClientHookRuntime | undefined;
   try {
-    serviceOptions = parseServiceOptions(argv);
     pendingClientHookRuntime = takePendingClientHookRuntime(command, argv, serviceOptions);
   } catch (error) {
     console.error(error instanceof Error ? error.message : String(error));
@@ -135,7 +140,7 @@ export function runBackendCli(argv = process.argv): void {
       process.exit(1);
     });
   } else if (command === "codex-plugin") {
-    runCodexPluginCommand(argv).then((result) => {
+    runCodexPluginCommand(argv, serviceOptions.home).then((result) => {
       if (hasFlag(argv, "--json")) console.log(JSON.stringify(result, null, 2));
       else printCodexPluginInstallResult(result);
       process.exit(result.ok ? 0 : 1);
@@ -457,13 +462,13 @@ function isClientHookRuntimeGeneration(
 
 type CodexPluginCommandReport = Awaited<ReturnType<typeof runCodexPluginCommand>>;
 
-async function runCodexPluginCommand(argv: string[]) {
+async function runCodexPluginCommand(argv: string[], memoraxCodeHome: string | undefined) {
   const subcommand = argv[3] ?? "install";
   if (subcommand === "activate") {
     const { activateCodexPlugin } = await import("../clients/codex/plugin-install.js");
     return await activateCodexPlugin({
       codexHome: argValue(argv, "--codex-home"),
-      memoraxCodeHome: argValue(argv, "--home"),
+      memoraxCodeHome,
       marketplacePath: argValue(argv, "--marketplace-path"),
       pluginSourcePath: argValue(argv, "--plugin-source-path"),
       codexCommand: argValue(argv, "--codex-command"),
@@ -503,7 +508,7 @@ async function runCodexPluginCommand(argv: string[]) {
   const { installCodexPlugin } = await import("../clients/codex/plugin-install.js");
   return await installCodexPlugin({
     codexHome: argValue(argv, "--codex-home"),
-    memoraxCodeHome: argValue(argv, "--home"),
+    memoraxCodeHome,
     marketplacePath: argValue(argv, "--marketplace-path"),
     pluginSourcePath: argValue(argv, "--plugin-source-path"),
     codexCommand: argValue(argv, "--codex-command"),
@@ -621,12 +626,12 @@ function printStatusWithDiagnostics(report: MemoraxCodeStatusReport, options: Ba
   }
 }
 
-function runDiagnosticLogs(argv: string[]): void {
+function runDiagnosticLogs(argv: string[], serviceOptions: BackendServiceOptions): void {
   let query: { limit?: number; id?: string };
   let home: string;
   try {
     query = parseDiagnosticQuery(argv);
-    home = backendServiceHome(parseServiceOptions(argv));
+    home = backendServiceHome(serviceOptions);
   }
   catch {
     const failure = { ok: false, action: "diagnostics", errorCode: "DIAGNOSTIC_ARGUMENT_INVALID", error: "Use logs --diagnostics [--limit 1..1000] [--id ID] [--json] [--home DIR]." };
@@ -651,7 +656,11 @@ function parseDiagnosticQuery(argv: string[]): { limit?: number; id?: string } {
     if (arg === "--diagnostics" || arg === "--json") continue;
     const equal = arg.indexOf("=");
     const name = equal < 0 ? arg : arg.slice(0, equal);
-    if (!["--id", "--limit", "--home", "--host", "--port", "--clients", "--backend-url", "--backend-token"].includes(name) || seen.has(name)) throw new Error("Invalid diagnostic option");
+    if (name === "--home") {
+      if (equal < 0) index += 1;
+      continue;
+    }
+    if (!["--id", "--limit", "--host", "--port", "--clients", "--backend-url", "--backend-token"].includes(name) || seen.has(name)) throw new Error("Invalid diagnostic option");
     seen.add(name);
     const value = equal < 0 ? argv[++index] : arg.slice(equal + 1);
     if (!value?.trim() || value.startsWith("--")) throw new Error("Missing diagnostic option value");
@@ -1112,12 +1121,8 @@ function dshAdapterStatusLine(report: AdapterReport): string {
 }
 
 function parseServiceOptions(argv: string[]): BackendServiceOptions {
-  const home = argValue(argv, "--home");
-  if (hasOption(argv, "--home") && !home?.trim()) {
-    throw new Error("memorax-code: --home requires a directory");
-  }
   return {
-    home,
+    home: homeArgValue(argv),
     host: argValue(argv, "--host"),
     port: argValue(argv, "--port") ? Number(argValue(argv, "--port")) : undefined,
     authToken: argValue(argv, "--backend-token"),

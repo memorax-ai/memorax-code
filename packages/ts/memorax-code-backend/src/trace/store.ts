@@ -1,6 +1,6 @@
-import { createHash } from "node:crypto";
-import { mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { createHash, randomUUID } from "node:crypto";
+import { constants, mkdir, open, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
+import { isAbsolute, join } from "node:path";
 import {
   TRACE_CLEANUP_DEBOUNCE_MS,
   TRACE_CURRENT_TURN_TTL_MS,
@@ -211,13 +211,9 @@ export async function writeCurrentTraceTurn(
   }, null, 2)}\n`;
   await mkdir(paths.root, { recursive: true });
   await mkdir(paths.sessionDir(traceContext.sessionId), { recursive: true });
-  await Promise.all([
-    serializeCurrentTurnPath(paths.currentTurnPath, () => writeFile(paths.currentTurnPath, record, "utf8")),
-    serializeCurrentTurnPath(
-      paths.sessionCurrentTurnPath(traceContext.sessionId),
-      () => writeFile(paths.sessionCurrentTurnPath(traceContext.sessionId), record, "utf8"),
-    ),
-  ]);
+  await Promise.all([paths.currentTurnPath, paths.sessionCurrentTurnPath(traceContext.sessionId)].map((path) =>
+    serializeCurrentTurnPath(path, () => publishCurrentTurn(path, record)),
+  ));
   return { written: true };
 }
 
@@ -407,19 +403,45 @@ async function markCurrentTraceTurnPath(
     ) {
       return false;
     }
-    await writeFile(path, `${JSON.stringify({
+    await publishCurrentTurn(path, `${JSON.stringify({
       ...raw,
       turn_state: outcome,
-    }, null, 2)}\n`, "utf8");
+    }, null, 2)}\n`);
     return true;
   });
 }
 
+async function publishCurrentTurn(path: string, record: string): Promise<void> {
+  const temporary = `${path}.${process.pid}.${randomUUID()}.tmp`;
+  const handle = await open(temporary, "wx", 0o600);
+  try {
+    try {
+      await handle.writeFile(record, "utf8");
+    } finally {
+      await handle.close();
+    }
+    // A directory may allow replacement while the current file denies writes. Check without truncating it.
+    const existing = await open(path, constants.O_WRONLY | constants.O_NONBLOCK).catch((error: unknown) => {
+      if (!isNodeErrorCode(error, "ENOENT")) throw error;
+      return undefined;
+    });
+    await existing?.close();
+    await rename(temporary, path);
+  } catch (error) {
+    await rm(temporary, { force: true });
+    throw error;
+  }
+}
+
 function hasValidCurrentTurnTrace(record: unknown): record is Record<string, unknown> {
   if (!isRecord(record) || record.schema_version !== "1" || !isRecord(record.trace)) return false;
+  if ("cwd" in record.trace) {
+    const rawCwd = record.trace.cwd;
+    if (typeof rawCwd !== "string" || !rawCwd.trim() || rawCwd.includes("\0") || !isAbsolute(rawCwd)) return false;
+  }
   // Supplied scope and identity fields must be usable, including under legacy spellings.
   for (const names of [
-    ["cwd"], ["workspace_kind", "workspaceKind"], ["session_id", "sessionId"],
+    ["workspace_kind", "workspaceKind"], ["session_id", "sessionId"],
     ["turn_id", "turnId"], ["captured_at", "capturedAt"],
   ]) {
     let previous: string | undefined;

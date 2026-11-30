@@ -2,7 +2,9 @@
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { nonBlankPath } from "../../memorax-code-adapter-common/src/runtime-record.mjs";
 import { readClientHookPluginRoot } from "../../memorax-code-adapter-common/src/config-utils.mjs";
+import { readClaudeAdapterStatus } from "../src/config.mjs";
 import {
   runEnsureBackendHook,
   stringValue,
@@ -22,6 +24,10 @@ try {
     pluginRoot: pluginRoot(),
     resolveHomes: hookHomes,
     buildStartArgs: startArgs,
+    shouldRecover: ({ homes }) => {
+      const status = readClaudeAdapterStatus(homes);
+      return status.state === undefined || status.enabled === true;
+    },
     debug,
   });
 } catch (error) {
@@ -38,7 +44,7 @@ function pluginRoot() {
 }
 
 function hookHomes(input = {}) {
-  const memoraxCodeHome = stringValue(process.env.MEMORAX_CODE_HOME) ?? join(homedir(), ".memorax-code");
+  const memoraxCodeHome = nonBlankPath(process.env.MEMORAX_CODE_HOME) ?? join(homedir(), ".memorax-code");
   const claudeHome = stringValue(process.env.CLAUDE_CONFIG_DIR)
     ?? stringValue(input.claude_home)
     ?? stringValue(input.claudeHome)

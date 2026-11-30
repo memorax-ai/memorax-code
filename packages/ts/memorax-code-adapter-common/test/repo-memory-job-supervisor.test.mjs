@@ -6,9 +6,10 @@ import { spawn, spawnSync } from "node:child_process";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
-import { buildPrompt, updatePrompt } from "../src/repo-memory/repo-memory-job-supervisor.mjs";
+import { buildPrompt, runRepoMemoryJob, updatePrompt } from "../src/repo-memory/repo-memory-job-supervisor.mjs";
 import {
   markerPathForRepo,
+  repoKeyForPath,
   repoMemoryJobsDir,
   startupLockPathForRepo,
 } from "../src/repo-memory/repo-memory-job-marker.mjs";
@@ -134,6 +135,40 @@ test("repo memory start and maintain reuse an active job before inspecting the b
   assert.equal(payload.job.alreadyRunning, true);
   assert.equal(payload.job.jobId, startedPayload.jobId);
   assert.equal(countJobDirs(memoraxCodeHome), 1);
+});
+
+test("repo memory startup rechecks an active legacy marker after command preparation", (t) => {
+  const root = tempRoot(t, "repo-memory-legacy-startup-");
+  const main = join(root, "main");
+  const repo = join(root, "linked");
+  const memoraxCodeHome = join(root, "memorax-code");
+  initRepo(main);
+  runGit(main, ["worktree", "add", "--detach", repo]);
+  writeMarker(memoraxCodeHome, repo, { startedAt: new Date(0).toISOString() });
+  const { markerPath, inProgressDir } = markerPathForRepo(memoraxCodeHome, repo);
+  const legacyKey = repoKeyForPath(repo);
+  const legacyPath = join(inProgressDir, `${legacyKey}.json`);
+  assert.notEqual(markerPath, legacyPath);
+  const shared = readFileSync(markerPath);
+  const legacy = JSON.stringify({ ...JSON.parse(shared), repoKey: legacyKey, jobId: "legacy-job", startedAt: new Date().toISOString() });
+  let preparations = 0;
+  const result = runRepoMemoryJob(["start", "--mode", "build", "--repo", repo], {
+    memoraxCodeHome, runner: "fixture",
+    validatorPath: fileURLToPath(new URL("./support/repo-memory-job-validator.mjs", import.meta.url)),
+    evaluateRepository: () => assert.fail("build does not evaluate maintenance"),
+    createCommand({ finalMessagePath }) {
+      // The optimistic read has completed. Make the legacy job visible before the startup lock is acquired.
+      preparations += 1;
+      writeFileSync(legacyPath, legacy);
+      return [process.execPath, fixtureRunner, repo, finalMessagePath];
+    },
+  });
+  assert.equal(preparations, 1);
+  assert.equal(result.alreadyRunning, true);
+  assert.equal(result.jobId, "legacy-job");
+  assert.equal(countJobDirs(memoraxCodeHome), 0);
+  assert.deepEqual(readFileSync(markerPath), shared);
+  assert.equal(readFileSync(legacyPath, "utf8"), legacy);
 });
 
 test("repo memory job launcher writes job state in MEMORAX_CODE_HOME", (t) => {

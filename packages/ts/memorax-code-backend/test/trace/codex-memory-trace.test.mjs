@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, open, readFile, readdir, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { test } from "node:test";
@@ -654,6 +654,10 @@ test("current turn readers report failures at their source and stop at an existi
     ["wrong client", "invalid", record({ client: "claude" })],
     ["numeric cwd", "invalid", record({ cwd: 2 })],
     ["blank cwd", "invalid", record({ cwd: " " })],
+    ["relative cwd", "invalid", record({ cwd: "." })],
+    ["relative nested cwd", "invalid", record({ cwd: "sub/dir" })],
+    ["leading space in cwd", "invalid", record({ cwd: `  ${root}` })],
+    ["NUL in cwd", "invalid", record({ cwd: `${root}\0tail` })],
     ["numeric workspace kind", "invalid", record({ workspace_kind: 2 })],
     ["numeric legacy workspace kind", "invalid", record({ workspaceKind: 2 })],
     ["numeric turn ID", "invalid", record({ turn_id: 2 })],
@@ -717,6 +721,48 @@ test("current turn readers preserve legacy and optional fields and native worksp
     assert.equal(current.traceContext.turnId, turnId);
     assert.equal(current.traceContext.workspaceKind, workspaceKind);
     assert.equal(current.traceContext.cwd, expectedCwd);
+  }
+});
+
+test("global and session current turns publish complete replacements during concurrent reads", async (t) => {
+  const home = await mkdtemp(join(tmpdir(), "memorax-code-current-turn-publish-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const sessionId = "publication-session";
+  const options = { memoraxCodeHome: home };
+  const contexts = ["initial", "first", "second"].map((id) => traceContextFromHookBody({
+    session_id: sessionId, turn_id: id, request_id: `request-${id}`,
+  }));
+  await writeCurrentCodexTurn(contexts[0], options);
+  const paths = tracePaths(home);
+  const files = [paths.currentTurnPath, paths.sessionCurrentTurnPath(sessionId)];
+  const original = await Promise.all(files.map((file) => readFile(file, "utf8")));
+  const handles = await Promise.all(files.map((file) => open(file, "r")));
+  async function update() {
+    assert.deepEqual(await markCurrentCodexTurnOutcome(contexts[0], "completed", options), { updated: true });
+    for (let i = 0; i < 32; i += 1) {
+      const context = contexts[1 + i % 2];
+      assert.deepEqual(await writeCurrentCodexTurn(context, options), { written: true });
+      assert.deepEqual(await markCurrentCodexTurnOutcome(context, "completed", options), { updated: true });
+    }
+    assert.deepEqual(await markCurrentCodexTurnOutcome(contexts[0], "interrupted", options),
+      { updated: false, reason: "not_current_turn" });
+  }
+  async function read(source) {
+    for (let i = 0; i < 96; i += 1) {
+      const current = await readCurrentTraceTurn({ ...options, client: "codex", expectedSessionId: source === "session" ? sessionId : undefined });
+      assert.equal(current.ok, true, JSON.stringify(current));
+      assert.equal(current.source, source);
+      const { turnId, requestId } = current.traceContext;
+      assert.ok(contexts.some((context) => context.turnId === turnId && context.requestId === requestId));
+    }
+  }
+  try {
+    const results = await Promise.allSettled([update(), read("global"), read("session")]);
+    for (const result of results) if (result.status === "rejected") throw result.reason;
+    // Readers that opened before a terminal or open publication retain the original bytes.
+    assert.deepEqual(await Promise.all(handles.map((handle) => handle.readFile("utf8"))), original);
+  } finally {
+    await Promise.all(handles.map((handle) => handle.close()));
   }
 });
 

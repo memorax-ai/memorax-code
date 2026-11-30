@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -69,10 +69,94 @@ test("missing and empty client selections report the invalid explicit value", ()
   }
 });
 
-test("the CLI rejects a missing or empty explicit home", async () => {
-  for (const args of [["--home"], ["--home="]]) {
+test("Backend logs use the first split home or the first inline home", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "memorax-cli-home-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const home = join(root, "state = active ");
+  const other = join(root, "unused");
+  const runtime = join(home, "runtime", "backend");
+  await mkdir(runtime, { recursive: true });
+  await writeFile(join(runtime, "backend.log"), "selected home");
+  for (const args of [
+    ["--home", home, `--home=${other}`], [`--home=${other}`, "--home", home],
+    ["--home", home, "--home", other], [`--home=${home}`, `--home=${other}`],
+  ]) {
     const result = await runCli(cli, ["logs", ...args]);
+    assert.equal(result.code, 0, result.stderr);
+    const logs = JSON.parse(result.stdout);
+    assert.equal(logs.text, "selected home");
+    assert.equal(logs.logPath, join(runtime, "backend.log"));
+  }
+  const diagnostic = await runCli(cli, ["logs", "--diagnostics", "--json", `--home=${other}`, "--home", home]);
+  assert.equal(diagnostic.code, 0, diagnostic.stderr);
+  assert.equal(JSON.parse(diagnostic.stdout).action, "diagnostics");
+  const shortHome = await runCli(cli, ["logs", "--home", "-h"], { cwd: root });
+  assert.equal(JSON.parse(shortHome.stdout).logPath, join(await realpath(root), "-h", "runtime", "backend", "backend.log"));
+});
+
+test("npm Hook staging and the Backend lifecycle lock target the same explicit home", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "memorax-package-home-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const pkg = join(root, "package");
+  const npmSource = fileURLToPath(new URL("../../../../npm/memorax-code", import.meta.url));
+  const modules = (await readdir(join(npmSource, "lib"))).filter(name => name.endsWith(".mjs"));
+  for (const path of ["package.json", "bin/memorax-code.mjs", ...modules.map(name => join("lib", name))]) {
+    await cp(join(npmSource, path), join(pkg, path));
+  }
+  for (const subtree of [
+    "memorax-code-adapter-common/src", "memorax-code-codex-adapter/src", "memorax-code-codex-adapter/runtime-hooks",
+    "memorax-code-claude-adapter/src", "memorax-code-claude-adapter/runtime-hooks",
+  ]) {
+    await cp(new URL(`../../../${subtree}`, import.meta.url), join(pkg, "lib", subtree), { recursive: true });
+  }
+  const backend = join(pkg, "lib", "memorax-code-backend");
+  await mkdir(backend);
+  await symlink(fileURLToPath(new URL("../../dist", import.meta.url)), join(backend, "dist"), "junction");
+  const other = join(root, "unused");
+  for (const inlineFirst of [false, true]) {
+    const home = join(root, `state = ${inlineFirst} `);
+    const runtime = join(home, "runtime");
+    await mkdir(runtime, { recursive: true });
+    // Make the Backend report its lock path before any adapter or service starts.
+    await writeFile(join(runtime, "backend"), "fixture");
+    const homes = inlineFirst ? [`--home=${other}`, "--home", home] : ["--home", home, `--home=${other}`];
+    const result = await runCli(join(pkg, "bin", "memorax-code.mjs"), ["start", "--json", "--clients=codex", ...homes], {
+      env: {
+        HOME: root,
+        USERPROFILE: root,
+        MEMORAX_CODE_HOME: other,
+        MEMORAX_CODE_CODEX_COMMAND: process.execPath,
+        MEMORAX_CODE_DEFER_CLIENT_HOOK_RUNTIME_ACTIVATION: "0",
+      },
+    });
     assert.equal(result.code, 1);
-    assert.match(result.stderr, /--home requires a directory/);
+    assert.ok(result.stdout, result.stderr);
+    const report = JSON.parse(result.stdout);
+    assert.equal(report.backend.errorCode, "BACKEND_LIFECYCLE_LOCK_FAILED");
+    assert.equal(report.backend.error, `failed to acquire Backend lifecycle authority lock: ${join(runtime, "backend", "backend.lifecycle.lock")}`);
+    assert.equal((await readdir(join(runtime, "client-hooks", "generations"))).length, 1);
+    await assert.rejects(readdir(other), { code: "ENOENT" });
+  }
+});
+
+test("Backend commands reject every explicit home without a directory", async (t) => {
+  const home = await mkdtemp(join(tmpdir(), "memorax-cli-missing-home-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  for (const args of [
+    ["logs", "--home"], ["logs", "--home="], ["logs", "--home", "--json"], ["logs", "--home", "--help"],
+    ["logs", "--home", home, "--home"], ["logs", `--home=${home}`, "--home= "],
+    ["logs", "--home", "  ", `--home=${home}`], ["logs", "--diagnostics", "--home", "--json"],
+    ["codex-plugin", "install", "--home", home, "--home", "--json"],
+    ["codex-plugin", "activate", `--home=${home}`, "--home="],
+  ]) {
+    const result = await runCli(cli, args, {
+      cwd: home,
+      env: {
+        HOME: home, USERPROFILE: home, MEMORAX_CODE_HOME: home, CODEX_HOME: join(home, "codex"),
+        MEMORAX_CODE_CODEX_COMMAND: process.execPath, PATH: home,
+      },
+    });
+    assert.equal(result.code, 1, result.stdout);
+    assert.equal(result.stderr.trim(), "memorax-code: --home requires a directory", args.join(" "));
   }
 });

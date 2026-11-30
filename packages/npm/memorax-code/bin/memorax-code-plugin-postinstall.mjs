@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parse } from "smol-toml";
+import { nonBlankPath } from "../lib/memorax-code-adapter-common/src/runtime-record.mjs";
 import { unsupportedNodeVersionMessage } from "../lib/node-version.mjs";
 import { runNpmPostinstallPackageTransition } from "../lib/package-transition.mjs";
 import { reportUpdateFailure, UpdateFailure } from "../lib/update-diagnostics.mjs";
@@ -17,7 +18,7 @@ if (nodeVersionError) {
 }
 
 const scriptDir = dirname(fileURLToPath(import.meta.url));
-const memoraxCodeHome = process.env.MEMORAX_CODE_HOME?.trim() || join(homedir(), ".memorax-code");
+const memoraxCodeHome = nonBlankPath(process.env.MEMORAX_CODE_HOME) ?? join(homedir(), ".memorax-code");
 
 let stage = "transition_read";
 try {

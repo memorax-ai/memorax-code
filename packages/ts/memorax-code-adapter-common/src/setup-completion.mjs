@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { withJsonFileLockAsync } from "./config-utils.mjs";
 import {
+  nonBlankPath,
   readJsonRuntimeRecord,
   RuntimeRecordError,
   writePrivateJsonRecord,
@@ -72,7 +73,7 @@ export function readSetupCompletionRecord(memoraxCodeHome = defaultMemoraxCodeHo
 }
 
 export function writeSetupCompletionRecord(options, runtime) {
-  const memoraxCodeHome = nonEmptyString(options?.memoraxCodeHome) ?? defaultMemoraxCodeHome();
+  const memoraxCodeHome = nonBlankPath(options?.memoraxCodeHome) ?? defaultMemoraxCodeHome();
   const completedAt = isoTimestamp(options?.completedAt);
   if (!completedAt) {
     throw new TypeError("Setup completion record requires a valid ISO completedAt timestamp");
@@ -101,7 +102,7 @@ export async function clearSetupCompletionRecord(
   memoraxCodeHome = defaultMemoraxCodeHome(),
   options,
 ) {
-  const home = nonEmptyString(memoraxCodeHome) ?? defaultMemoraxCodeHome();
+  const home = nonBlankPath(memoraxCodeHome) ?? defaultMemoraxCodeHome();
   return await withSetupCompletionLock(
     home,
     (_state, mutation) => mutation.clear(),
@@ -114,7 +115,7 @@ export async function withSetupCompletionLock(
   operation,
   options,
 ) {
-  const home = nonEmptyString(memoraxCodeHome);
+  const home = nonBlankPath(memoraxCodeHome);
   if (!home) throw new TypeError("Setup completion lock requires a MemoraX Code home");
   if (typeof operation !== "function") {
     throw new TypeError("Setup completion lock requires an operation");

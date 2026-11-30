@@ -243,13 +243,60 @@ test("marker removal uses its own repository lock and the callback always releas
   assert.equal(markerApi.removeRepoMemoryJobMarkerIfOwned(action), true);
 });
 
-test("cleanup retries remove a matching legacy marker independently of the shared marker", (t) => {
-  const fixture = createFixture(t);
+test("shared and legacy markers preserve active ownership and both records' bytes", async (t) => {
+  const fixture = createGitFixture(t);
   const { memoraxCodeHome, repoRealpath } = fixture;
-  const gitDir = join(repoRealpath, ".git");
-  mkdirSync(join(gitDir, "objects"), { recursive: true });
-  mkdirSync(join(gitDir, "refs"));
-  writeFileSync(join(gitDir, "HEAD"), "ref: refs/heads/main\n");
+  const shared = markerPathForRepo(memoraxCodeHome, repoRealpath);
+  const legacyKey = markerApi.repoKeyForPath(repoRealpath);
+  const legacyPath = join(shared.inProgressDir, `${legacyKey}.json`);
+  assert.notEqual(shared.markerPath, legacyPath);
+  writeMarker(fixture, {});
+  const base = JSON.parse(readFileSync(shared.markerPath, "utf8"));
+  const expired = { startedAt: new Date(0).toISOString() };
+  const invalidLease = { version: 2, ownerKind: "lease", leaseExpiresAt: "invalid" };
+  const bytes = (path) => existsSync(path) ? readFileSync(path) : undefined;
+  for (const [name, current, legacy, expected, active, reason] of [
+    ["expired shared, active legacy", expired, {}, "legacy", true],
+    ["both active", {}, {}, "shared", true],
+    ["invalid shared lease, active legacy", invalidLease, {}, "shared", true, "invalid_lease"],
+    ["both inactive", expired, { pid: 0 }, "shared", false, "ttl_expired"],
+    ["only inactive legacy", undefined, { pid: 0 }, "legacy", false, "invalid_pid"],
+    ["only inactive shared", expired, undefined, "shared", false, "ttl_expired"],
+  ]) {
+    await t.test(name, () => {
+      for (const [path, repoKey, jobId, changes] of [
+        [shared.markerPath, shared.repoKey, "shared", current], [legacyPath, legacyKey, "legacy", legacy],
+      ]) {
+        if (changes === undefined) rmSync(path, { force: true });
+        else writeFileSync(path, `${JSON.stringify({ ...base, repoKey, jobId, ...changes })}\n`);
+      }
+      const before = [bytes(shared.markerPath), bytes(legacyPath)];
+      const result = readActiveRepoMemoryJobMarker(fixture);
+      assert.equal(result.active, active);
+      assert.equal(result.reason, reason);
+      assert.equal(result.marker.jobId, expected);
+      assert.equal(result.markerPath, expected === "shared" ? shared.markerPath : legacyPath);
+      assert.equal(result.repoKey, expected === "shared" ? shared.repoKey : legacyKey);
+      assert.deepEqual([bytes(shared.markerPath), bytes(legacyPath)], before);
+    });
+  }
+});
+
+test("a repository with one marker path keeps its active record intact", (t) => {
+  const fixture = createFixture(t);
+  writeMarker(fixture, {});
+  const { repoKey, markerPath } = markerPathForRepo(fixture.memoraxCodeHome, fixture.repoRealpath);
+  assert.equal(repoKey, markerApi.repoKeyForPath(fixture.repoRealpath));
+  const before = readFileSync(markerPath);
+  const state = readActiveRepoMemoryJobMarker(fixture);
+  assert.equal(state.active, true);
+  assert.equal(state.markerPath, markerPath);
+  assert.deepEqual(readFileSync(markerPath), before);
+});
+
+test("cleanup retries remove a matching legacy marker independently of the shared marker", (t) => {
+  const fixture = createGitFixture(t);
+  const { memoraxCodeHome, repoRealpath } = fixture;
   const { markerPath, inProgressDir } = markerPathForRepo(memoraxCodeHome, repoRealpath);
   const legacyPath = join(inProgressDir, `${markerApi.repoKeyForPath(repoRealpath)}.json`);
   assert.notEqual(markerPath, legacyPath);
@@ -326,6 +373,15 @@ function createFixture(t) {
   const repo = join(root, "repo");
   mkdirSync(repo);
   return { memoraxCodeHome: join(root, "memorax-code"), repoRealpath: realpathSync(repo) };
+}
+
+function createGitFixture(t) {
+  const fixture = createFixture(t);
+  const gitDir = join(fixture.repoRealpath, ".git");
+  mkdirSync(join(gitDir, "objects"), { recursive: true });
+  mkdirSync(join(gitDir, "refs"));
+  writeFileSync(join(gitDir, "HEAD"), "ref: refs/heads/main\n");
+  return fixture;
 }
 
 function writeMarker({ memoraxCodeHome, repoRealpath }, overrides) {

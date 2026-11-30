@@ -154,9 +154,11 @@ Please allow time for triage and remediation before public disclosure.
   effective identity, and a user notice. Within the same live session, only
   that degraded scope may upgrade to a verified Git scope with the same Base
   User ID and canonical workspace root. Pending fallback writeback is
-  discarded during the upgrade rather than migrated or flushed. Git pointer
-  files, symlinked markers, unreadable metadata, and other conflicting session
-  scope remain fail closed.
+  discarded during the upgrade rather than migrated or flushed. Linked worktrees
+  must use a direct child of the common Git directory's `worktrees/` directory,
+  and that child's `gitdir` must point back to the current workspace's `.git`.
+  Invalid worktree ownership, symbolic links in Git pointer or config files,
+  symlinked markers, and unreadable metadata reject both new and existing bindings.
 
 ### Background Repo Memory execution
 

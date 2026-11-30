@@ -486,7 +486,7 @@ const qoderSkipReason = setupClientSkipReason({
 const canReuseRestoredBackend = reuseRestoredBackend
   && existingSetup
   && dshProfilesVerified
-  && sameLifecycleClientSelection(lifecycleClients, previousClients, { includeDsh: dshSelected })
+  && sameLifecycleClientSelection(lifecycleClients, previousClients)
   && !codexClientNewlyEnabled
   && !codexPluginRequiresActivation;
 

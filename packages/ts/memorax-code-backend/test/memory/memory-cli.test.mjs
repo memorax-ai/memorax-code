@@ -345,8 +345,9 @@ test("memory CLI gives the same scope recovery guidance for a Claude turn", asyn
   assert.equal(requestCount, 0);
 });
 
-test("memory CLI accepts a sibling linked worktree from the current turn repository", async () => {
+test("memory CLI searches a sibling linked worktree only with its own gitdir backlink", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "memorax-code-cli-linked-worktree-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
   const memoraxCodeHome = join(root, "memorax-code-home");
   const main = join(root, "Project");
   const linked = join(root, "Project-feature");
@@ -359,7 +360,7 @@ test("memory CLI accepts a sibling linked worktree from the current turn reposit
   }), { memoraxCodeHome });
   const requests = [];
 
-  const result = await runMemoryCli(["search", "--query", "shared repository memory"], {
+  const search = () => runMemoryCli(["search", "--query", "shared repository memory"], {
     cwd: linked,
     env: {
       CODEX_THREAD_ID: "session-linked-worktree",
@@ -377,11 +378,25 @@ test("memory CLI accepts a sibling linked worktree from the current turn reposit
     },
   });
 
+  const result = await search();
   assert.equal(result.ok, true);
   assert.equal(result.scopeKind, "git-repository");
   assert.equal(result.effectiveUserId, "user-1@Project");
   assert.equal(requests.length, 1);
   assert.equal(requests[0].user_id, "user-1@Project");
+
+  const other = join(root, "Project-review");
+  await createLinkedWorktreeMetadata(other, commonDir, "review");
+  const backlink = join(commonDir, "worktrees", "feature", "gitdir");
+  for (const target of [undefined, join(other, ".git")]) {
+    if (target === undefined) await rm(backlink);
+    else await writeFile(backlink, `${target}\n`, "utf8");
+    const denied = await search();
+    assert.equal(denied.ok, false);
+    assert.equal(denied.stage, "scope");
+    assert.equal(denied.errorCode, "MEMORY_SCOPE_UNAVAILABLE");
+    assert.equal(requests.length, 1);
+  }
 });
 
 test("memory CLI preserves projectless turn scope across trace settings", async (t) => {
@@ -1336,6 +1351,28 @@ test("memory CLI rejects unusable session current-turn records before search or 
   }
 });
 
+test("a bound CLI rejects non-absolute session cwd before calling the provider", async (t) => {
+  const fixture = await currentTurnCliFixture(t);
+  for (const client of ["codex", "cursor"]) {
+    const binding = { MEMORAX_CODE_MEMORY_CLI_TRACE_CLIENT: client, MEMORAX_CODE_MEMORY_CLI_TRACE_SESSION_ID: fixture.sessionId };
+    await fixture.writeTurn(client, "global", "valid", fixture.workspace);
+    for (const cwd of [".", "sub/dir", `  ${fixture.workspace}`]) {
+      await fixture.writeTurn(client, "session", "valid", cwd);
+      for (const args of [
+        ["search", "--query", "fixture"],
+        ["add", "--memory", "fixture", "--type", "procedural", "--reason", "fixture"],
+      ]) {
+        const result = await fixture.run(binding, args);
+        assert.equal(result.ok, false);
+        assert.equal(result.stage, "scope");
+        assert.equal(result.errorCode, "MEMORY_SCOPE_UNAVAILABLE");
+        assert.match(result.error, /invalid/i);
+        assert.deepEqual(fixture.requests, []);
+      }
+    }
+  }
+});
+
 test("memory CLI retains cwd scope without usable session authority", async (t) => {
   for (const [sessionState, globalState] of [
     ["missing", "missing"], ["missing", "session_mismatch"], ["missing", "stale"],
@@ -1662,5 +1699,6 @@ async function createLinkedWorktreeMetadata(workspace, commonDir, name) {
   await mkdir(workspace, { recursive: true });
   await writeFile(join(adminDir, "HEAD"), "ref: refs/heads/main\n", "utf8");
   await writeFile(join(adminDir, "commondir"), "../..\n", "utf8");
+  await writeFile(join(adminDir, "gitdir"), `${join(workspace, ".git")}\n`, "utf8");
   await writeFile(join(workspace, ".git"), `gitdir: ${adminDir}\n`, "utf8");
 }

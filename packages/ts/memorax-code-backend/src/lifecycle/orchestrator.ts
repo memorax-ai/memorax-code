@@ -73,6 +73,7 @@ type SeparatePluginReports = {
 export type MemoraxCodeLifecycleReport = ClientAdapterReports & SeparatePluginReports & {
   ok: boolean;
   action: "start" | "stop" | "restart" | "uninstall";
+  skipped?: true;
   degraded?: true;
   reason?: string;
   message?: string;
@@ -138,7 +139,26 @@ export async function collectMemoraxCodeStatus(
       ...runtimeRecordErrorFields(error),
     });
   }
-  const backend = await runBackendStatus(
+  const backend = await probeBackendService(backendUrl, backendToken, serviceOptions, serviceState);
+  const adapters: ClientAdapterReports = {};
+  const context = { argv, serviceOptions, backendUrl };
+  for (const { id, reportKey } of LIFECYCLE_CLIENTS) {
+    if (!clients[id]) continue;
+    const report = id === "dsh"
+      ? markOptionalDshAdapter(await collectDshAdapterLifecycleStatus(context), isOptionalDshSelection(argv))
+      : await ADAPTER_PARTICIPANTS[id].status(context);
+    if (report) adapters[reportKey] = report;
+  }
+  return statusReport(home, managedClients, backend, adapters);
+}
+
+function probeBackendService(
+  backendUrl: string,
+  backendToken: string | undefined,
+  serviceOptions: BackendServiceOptions,
+  serviceState: ReturnType<typeof readBackendServiceState>,
+) {
+  return runBackendStatus(
     backendUrl,
     backendToken,
     serviceOptions.timeoutMs ?? 5000,
@@ -150,16 +170,6 @@ export async function collectMemoraxCodeStatus(
         }
       : undefined,
   );
-  const adapters: ClientAdapterReports = {};
-  const context = { argv, serviceOptions, backendUrl };
-  for (const { id, reportKey } of LIFECYCLE_CLIENTS) {
-    if (!clients[id]) continue;
-    const report = id === "dsh"
-      ? markOptionalDshAdapter(await collectDshAdapterLifecycleStatus(context), isOptionalDshSelection(argv))
-      : await ADAPTER_PARTICIPANTS[id].status(context);
-    if (report) adapters[reportKey] = report;
-  }
-  return statusReport(home, managedClients, backend, adapters);
 }
 
 export async function backendConnectionStatusFailure(error: unknown, serviceOptions: BackendServiceOptions): Promise<MemoraxCodeStatusReport> {
@@ -208,8 +218,10 @@ export async function startMemoraxCodeService(
   argv: string[],
   commitReadyState?: (report: MemoraxCodeLifecycleReport) => void | Promise<void>,
 ): Promise<MemoraxCodeLifecycleReport> {
+  const recoveryClient = process.env.MEMORAX_CODE_HOOK_RECOVERY_CLIENT || undefined;
+  delete process.env.MEMORAX_CODE_HOOK_RECOVERY_CLIENT;
   return withMemoraxCodeLifecycleLock("start", serviceOptions, async () => {
-    const report = await startMemoraxCodeServiceLocked(serviceOptions, argv);
+    const report = await startMemoraxCodeServiceLocked(serviceOptions, argv, recoveryClient);
     if (report.ok && report.backend?.ok) await commitReadyState?.(report);
     return report;
   });
@@ -218,11 +230,12 @@ export async function startMemoraxCodeService(
 async function startMemoraxCodeServiceLocked(
   serviceOptions: BackendServiceOptions,
   argv: string[],
+  recoveryClient?: string,
 ): Promise<MemoraxCodeLifecycleReport> {
   const memoraxCodeHome = memoraxCodeHomeForService(serviceOptions);
-  let backendUrl: string;
+  let endpoint: ReturnType<typeof preflightBackendServiceStart>;
   try {
-    backendUrl = expectedBackendUrl(serviceOptions);
+    endpoint = preflightBackendServiceStart(serviceOptions);
   } catch (error) {
     return {
       ok: false,
@@ -240,18 +253,32 @@ async function startMemoraxCodeServiceLocked(
     return { ok: false, action: "start", backend: serviceStateFailure };
   }
   const packageReplacement = isPackageReplacement();
-  const preserveClients = packageReplacement || hasFlag(argv, "--preserve-clients");
+  const preserveClients = recoveryClient !== undefined || packageReplacement || hasFlag(argv, "--preserve-clients");
   // Active client intent must not bypass strict lifecycle config validation.
   if (preserveClients) loadManagedClientsConfig(memoraxCodeHome);
   const requestedClients = await managedClientsFor(argv, serviceOptions, {
-    preferActive: preserveClients,
+    preferActive: preserveClients, persistedOnly: recoveryClient !== undefined,
   });
   const clients = isDshAdapterRecovery()
     ? { ...requestedClients, dsh: true }
     : requestedClients;
+  const backendUrl = endpoint.url;
+  const context = { argv, serviceOptions };
+  if (recoveryClient !== undefined) {
+    const client = LIFECYCLE_CLIENTS.find(({ id }) => id === recoveryClient)?.id;
+    const status = client && client !== "dsh" && clients[client]
+      ? await ADAPTER_PARTICIPANTS[client].status({ ...context, backendUrl }).catch(() => undefined)
+      : undefined;
+    if (status?.ok !== true || status.enabled !== true) {
+      return { ok: true, action: "start", skipped: true, reason: "hook_recovery_not_authorized" };
+    }
+    const state = readBackendServiceState(serviceOptions);
+    if (state?.instanceId && (await probeBackendService(backendUrl, endpoint.authToken, serviceOptions, state)).ok) {
+      return { ok: true, action: "start", skipped: true, reason: "backend_already_healthy" };
+    }
+  }
   const previousClients = await activeClientsFor(memoraxCodeHome, argv);
   const optionalDsh = clients.dsh && isOptionalDshSelection(argv);
-  const context = { argv, serviceOptions };
   if (clients.dsh || previousClients?.dsh || isDshAdapterRecovery()) {
     try {
       return await withDshAdapterLifecycleLock(context, (dshLifecycle) => (
@@ -377,12 +404,23 @@ async function executeMemoraxCodeStart(
   const adapters: ClientAdapterReports = {};
   // DSH prepares inert Profiles under its lock and activates after Backend readiness.
   const prepared: NonDshClient[] = [];
+  const newlyEnabled: NonDshClient[] = [];
   async function prepare(id: NonDshClient) {
     if (!clients[id]) return;
-    const report = await ADAPTER_PARTICIPANTS[id].prepareEnable(lifecycleBackendContext);
+    const participant = ADAPTER_PARTICIPANTS[id];
+    let wasDisabled = false;
+    try {
+      const before = await participant.status(lifecycleBackendContext);
+      wasDisabled = before.ok !== false && before.enabled !== true
+        && before.state?.unreadable !== true && before.state?.enabled !== true;
+    } catch {
+      // An unavailable status cannot authorize disabling the integration.
+    }
+    const report = await participant.prepareEnable(lifecycleBackendContext);
     if (report) {
       adapters[`${id}Adapter`] = report;
       prepared.push(id);
+      if (wasDisabled && report.ok !== false && report.skipped !== true) newlyEnabled.push(id);
     }
     return report;
   }
@@ -392,10 +430,6 @@ async function executeMemoraxCodeStart(
     }
   }
   async function failedEnable(id: LifecycleClientId): Promise<MemoraxCodeLifecycleReport> {
-    const newlyEnabled = prepared.filter(client => {
-      const report = adapters[`${client}Adapter`];
-      return !previousClients?.[client] && report && report.ok !== false && report.skipped !== true;
-    });
     await disablePrepared(newlyEnabled.reverse());
     const recovery = await recoverPreparationFailure(`${id}_adapter_enable_failed`);
     return {
@@ -808,15 +842,16 @@ async function activeClientsFor(memoraxCodeHome: string, argv: string[]): Promis
 async function managedClientsFor(
   argv: string[],
   serviceOptions: BackendServiceOptions,
-  options: { preferActive?: boolean } = {},
+  options: { preferActive?: boolean; persistedOnly?: boolean } = {},
 ): Promise<ManagedClients> {
   const memoraxCodeHome = memoraxCodeHomeForService(serviceOptions);
-  if (hasOption(argv, "--clients")) return resolveManagedClients(argv);
+  const selectionArgs = options.persistedOnly ? [] : argv;
+  if (hasOption(selectionArgs, "--clients")) return resolveManagedClients(selectionArgs);
   if (options.preferActive) {
     const active = await activeClientsFor(memoraxCodeHome, argv);
     if (active) return active;
   }
-  return resolveCodeBuddyClientSelection(resolveManagedClients(argv, loadManagedClientsConfig(memoraxCodeHome)), memoraxCodeHome, argv);
+  return resolveCodeBuddyClientSelection(resolveManagedClients(selectionArgs, loadManagedClientsConfig(memoraxCodeHome)), memoraxCodeHome, argv);
 }
 
 async function configuredClientsForPackageRemoval(

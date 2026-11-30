@@ -5,6 +5,18 @@ export function argValue(argv: readonly string[], name: string): string | undefi
   return argv.find((arg) => arg.startsWith(`${name}=`))?.slice(name.length + 1);
 }
 
+export function homeArgValue(argv: readonly string[]): string | undefined {
+  for (const [index, arg] of argv.entries()) {
+    if (arg !== "--home" && !arg.startsWith("--home=")) continue;
+    const split = arg === "--home";
+    const value = split ? argv[index + 1] : arg.slice("--home=".length);
+    if (!value?.trim() || (split && value.startsWith("--"))) {
+      throw new Error("memorax-code: --home requires a directory");
+    }
+  }
+  return argValue(argv, "--home");
+}
+
 export function hasOption(argv: readonly string[], name: string): boolean {
   return argv.some((arg) => arg === name || arg.startsWith(`${name}=`));
 }

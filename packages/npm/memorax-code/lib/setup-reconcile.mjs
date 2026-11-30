@@ -208,11 +208,7 @@ export function sameClientSelection(left, right) {
   return left.length === right.length && left.every((client, index) => client === right[index]);
 }
 
-export function sameLifecycleClientSelection(currentClients, previousClients, { includeDsh = false } = {}) {
-  const current = includeDsh ? [...currentClients, "dsh"] : currentClients;
-  const previous = includeDsh ? [...previousClients, "dsh"] : previousClients;
-  return sameClientSelection(current, previous);
-}
+export { sameClientSelection as sameLifecycleClientSelection };
 
 export function restoredLifecycleClientsMatch(restored, statusClients) {
   if (!isRecord(restored) || typeof restored.codex !== "boolean" || typeof restored.claude !== "boolean") return false;

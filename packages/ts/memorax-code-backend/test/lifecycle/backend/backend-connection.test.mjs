@@ -529,12 +529,14 @@ test("persistent Backend connection resolves URL and token without leaking the t
 });
 
 test("successful service start persists a custom endpoint and token for restart", async () => {
-  const home = await mkdtemp(join(tmpdir(), "memorax-code-backend-restart-connection-"));
+  const root = await mkdtemp(join(tmpdir(), "memorax-code-backend-restart-connection-"));
+  const home = join(root, process.platform === "win32" ? "state = home\u00a0" : "state = home ");
   const port = await freePort();
   const previousLoopbackAuth = process.env.MEMORAX_CODE_BACKEND_LOOPBACK_AUTH;
   process.env.MEMORAX_CODE_BACKEND_LOOPBACK_AUTH = "1";
   try {
     const token = writeBackendToken({ home });
+    assert.equal(token.tokenPath, backendTokenPath(home));
     const started = await startBackendService({ home, port, timeoutMs: 5000 });
     assert.equal(started.ok, true, started.error);
     assert.deepEqual(readBackendConnectionAuthority(home), {
@@ -546,6 +548,13 @@ test("successful service start persists a custom endpoint and token for restart"
       },
     });
     assert.equal(readBackendToken({ home })?.token, token.token);
+    for (const options of [{ memoraxCodeHome: home, env: {} }, { env: { MEMORAX_CODE_HOME: home } }]) {
+      const connection = resolveBackendConnection(options);
+      assert.equal(connection.authorityPath, backendConnectionPath(home));
+      assert.equal(connection.url, `http://127.0.0.1:${port}`);
+      assert.equal(connection.token, token.token);
+    }
+    await assert.rejects(stat(home.trimEnd()), { code: "ENOENT" });
 
     const stopped = await stopBackendService({ home, timeoutMs: 5000 });
     assert.equal(stopped.ok, true, stopped.error);
@@ -575,7 +584,7 @@ test("successful service start persists a custom endpoint and token for restart"
     await stopBackendService({ home, timeoutMs: 5000 });
     if (previousLoopbackAuth === undefined) delete process.env.MEMORAX_CODE_BACKEND_LOOPBACK_AUTH;
     else process.env.MEMORAX_CODE_BACKEND_LOOPBACK_AUTH = previousLoopbackAuth;
-    await rm(home, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true });
   }
 });
 

@@ -52,8 +52,8 @@ test("selection rewrites keep comments, unrelated fields and existing DSH intent
 
 test("restored and ordered lifecycle selections require matching client intent", () => {
   assert.equal(sameClientSelection(["codex", "trae"], ["codex", "trae"]), true);
-  assert.equal(sameLifecycleClientSelection(["trae", "codex"], ["codex", "trae"], { includeDsh: true }), false);
-  assert.equal(sameLifecycleClientSelection(["trae"], ["trae"], { includeDsh: true }), true);
+  assert.equal(sameLifecycleClientSelection(["trae", "codex"], ["codex", "trae"]), false);
+  assert.equal(sameLifecycleClientSelection(["trae"], ["trae"]), true);
   const retained = { codex: false, claude: false, workbuddy: true };
   assert.equal(restoredLifecycleClientsMatch(retained, ["workbuddy"]), true);
   assert.equal(restoredLifecycleClientsMatch(retained, ["codebuddy"]), false);

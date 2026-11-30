@@ -10,7 +10,7 @@ import { stageAdapterCommon } from "./support/stage-package-fixture.mjs";
 const packageRoot = dirname(dirname(fileURLToPath(import.meta.url)));
 
 test("automatic update installs an exact latest version and runs non-interactive reconciliation", async (t) => {
-  const fixture = await createFixture(t);
+  const fixture = await createFixture(t, process.platform === "win32" ? "auto = home\u00a0" : "auto = home ");
   await writeSetupCompletion(fixture.memoraxCodeHome, "0.1.9");
   const result = runAutomaticUpdate(fixture);
 
@@ -29,6 +29,7 @@ test("automatic update installs an exact latest version and runs non-interactive
     join(fixture.memoraxCodeHome, "runtime", "install", "automatic-update.json"),
     "utf8",
   ));
+  await assert.rejects(readdir(fixture.memoraxCodeHome.trimEnd()), { code: "ENOENT" });
   assert.equal(state.installedVersion, "0.1.10");
   assert.deepEqual(Object.keys(state).sort(), ["installedVersion", "nextCheckAt", "version"]);
 });
@@ -118,9 +119,9 @@ test("automatic update respects the explicit opt-out", async (t) => {
   assert.deepEqual(await readJsonLines(fixture.setupLogPath), []);
 });
 
-async function createFixture(t) {
+async function createFixture(t, homeName = "memorax-code-home") {
   const root = await mkdtemp(join(tmpdir(), "memorax-code-automatic-entrypoint-"));
-  const memoraxCodeHome = join(root, "memorax-code-home");
+  const memoraxCodeHome = join(root, homeName);
   const home = join(root, "home");
   const fakeBin = join(root, "fake-bin");
   const npmLogPath = join(root, "npm.jsonl");

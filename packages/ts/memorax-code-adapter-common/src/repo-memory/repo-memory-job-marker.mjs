@@ -40,11 +40,18 @@ export function startupLockPathForRepo(memoraxCodeHome, repoRealpath) {
 }
 
 export function readActiveRepoMemoryJobMarker(input) {
-  const repoRealpath = input.repoRealpath;
-  const info = markerPathForRepo(input.memoraxCodeHome, repoRealpath);
-  const legacyPath = legacyMarkerPathForRepo(input.memoraxCodeHome, repoRealpath);
-  const markerPath = existsSync(info.markerPath) ? info.markerPath : legacyPath;
-  const repoKey = markerPath === info.markerPath ? info.repoKey : repoKeyForPath(repoRealpath);
+  const { memoraxCodeHome, repoRealpath } = input;
+  const { markerPath, repoKey } = markerPathForRepo(memoraxCodeHome, repoRealpath);
+  const shared = classifyRepoMemoryJobMarker(markerPath, repoKey, input);
+  if (shared.active) return shared;
+  const legacyPath = legacyMarkerPathForRepo(memoraxCodeHome, repoRealpath);
+  if (legacyPath === markerPath) return shared;
+
+  const legacy = classifyRepoMemoryJobMarker(legacyPath, repoKeyForPath(repoRealpath), input);
+  return legacy.active || shared.reason === "missing" ? legacy : shared;
+}
+
+function classifyRepoMemoryJobMarker(markerPath, repoKey, input) {
   if (!existsSync(markerPath)) return { active: false, reason: "missing", markerPath, repoKey };
 
   let marker;
