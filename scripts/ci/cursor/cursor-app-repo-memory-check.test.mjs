@@ -250,6 +250,7 @@ async function diskFixture(run) {
     }
     await mkdir(join(f.options.repo, ".git/objects"), { recursive: true });
     await mkdir(join(f.options.repo, ".git/refs"), { recursive: true });
+    await writeFile(join(f.options.repo, ".git/HEAD"), "ref: refs/heads/main\n");
     await mkdir(dirname(f.summary.jobPath), { recursive: true });
     const child = spawn(process.execPath, ["-e", ""], { stdio: "ignore" });
     await new Promise((resolve, reject) => { child.once("error", reject); child.once("close", resolve); });

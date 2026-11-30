@@ -58,7 +58,7 @@ jobs:
         run: node --test scripts/ci/shared/client-acceptance-refresh.test.mjs
       - name: Verify the native auto recheck decision
         run: node --test scripts/ci/shared/native-auto-recheck.test.mjs
-      - name: Run the existing regression suite
+      - name: Run the existing regression suite and architecture lint gates
         shell: bash
         run: |
           test_root="$(mktemp -d)"
@@ -67,7 +67,7 @@ jobs:
           env -i PATH="$PATH" HOME="$test_root/user" \
             MEMORAX_CODE_HOME="$test_root/state" \
             npm_config_cache="$test_root/npm-cache" TMPDIR="$test_root/tmp" \
-            make test
+            make test lint
 
   documentation:
     name: Documentation

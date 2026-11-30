@@ -34,6 +34,7 @@ import type {
   RepositoryMemoryScopeFailureReason,
 } from "../repository/scope.js";
 import type { TraceContext } from "../trace/context.js";
+import type { MemoryHookClient } from "./hook-command.js";
 import {
   hasMeaningfulMemoryPayloadText,
   redactBoundedMemoryPayloadText,
@@ -44,7 +45,7 @@ import type { MemoraxQuotaSnapshot } from "../provider/memorax/quota.js";
 import { parseNativeMessageTimestamp } from "../shared/message-time.js";
 import { countAddTextChars, MEMORAX_DIALOGUE_MAX_MESSAGE_CHARS } from "../provider/memorax/add-limits.js";
 
-export type AutomaticMemoryWritebackClient = "codex" | "claude-code" | "opencode" | "dsh" | "codebuddy" | "workbuddy" | "trae" | "cursor" | "qoder";
+export type AutomaticMemoryWritebackClient = MemoryHookClient;
 
 export type AutomaticMemoryWritebackTiming = {
   userTimestamp?: number;
@@ -159,8 +160,7 @@ export function createAutomaticMemoryWritebackRuntime(
       if (state.drainPromise) return state.drainPromise;
       state.accepting = false;
       state.writebackBuffer.flushAll("shutdown");
-      state.drainPromise = Promise.allSettled([...state.inFlight]).then(() => undefined);
-      return state.drainPromise;
+      return (state.drainPromise = Promise.allSettled([...state.inFlight]).then(() => undefined));
     },
     close() {
       state.accepting = false;
@@ -417,12 +417,9 @@ async function enqueueAutomaticMemoryWritebackAsync(
           sessionId: decision.sessionKey,
           prompt: part.messages.find((message) => message.role === "user")?.content ?? "",
         }, {
-          provider_family: "memory",
           provider_id: "memory.memorax",
-          transport: "external_http",
           slot: "state_context",
           operation: "writeback",
-          dispatch: "async_best_effort",
           context: {
             idempotencyKey: part.idempotencyKey,
             messages: part.messages,

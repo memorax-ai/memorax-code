@@ -7,6 +7,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { runCursorRepoMemoryJob } from "../src/native-repo-memory.mjs";
+import { enableCursorAdapter } from "../src/config.mjs";
 import { markerPathForRepo, readActiveRepoMemoryJobMarker, startupLockPathForRepo, writeRepoMemoryJobMarker } from "../../memorax-code-adapter-common/src/repo-memory/repo-memory-job-marker.mjs";
 import { runRepoMemoryJob } from "../../memorax-code-adapter-common/src/repo-memory/repo-memory-job-supervisor.mjs";
 import { readSharedRepoMemory, sharedSnapshotRoot } from "../../memorax-code-adapter-common/src/repo-memory/repo-memory-shared-bundle.mjs";
@@ -437,6 +438,68 @@ test("Cursor native CLI uses the canonical validator to reject an incomplete bun
   const result = spawnSync(process.execPath, [jobHook, "finish", "--repo", f.repo, "--job", job.jobId, "--run", job.runId, "--claim-token", claim.claimToken], { encoding: "utf8", env: { ...cleanEnv, MEMORAX_CODE_HOME: f.home } });
   assert.equal(result.status, 1, result.stderr);
   assert.equal(JSON.parse(result.stdout).failureReason, "artifact_validation_failed");
+});
+
+test("the deployed Cursor helper binds its installation, generation and Agent before start or claim", async (t) => {
+  const f = fixture(t);
+  const cursorHome = join(f.root, "Cursor home");
+  const installed = await enableCursorAdapter({ cursorHome, memoraxCodeHome: f.home });
+  assert.equal(installed.enabled, true, JSON.stringify(installed));
+  const state = JSON.parse(readFileSync(installed.statePath));
+  const generation = dirname(dirname(state.runtimePath));
+  const helper = join(generation, "hooks", "repo-memory-job.mjs");
+  const unrelatedHome = join(f.root, "other requested home");
+  const run = (args, executable = helper) => spawnSync(process.execPath, [executable, ...args], {
+    encoding: "utf8", timeout: 10_000, env: { ...cleanEnv, MEMORAX_CODE_HOME: unrelatedHome },
+  });
+  const setState = value => writeFileSync(installed.statePath, JSON.stringify(value));
+  const start = ["start", "--mode", "build", "--repo", f.repo];
+  const dry = [...start, "--dry-run"];
+  for (const change of [
+    { enabled: false }, { installPending: true }, { runtime: "qoder" }, { integration: "plugin" },
+    { version: 2 }, { runtimeDigest: "b".repeat(64) }, { cursorHome: unrelatedHome }, { runtimePath: helper },
+  ]) {
+    setState({ ...state, ...change });
+    assert.equal(run(dry).status, 1, JSON.stringify(change));
+  }
+  setState(state);
+  const otherHelper = join(generation, "hooks", "other-helper.mjs");
+  fs.copyFileSync(helper, otherHelper);
+  assert.equal(run(dry, otherHelper).status, 1);
+  rmSync(otherHelper);
+
+  const result = run(start);
+  assert.equal(result.status, 0, result.stderr);
+  const job = JSON.parse(result.stdout);
+  assert.deepEqual(Object.keys(job.delegation).sort(), ["background", "name", "prompt", "referencePath"]);
+  assert.equal(dirname(dirname(job.jobPath)), join(f.home, "repo-memory-jobs"));
+  assert.equal(JSON.parse(readFileSync(job.jobPath)).validatorPath, join(generation, "skills", "memorax-code", "scripts", "repo-memory.mjs"));
+  const identity = ["--repo", f.repo, "--job", job.jobId, "--run", job.runId];
+  const claim = ["claim", ...identity, "--ticket", ticket(job)];
+  const generationAgent = join(generation, "agents", "memorax-repo-memory.md");
+  const originalAgent = readFileSync(generationAgent);
+  const legacy = { ...state };
+  delete legacy.repoMemoryAgentDigest;
+  delete legacy.repoMemoryAgentPath;
+  setState(legacy);
+  assert.equal(run(dry).status, 0);
+  writeFileSync(installed.repoMemoryAgentPath, "changed Agent\n");
+  assert.equal(run(claim).status, 1);
+  setState(state);
+  writeFileSync(generationAgent, "changed Agent\n");
+  assert.equal(run(claim).status, 1);
+  assert.equal(JSON.parse(readFileSync(job.jobPath)).status, "requested");
+  writeFileSync(generationAgent, originalAgent);
+  writeFileSync(installed.repoMemoryAgentPath, originalAgent);
+  const claimed = run(claim);
+  assert.equal(claimed.status, 0, claimed.stderr);
+
+  setState({ ...state, enabled: false });
+  const abort = run(["abort", ...identity, "--claim-token", JSON.parse(claimed.stdout).claimToken, "--reason", "cancelled"]);
+  assert.equal(JSON.parse(abort.stdout).failureReason, "cancelled");
+  assert.equal(existsSync(unrelatedHome), false);
+  rmSync(join(generation, ".memorax-code-package.json"));
+  assert.equal(run(dry).status, 1);
 });
 
 test("Cursor synchronous native startup bounds a stalled Git status and releases its lock", { skip: process.platform === "win32" }, (t) => {

@@ -240,6 +240,10 @@ export async function startBackendService(
   const instanceId = randomBytes(24).toString("base64url");
   let child: ChildProcess;
   try {
+    const env = { ...process.env };
+    delete env.MEMORAX_CODE_HOOK_RECOVERY_CLIENT;
+    delete env.MEMORAX_CODE_DSH_ADAPTER_RECOVERY;
+    delete env.MEMORAX_CODE_DSH_ADAPTER_EXPECTED_REVISION;
     child = (runtime.spawnProcess ?? spawn)(
       process.execPath,
       [serverPath, "--memorax-code-backend-instance", instanceId],
@@ -247,7 +251,7 @@ export async function startBackendService(
         cwd: serviceDir(options),
         detached: true,
         env: withLoopbackProxyBypass({
-          ...process.env,
+          ...env,
           MEMORAX_CODE_HOME: backendServiceHome(options),
           MEMORAX_CODE_BACKEND_HOST: host,
           MEMORAX_CODE_BACKEND_PORT: String(port),

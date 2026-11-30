@@ -22,6 +22,17 @@ test("documentation contract accepts a complete minimal fixture", async (t) => {
   assert.deepEqual(checkDocumentation(root), []);
 });
 
+test("each client guide must name every supported client", async (t) => {
+  const root = await fixture(t);
+  for (const file of ["ARCHITECTURE.md", "SECURITY.md", "README.md", "README.zh.md"]) {
+    await writeFile(join(root, file), clientList.replace("Qoder", "Qoderly"));
+    assert.deepEqual(checkDocumentation(root), [`${file} is missing supported client qoder`]);
+    await writeFile(join(root, file), clientList);
+  }
+  await rm(join(root, "SECURITY.md"));
+  assert.deepEqual(checkDocumentation(root), ["SECURITY.md is missing"]);
+});
+
 test("documentation contract rejects a broken relative link", async (t) => {
   const root = await fixture(t);
   await writeFile(
@@ -181,6 +192,8 @@ test("README sync falls back when automatic origin/main is unrelated", async (t)
   assert.match(result.stdout, /README language sync check passed/);
 });
 
+const clientList = "Codex, Claude Code, DSH, OpenCode, CodeBuddy/WorkBuddy, Trae, Cursor, Qoder";
+
 async function fixture(t) {
   const root = await mkdtemp(join(tmpdir(), "memorax-code-docs-check-"));
   t.after(async () => {
@@ -196,6 +209,9 @@ async function fixture(t) {
     join(root, "README.zh.md"),
     "# 项目\n\n[配置](docs/configuration.md)\n",
   );
+  for (const file of ["ARCHITECTURE.md", "SECURITY.md", "README.md", "README.zh.md"]) {
+    await appendFile(join(root, file), `\n${clientList}\n`);
+  }
   await writeFile(join(root, "docs", "configuration.md"), "# Configuration\n");
   await writeFile(
     join(root, "packages", "npm", "memorax-code", "README.md"),

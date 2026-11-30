@@ -5,12 +5,14 @@ import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { fileURLToPath } from "node:url";
+import { stripVTControlCharacters } from "node:util";
 import { parse } from "smol-toml";
 import {
   setTomlField,
   updateConfigFileWithLock,
 } from "../lib/memorax-code-adapter-common/src/memorax-code-config-file.mjs";
-import { DEFAULT_JEV_CONFIG_TEXT, appendMissingJevConfig } from "../lib/memorax-code-adapter-common/src/jev-config-defaults.mjs";
+import { renderDefaultConfigSections } from "../lib/memorax-code-adapter-common/src/memorax-code-config-defaults.mjs";
+import { appendMissingJevConfig } from "../lib/memorax-code-adapter-common/src/jev-config-defaults.mjs";
 import {
   MEMORAX_DEFAULT_BASE_URL,
   MEMORAX_DEFAULT_MEMORY_OUTPUT_LANGUAGE,
@@ -46,9 +48,23 @@ import {
   qoderInstallationDetected,
 } from "../lib/memorax-code-qoder-adapter/src/adapter-paths.mjs";
 import {
+  LIFECYCLE_CLIENT_IDS,
+  SETUP_CLIENTS,
+  clientLabel,
+  clientSelectionMessage,
+  detectedClientMessage,
+  enabledClientText,
   failedLifecycleAdapters,
+  isRecord,
+  memoraxCodeEnabled,
+  parseScriptedAnswers,
+  readSetupStatusReport,
   reconcileSetup,
+  restoredLifecycleClientsMatch,
+  sameLifecycleClientSelection,
+  setManagedClientSelection,
   startLifecycleReport,
+  statusCommandText,
 } from "../lib/setup-reconcile.mjs";
 import { detectSetupMemoryPreferences } from "../lib/setup-memory-preferences.mjs";
 import { readSetupApiKey } from "../lib/setup-api-key-input.mjs";
@@ -70,8 +86,6 @@ const RED = "\x1b[31m";
 const BOLD = "\x1b[1m";
 const RESET = "\x1b[0m";
 const DSH_OPTIONAL_ENV = "MEMORAX_CODE_DSH_ADAPTER_OPTIONAL";
-const SETUP_CLIENTS = ["codex", "claude", "opencode", "codebuddy", "workbuddy", "trae", "cursor", "qoder"];
-const LIFECYCLE_CLIENT_IDS = ["codex", "claude", "dsh", "opencode", "codebuddy", "workbuddy", "trae", "cursor", "qoder"];
 
 const skipCodexPluginInstall = truthyEnv(process.env.MEMORAX_CODE_SKIP_CODEX_PLUGIN_INSTALL);
 const skipClaudeAdapterInstall = truthyEnv(process.env.MEMORAX_CODE_SKIP_CLAUDE_ADAPTER_INSTALL);
@@ -155,7 +169,7 @@ if (!automaticUpdateMode && !nonInteractive && !canPromptOnStderr()) {
 const scriptedAnswers = !automaticUpdateMode && !nonInteractive && process.stdin.isTTY !== true
   ? parseScriptedAnswers(readFileSync(0, "utf8"))
   : undefined;
-if (seedMissingMemoraxCodeConfig() === "failed") {
+if (ensureJevConfig() === "failed") {
   printPostinstallSummary("not-verified");
   process.exit(1);
 }
@@ -327,6 +341,9 @@ if (requestedClients.includes("cursor") && !skipCursorAdapterInstall && !cursorP
 if (requestedClients.includes("qoder") && !skipQoderAdapterInstall && !qoderPreflight.ok) {
   log("Qoder runtime or data directory was not detected; skipping its adapter setup.");
 }
+const selectedConfigText = setManagedClientSelection(
+  defaultMemoraxCodeConfig(), selectedClients, { configuredClients: clientsWithPersistedIntent, undecidedClients, existingSetup },
+);
 if (writeClientSelectionConfig(selectedClients, clientsWithPersistedIntent, undecidedClients) === "failed") {
   printPostinstallSummary("not-verified");
   process.exit(1);
@@ -334,9 +351,10 @@ if (writeClientSelectionConfig(selectedClients, clientsWithPersistedIntent, unde
 if (clientSelectionMigrationDue) markClientSelectionMigrated();
 if (updateMode && !automaticUpdateMode) printLaterClientDisclosure();
 const lifecycleClients = automaticUpdateMode ? selectedClients : installClients;
-const clientMode = clientModeFor(lifecycleClients, {
-  includeDsh: dshProfilesVerified && dshEnabledByConfig,
-});
+const statusClients = LIFECYCLE_CLIENT_IDS.filter((client) =>
+  client === "dsh" ? dshProfilesVerified && dshEnabledByConfig : lifecycleClients.includes(client)
+);
+const clientMode = statusClients.length === LIFECYCLE_CLIENT_IDS.length ? "all" : statusClients.join(",") || "none";
 let memoraxConfigResult = "skipped";
 if (!updateMode) {
   const existingMemoraxStatus = setupMode === "automatic"
@@ -358,7 +376,7 @@ if (!updateMode && memoraxConfigResult !== "configured" && memoraxConfigResult !
   process.exit(1);
 }
 if (memoraxConfigResult === "configured") {
-  if (seedMissingMemoraxCodeConfig() === "failed") {
+  if (ensureJevConfig(selectedConfigText) === "failed") {
     printPostinstallSummary("not-verified");
     process.exit(1);
   }
@@ -465,42 +483,19 @@ const qoderSkipReason = setupClientSkipReason({
   enabled: qoderClientEnabled,
 });
 
-const restoredLifecycleClients = reuseRestoredBackend && existingSetup
-  ? await readRestoredLifecycleClients()
-  : undefined;
 const canReuseRestoredBackend = reuseRestoredBackend
   && existingSetup
   && dshProfilesVerified
-  && sameLifecycleClientSelection(lifecycleClients, previousClients, { includeDsh: dshSelected })
-  && restoredLifecycleClientsMatch(restoredLifecycleClients, lifecycleClients, dshProfilesVerified && dshEnabledByConfig)
+  && sameLifecycleClientSelection(lifecycleClients, previousClients)
   && !codexClientNewlyEnabled
   && !codexPluginRequiresActivation;
 
 const backendAndAdapters = await startBackendAndCheck({
-  skipCodexAdapter,
   clientMode,
-  codexSkipReason,
-  skipClaudeAdapter,
-  claudeAdapterRequired: !skipClaudeAdapter,
-  claudeSkipReason,
-  skipOpenCodeAdapter,
-  opencodeAdapterRequired: !skipOpenCodeAdapter,
-  opencodeSkipReason,
-  skipCodeBuddyAdapter: !codebuddyClientEnabled,
-  codebuddyAdapterRequired: codebuddyClientEnabled,
-  codebuddySkipReason,
-  skipWorkBuddyAdapter: !workbuddyClientEnabled,
-  workbuddyAdapterRequired: workbuddyClientEnabled,
-  workbuddySkipReason,
-  skipTraeAdapter: !traeClientEnabled,
-  skipCursorAdapter: !cursorClientEnabled,
-  skipQoderAdapter: !qoderClientEnabled,
-  traeAdapterRequired: traeClientEnabled,
-  cursorAdapterRequired: cursorClientEnabled,
-  qoderAdapterRequired: qoderClientEnabled,
-  traeSkipReason,
-  cursorSkipReason,
-  qoderSkipReason,
+  statusClients,
+  requiredClients: installClients,
+  skipReasons: { codexSkipReason, claudeSkipReason, opencodeSkipReason, codebuddySkipReason, workbuddySkipReason,
+    traeSkipReason, cursorSkipReason, qoderSkipReason },
   reuseRestoredBackend: canReuseRestoredBackend,
 });
 const backendAndAdaptersStatus = backendAndAdapters.status;
@@ -856,10 +851,6 @@ function memoraxInstallEndpoint() {
   return normalizeMemoraxBaseUrl(process.env.MEMORAX_CODE_MEMORAX_ENDPOINT) || MEMORAX_DEFAULT_BASE_URL;
 }
 
-function isRecord(value) {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 function inspectCodexPluginHooksForUpdate() {
   const result = runNodeMemoraxCodeCommand(codexPluginHookArgs("hooks"), { print: false });
   const report = parseCodexPluginHookReport(result, "codex-plugin-hooks");
@@ -972,13 +963,6 @@ function printUpdatedCodexHooks(hooks, previousHooks) {
   }
 }
 
-function parseScriptedAnswers(input) {
-  if (input.length === 0) return [];
-  const answers = input.split(/\r?\n/);
-  if (answers.at(-1) === "") answers.pop();
-  return answers;
-}
-
 function warnUpdatedHookTrustSkipped(message) {
   logRed(message);
   logRed("Review and authorize the current MemoraX Code Codex Hooks with `memorax-code codex-plugin trust-hooks`.");
@@ -1088,8 +1072,10 @@ function writeClientSelectionConfig(clients, configuredClients = SETUP_CLIENTS, 
   const path = memoraxCodeConfigPath();
   return updateConfigFileWithLock({
     path,
-    defaultText: setManagedClientSelection(defaultMemoraxCodeConfig(), clients, configuredClients, undecidedClients),
-    transform: (text) => setManagedClientSelection(text, clients, configuredClients, undecidedClients),
+    defaultText: selectedConfigText,
+    transform: (text, config) => setManagedClientSelection(
+      appendMissingJevConfig(text, config), clients, { configuredClients, undecidedClients, existingSetup },
+    ),
     parseToml: parse,
     warn: () => {},
     onFailure: (details) => setupFailure("config", { details }),
@@ -1104,69 +1090,12 @@ function recordActivatedClients(clients) {
     transform: (text, config) => setManagedClientSelection(
       text,
       clients,
-      clients.filter((client) => config.clients && !Object.hasOwn(config.clients, client)),
+      { configuredClients: clients.filter((client) => config.clients && !Object.hasOwn(config.clients, client)), existingSetup },
     ),
     parseToml: parse,
     warn: () => {},
     onFailure: (details) => setupFailure("config", { details }),
   });
-}
-
-function sameClientSelection(left, right) {
-  return left.length === right.length && left.every((client, index) => client === right[index]);
-}
-
-function sameLifecycleClientSelection(currentClients, previousClients, { includeDsh = false } = {}) {
-  const current = includeDsh ? [...currentClients, "dsh"] : currentClients;
-  const previous = includeDsh ? [...previousClients, "dsh"] : previousClients;
-  return sameClientSelection(current, previous);
-}
-
-// Read-only view of the Backend's active client marker. Setup consumes it to
-// decide whether update reconciliation can be skipped; the Backend keeps sole
-// authority to write it. A missing, malformed, or unreadable record denies
-// reuse instead of assuming an unchanged runtime.
-async function readRestoredLifecycleClients() {
-  const path = join(memoraxCodeHome(), "runtime", "backend", "managed-clients.json");
-  if (!existsSync(path)) return undefined;
-  let record;
-  try {
-    record = JSON.parse(readFileSync(path, "utf8"));
-  } catch {
-    return undefined;
-  }
-  if (!record || typeof record !== "object" || Array.isArray(record)) return undefined;
-  if (typeof record.codex !== "boolean" || typeof record.claude !== "boolean") return undefined;
-  if (LIFECYCLE_CLIENT_IDS.some((client) => (
-    record[client] !== undefined && typeof record[client] !== "boolean"
-  ))) return undefined;
-  try {
-    return await resolveCodeBuddyClientSelection(record, { memoraxCodeHome: memoraxCodeHome() });
-  } catch {
-    return undefined;
-  }
-}
-
-function restoredLifecycleClientsMatch(restoredClients, lifecycleClients, includeDsh) {
-  if (!restoredClients) return false;
-  return LIFECYCLE_CLIENT_IDS.every((client) => (
-    (restoredClients[client] === true)
-      === (client === "dsh" ? includeDsh : lifecycleClients.includes(client))
-  ));
-}
-
-function setManagedClientSelection(text, clients, configuredClients = SETUP_CLIENTS, undecidedClients = []) {
-  let updated = text;
-  for (const client of ["opencode", "claude", "codebuddy", "workbuddy", "trae", "cursor", "qoder", "codex"]) {
-    if (undecidedClients.includes(client)) {
-      updated = setTomlField(updated, "clients", client, undefined);
-    } else if (configuredClients.includes(client)) {
-      updated = setTomlField(updated, "clients", client, String(clients.includes(client)));
-    }
-  }
-  // DSH stays enabled when omitted. Writing it keeps the selection recognizable
-  // after a first setup that found no other client.
-  return existingSetup ? updated : setTomlField(updated, "clients", "dsh", "true");
 }
 
 function writeMemoraxConfig({ userId, endpoint, outputLanguage, apiKey }) {
@@ -1200,7 +1129,7 @@ function writeMemoraxConfig({ userId, endpoint, outputLanguage, apiKey }) {
   };
   return updateConfigFileWithLock({
     path,
-    defaultText: applyFields(defaultMemoraxCodeConfig()),
+    defaultText: applyFields(selectedConfigText),
     transform: applyFields,
     parseToml: parse,
     warn: () => {},
@@ -1231,71 +1160,15 @@ function defaultMemoraxCodeConfig() {
     `# endpoint = "${MEMORAX_DEFAULT_BASE_URL}" # MemoraX service URL.`,
     '# user_id = "" # Stable username; requests derive a workspace-scoped namespace.',
     "",
-    DEFAULT_JEV_CONFIG_TEXT.trimEnd(),
-    "",
-    "# Automatic writeback sends selected prompts and final answers to MemoraX.",
-    "[memory.writeback]",
-    "enabled = true # Allow supported client sessions to write memories after replies.",
-    "",
-    "# Preferred language for newly generated MemoraX memories.",
-    "[memory.add]",
-    `output_language = "${MEMORAX_DEFAULT_MEMORY_OUTPUT_LANGUAGE}" # Language for newly generated MemoraX memories.`,
-    "",
-    "# Controls how often supported native client sessions see the MemoraX Code skill reminder.",
-    "[memory.skill_reminder]",
-    "interval_turns = 5 # Show the MemoraX Code skill reminder every N native client turns, starting on the first turn.",
-    "",
-    "# Relevant repo reads batch generated repo-memory updates by commit count or elapsed time.",
-    "[memory.repo_update]",
-    'policy = "daily" # every-commit / commit-count / daily / pull-request / pull-request-or-daily / adaptive.',
-    "commit_threshold = 5 # Pending local commits needed by commit-count and adaptive.",
-    "cooldown_hours = 72 # Hours since the last successful update; used by daily, pull-request-or-daily, and adaptive.",
-    "",
-    "# Local traces may contain prompts, responses, recalled memories, and local paths.",
-    "[trace.codex]",
-    "enabled = true # Enable local Codex session memory trace collection.",
-    "capture_content = true # Store content in local Codex trace events.",
-    "",
-    "[trace.claude]",
-    "enabled = true # Enable local Claude session memory trace collection.",
-    "capture_content = true # Store content in local Claude trace events.",
-    "",
-    "[trace.dsh]",
-    "enabled = true # Enable local DSH session memory trace collection.",
-    "capture_content = true # Store content in local DSH trace events.",
-    "",
-    "[trace.opencode]",
-    "enabled = true # Enable local OpenCode session memory trace collection.",
-    "capture_content = true # Store content in local OpenCode trace events.",
-    "",
-    "[trace.codebuddy]",
-    "enabled = true # Enable local CodeBuddy session memory trace collection.",
-    "capture_content = true # Store content in local CodeBuddy trace events.",
-    "",
-    "[trace.workbuddy]",
-    "enabled = true # Enable local WorkBuddy session memory trace collection.",
-    "capture_content = true # Store content in local WorkBuddy trace events.",
-    "",
-    "[trace.trae]",
-    "enabled = true # Enable local Trae session memory trace collection.",
-    "capture_content = true # Store content in local Trae trace events.",
-    "",
-    "[trace.cursor]",
-    "enabled = true # Enable local Cursor session memory trace collection.",
-    "capture_content = true # Store content in local Cursor trace events.",
-    "",
-    "[trace.qoder]",
-    "enabled = true # Enable local Qoder session memory trace collection.",
-    "capture_content = true # Store content in local Qoder trace events.",
-    "",
+    renderDefaultConfigSections(),
   ].join("\n");
 }
 
-function seedMissingMemoraxCodeConfig() {
+function ensureJevConfig(defaultText) {
   const path = memoraxCodeConfigPath();
   return updateConfigFileWithLock({
     path,
-    defaultText: defaultMemoraxCodeConfig(),
+    defaultText,
     transform: appendMissingJevConfig,
     parseToml: parse,
     warn: () => {},
@@ -1562,58 +1435,29 @@ function installedPluginCacheVersions(marketplaceName) {
   }
 }
 
-async function startBackendAndCheck({
-  skipCodexAdapter = false,
-  clientMode = "all",
-  codexSkipReason,
-  skipClaudeAdapter = false,
-  claudeAdapterRequired = !skipClaudeAdapter,
-  claudeSkipReason,
-  skipOpenCodeAdapter = false,
-  opencodeAdapterRequired = !skipOpenCodeAdapter,
-  opencodeSkipReason,
-  skipCodeBuddyAdapter = false,
-  codebuddyAdapterRequired = !skipCodeBuddyAdapter,
-  codebuddySkipReason,
-  skipWorkBuddyAdapter = false,
-  workbuddyAdapterRequired = !skipWorkBuddyAdapter,
-  workbuddySkipReason,
-  skipTraeAdapter = false,
-  skipCursorAdapter = false,
-  skipQoderAdapter = false,
-  traeAdapterRequired = !skipTraeAdapter,
-  cursorAdapterRequired = !skipCursorAdapter,
-  qoderAdapterRequired = !skipQoderAdapter,
-  traeSkipReason,
-  cursorSkipReason,
-  qoderSkipReason,
-  reuseRestoredBackend = false,
-} = {}) {
+async function startBackendAndCheck({ clientMode, statusClients, requiredClients, skipReasons, reuseRestoredBackend }) {
   const adapterFlags = clientLifecycleFlags({ clientMode });
   const startArgs = ["start", ...adapterFlags, "--json"];
-  const statusArgs = ["status", ...adapterFlags];
+  const statusArgs = ["status", ...adapterFlags, "--json"];
   const optionalDshEnv = { [DSH_OPTIONAL_ENV]: "1" };
-  let statusResult;
+  const checkStatus = () => {
+    const checked = runMemoraxCodeCommand(statusArgs, optionalDshEnv, { print: false });
+    return { ...checked, report: readSetupStatusReport(checked.stdout) };
+  };
+  const isReady = (checked) => memoraxCodeEnabled(checked.report, statusClients, requiredClients);
+  let summary;
   let result;
   if (reuseRestoredBackend) {
     try {
-      const checked = runMemoraxCodeCommand(statusArgs, optionalDshEnv, { print: false });
-      if (checked.status === 0 && memoraxCodeEnabled(checked, {
-        codexAdapterRequired: !skipCodexAdapter,
-        claudeAdapterRequired,
-        opencodeAdapterRequired,
-        codebuddyAdapterRequired,
-        workbuddyAdapterRequired,
-        traeAdapterRequired,
-        cursorAdapterRequired,
-        qoderAdapterRequired,
-      })) {
+      const checked = checkStatus();
+      if (checked.status === 0 && isReady(checked)
+        && restoredLifecycleClientsMatch(checked.report.summary.managedClients, statusClients)) {
         await activatePackagedClientHookRuntime({
           packageRoot: dirname(scriptDir),
           memoraxCodeHome: memoraxCodeHome(),
           generation: stagedHookRuntime,
         });
-        statusResult = checked;
+        summary = checked.report.summary;
         logGreen("Reusing the Backend restored during package update; status verified.");
         result = { status: "enabled", reason: "restored-ready", recovered: false };
       }
@@ -1637,19 +1481,12 @@ async function startBackendAndCheck({
       return stopped;
     },
     status: () => {
-      statusResult = runMemoraxCodeCommand(statusArgs, optionalDshEnv);
-      return statusResult;
+      const checked = checkStatus();
+      summary = checked.report?.summary;
+      printSetupStatus(checked, statusClients);
+      return checked;
     },
-    isReady: (checked) => memoraxCodeEnabled(checked, {
-      codexAdapterRequired: !skipCodexAdapter,
-      claudeAdapterRequired,
-      opencodeAdapterRequired,
-      codebuddyAdapterRequired,
-      workbuddyAdapterRequired,
-      traeAdapterRequired,
-      cursorAdapterRequired,
-      qoderAdapterRequired,
-    }),
+    isReady,
     onEvent: (event) => {
       if (event.type === "start" && event.attempt === 1) {
         logGreen("Starting backend with `memorax-code start`...");
@@ -1674,23 +1511,7 @@ async function startBackendAndCheck({
       } else if (event.type === "status-succeeded") {
         logGreen("Backend status check completed.");
       } else if (event.type === "complete") {
-        printReconcileFailure(event, {
-          skipCodexAdapter,
-          codexSkipReason,
-          skipClaudeAdapter,
-          claudeSkipReason,
-          skipOpenCodeAdapter,
-          opencodeSkipReason,
-          skipCodeBuddyAdapter,
-          codebuddySkipReason,
-          workbuddySkipReason,
-          skipTraeAdapter,
-          skipCursorAdapter,
-          skipQoderAdapter,
-          traeSkipReason,
-          cursorSkipReason,
-          qoderSkipReason,
-        });
+        printReconcileFailure(event, skipReasons);
       }
     },
   });
@@ -1707,37 +1528,16 @@ async function startBackendAndCheck({
       setupFailure(kind, { commandResult });
     }
   }
+  const clients = result.status === "enabled" ? summary.clients : {};
   return {
     status: result.status,
-    dshAdapterEnabled: result.status === "enabled" && statusResult
-      ? dshAdapterReady(statusResult)
-      : false,
-    dshAdapterUnavailable: result.status === "enabled" && statusResult
-      ? dshAdapterUnavailable(statusResult)
-      : false,
-    traeGlobalHooksActivationRequired: result.status === "enabled" && statusResult
-      ? traeGlobalHooksActivationRequired(statusResult)
-      : false,
+    dshAdapterEnabled: clients.dsh?.ready === true && clients.dsh.integration === "plugin",
+    dshAdapterUnavailable: clients.dsh?.optionalUnavailable === true,
+    traeGlobalHooksActivationRequired: clients.trae?.ready === true && clients.trae.activationRequired === true,
   };
 }
 
-function printReconcileFailure(result, {
-  skipCodexAdapter,
-  codexSkipReason,
-  skipClaudeAdapter,
-  claudeSkipReason,
-  skipOpenCodeAdapter,
-  opencodeSkipReason,
-  skipCodeBuddyAdapter,
-  codebuddySkipReason,
-  workbuddySkipReason,
-  skipTraeAdapter,
-  skipCursorAdapter,
-  skipQoderAdapter,
-  traeSkipReason,
-  cursorSkipReason,
-  qoderSkipReason,
-}) {
+function printReconcileFailure(result, skipReasons) {
   if (result.reason === "adapter-setup-failed") {
     logRed("Automatic stop/start recovery was skipped because the Backend is running; setup remains incomplete.");
     log("Fix the reported client installation error, then retry `memorax-code setup`.");
@@ -1757,32 +1557,8 @@ function printReconcileFailure(result, {
   } else if (result.reason === "start-failed-after-recovery") {
     printFailureSuggestions();
   } else if (result.reason === "not-ready") {
-    printUnavailableDiagnostics({
-      codexSkipReason,
-      claudeSkipReason,
-      opencodeSkipReason,
-      codebuddySkipReason,
-      workbuddySkipReason,
-      traeSkipReason,
-      cursorSkipReason,
-      qoderSkipReason,
-    });
+    printUnavailableDiagnostics(skipReasons);
   }
-}
-
-function dshAdapterReady(statusResult) {
-  const output = `${statusResult.stdout ?? ""}\n${statusResult.stderr ?? ""}`;
-  return /\bDSH adapter:\s*ok\b[^\r\n]*\bintegration=plugin\b/im.test(stripAnsi(output));
-}
-
-function dshAdapterUnavailable(statusResult) {
-  const output = `${statusResult.stdout ?? ""}\n${statusResult.stderr ?? ""}`;
-  return /\bDSH adapter:\s*unavailable\b/im.test(stripAnsi(output));
-}
-
-function traeGlobalHooksActivationRequired(statusResult) {
-  const output = `${statusResult.stdout ?? ""}\n${statusResult.stderr ?? ""}`;
-  return /\bTrae adapter:\s*ok\b[^\r\n]*\bhook-runtime=unverified\b/im.test(stripAnsi(output));
 }
 
 function pendingClientHookRuntimeEnv() {
@@ -1806,83 +1582,10 @@ function clientLifecycleFlags({ clientMode = "all" } = {}) {
   return ["--clients", clientMode];
 }
 
-function clientModeFor(clients, { includeDsh = false } = {}) {
-  const selected = ["codex", "claude", "dsh", "opencode", "codebuddy", "workbuddy", "trae", "cursor", "qoder"].filter((client) => (
-    client === "dsh" ? includeDsh : clients.includes(client)
-  ));
-  if (selected.length === LIFECYCLE_CLIENT_IDS.length) return "all";
-  return selected.length > 0 ? selected.join(",") : "none";
-}
-
 function setupClientSkipReason({ explicitlySkipped, selected, enabled }) {
   if (explicitlySkipped) return "setup-skip";
   if (selected && !enabled) return "client-not-detected";
   return enabled ? undefined : "client-selection";
-}
-
-function clientSelectionMessage(clients, { dshSelected = false } = {}) {
-  if (dshSelected) {
-    const labels = [
-      clients.includes("codex") ? "Codex" : undefined,
-      clients.includes("claude") ? "Claude Code" : undefined,
-      "DeepSeek Harness",
-      clients.includes("opencode") ? "OpenCode" : undefined,
-      clients.includes("codebuddy") ? "CodeBuddy CLI" : undefined,
-      clients.includes("workbuddy") ? "WorkBuddy" : undefined,
-      clients.includes("trae") ? "Trae" : undefined,
-      clients.includes("cursor") ? "Cursor" : undefined,
-      clients.includes("qoder") ? "Qoder" : undefined,
-    ].filter(Boolean);
-    return `Configuring MemoraX Code for ${joinedLabels(labels)}.`;
-  }
-  const hasCodex = clients.includes("codex");
-  const hasClaude = clients.includes("claude");
-  const hasOpenCode = clients.includes("opencode");
-  const hasCodeBuddy = clients.includes("codebuddy");
-  const hasWorkBuddy = clients.includes("workbuddy");
-  const hasTrae = clients.includes("trae");
-  const hasCursor = clients.includes("cursor");
-  const hasQoder = clients.includes("qoder");
-  const labels = [
-    hasCodex ? "Codex" : undefined,
-    hasClaude ? "Claude Code" : undefined,
-    hasOpenCode ? "OpenCode" : undefined,
-    hasCodeBuddy ? "CodeBuddy CLI" : undefined,
-    hasWorkBuddy ? "WorkBuddy" : undefined,
-    hasTrae ? "Trae" : undefined,
-    hasCursor ? "Cursor" : undefined,
-    hasQoder ? "Qoder" : undefined,
-  ].filter(Boolean);
-  if (labels.length > 0) return `Configuring MemoraX Code for ${joinedLabels(labels)}.`;
-  return "Skipping client adapter setup for this setup.";
-}
-
-function clientLabel(client) {
-  if (client === "codex") return "Codex";
-  if (client === "claude") return "Claude Code";
-  if (client === "dsh") return "DeepSeek Harness";
-  if (client === "opencode") return "OpenCode";
-  if (client === "codebuddy") return "CodeBuddy CLI";
-  if (client === "workbuddy") return "WorkBuddy";
-  if (client === "trae") return "Trae";
-  if (client === "cursor") return "Cursor";
-  return "Qoder";
-}
-
-function detectedClientMessage(clients, dshProfiles = []) {
-  if (clients.length === 0 && dshProfiles.length === 0) {
-    return "No supported client runtime was detected; starting the shared Backend without client adapters.";
-  }
-  if (clients.length === 0) {
-    return "Detected existing DeepSeek Harness profiles; configuring the native DSH plugin and shared Backend.";
-  }
-  return `Detected supported client runtimes. ${clientSelectionMessage(clients)}`;
-}
-
-function joinedLabels(labels) {
-  if (labels.length < 2) return labels[0] ?? "";
-  if (labels.length === 2) return `${labels[0]} and ${labels[1]}`;
-  return `${labels.slice(0, -1).join(", ")}, and ${labels.at(-1)}`;
 }
 
 function codexHome() {
@@ -2014,11 +1717,7 @@ function printCommandOutput(output, outputPrefix) {
 }
 
 function hasMemoraxCodePrefix(line) {
-  return /^\[MemoraX Code (?:Install|Backend)\]: /.test(stripAnsi(line));
-}
-
-function stripAnsi(value) {
-  return String(value).replace(/\x1b\[[0-9;]*m/g, "");
+  return /^\[MemoraX Code (?:Install|Backend)\]: /.test(stripVTControlCharacters(line));
 }
 
 function firstOutputLine(result) {
@@ -2121,55 +1820,6 @@ function printNextSteps({
   if (dshAdapterEnabled) {
     log("If MemoraX Code is not active after restarting or refreshing DeepSeek Harness, run `memorax-code status`.");
   }
-}
-
-function enabledClientText({
-  codexAdapterEnabled = true,
-  claudeAdapterEnabled = true,
-  opencodeAdapterEnabled = true,
-  codebuddyAdapterEnabled = true,
-  workbuddyAdapterEnabled = true,
-  traeAdapterEnabled = true,
-  cursorAdapterEnabled = true,
-  qoderAdapterEnabled = true,
-} = {}) {
-  const labels = [
-    codexAdapterEnabled ? "Codex" : undefined,
-    claudeAdapterEnabled ? "Claude Code" : undefined,
-    opencodeAdapterEnabled ? "OpenCode" : undefined,
-    codebuddyAdapterEnabled ? "CodeBuddy CLI" : undefined,
-    workbuddyAdapterEnabled ? "WorkBuddy" : undefined,
-    traeAdapterEnabled ? "Trae" : undefined,
-    cursorAdapterEnabled ? "Cursor" : undefined,
-    qoderAdapterEnabled ? "Qoder" : undefined,
-  ].filter(Boolean);
-  if (labels.length < 2) return labels[0] ?? "";
-  if (labels.length === 2) return `${labels[0]} or ${labels[1]}`;
-  return `${labels.slice(0, -1).join(", ")}, or ${labels.at(-1)}`;
-}
-
-function statusCommandText({
-  codexAdapterEnabled = true,
-  claudeAdapterEnabled = true,
-  opencodeAdapterEnabled = true,
-  codebuddyAdapterEnabled = true,
-  workbuddyAdapterEnabled = true,
-  traeAdapterEnabled = true,
-  cursorAdapterEnabled = true,
-  qoderAdapterEnabled = true,
-} = {}) {
-  const commands = ["`memorax-code status`"];
-  if (codexAdapterEnabled) commands.push("`memorax-code-codex status`");
-  if (claudeAdapterEnabled) commands.push("`memorax-code-claude status`");
-  if (opencodeAdapterEnabled) commands.push("`memorax-code-opencode status`");
-  if (codebuddyAdapterEnabled) commands.push("`memorax-code-codebuddy status`");
-  if (workbuddyAdapterEnabled) commands.push("`memorax-code status --clients workbuddy`");
-  if (traeAdapterEnabled) commands.push("`memorax-code-trae status`");
-  if (cursorAdapterEnabled) commands.push("`memorax-code-cursor status`");
-  if (qoderAdapterEnabled) commands.push("`memorax-code-qoder status`");
-  if (commands.length === 1) return commands[0];
-  if (commands.length === 2) return `${commands[0]} and ${commands[1]}`;
-  return `${commands.slice(0, -1).join(", ")}, and ${commands.at(-1)}`;
 }
 
 function printPostinstallSummary(backendAndAdaptersStatus, degraded = false, codexHooksUntrusted = false) {
@@ -2366,41 +2016,33 @@ function printCommonCommands({
   if (qoderAdapterEnabled) log("- `memorax-code-qoder status`: verify the managed Qoder Hooks and Skill integration.");
 }
 
-function memoraxCodeEnabled(statusResult, {
-  codexAdapterRequired = true,
-  claudeAdapterRequired = true,
-  opencodeAdapterRequired = true,
-  codebuddyAdapterRequired = true,
-  workbuddyAdapterRequired = true,
-  traeAdapterRequired = true,
-  cursorAdapterRequired = true,
-  qoderAdapterRequired = true,
-} = {}) {
-  const output = `${statusResult.stdout ?? ""}\n${statusResult.stderr ?? ""}`;
-  const normalized = stripAnsi(output);
-  const backendOk = /MemoraX Code Backend status:\s*Enabled\b/im.test(normalized)
-    || /MemoraX Code status:\s*Enabled\b/im.test(normalized)
-    || /memorax-code:\s*ok\b/im.test(normalized);
-  const serviceOk = /Backend status:\s*Enabled\b/im.test(normalized)
-    || /Backend:\s*(?:running|ok)\b/im.test(normalized);
-  const codexAdapterOk = /Codex adapter:\s*ok\b/im.test(normalized);
-  const claudeAdapterOk = /Claude adapter:\s*ok\b/im.test(normalized);
-  const opencodeAdapterOk = /OpenCode adapter:\s*ok\b/im.test(normalized);
-  const codebuddyAdapterOk = /CodeBuddy adapter:\s*ok\b/im.test(normalized);
-  const workbuddyAdapterOk = /WorkBuddy adapter:\s*ok\b/im.test(normalized);
-  const traeAdapterOk = /Trae adapter:\s*ok\b/im.test(normalized);
-  const cursorAdapterOk = /Cursor adapter:\s*ok\b/im.test(normalized);
-  const qoderAdapterOk = /Qoder adapter:\s*ok\b/im.test(normalized);
-  return backendOk
-    && serviceOk
-    && (!codexAdapterRequired || codexAdapterOk)
-    && (!claudeAdapterRequired || claudeAdapterOk)
-    && (!opencodeAdapterRequired || opencodeAdapterOk)
-    && (!codebuddyAdapterRequired || codebuddyAdapterOk)
-    && (!workbuddyAdapterRequired || workbuddyAdapterOk)
-    && (!traeAdapterRequired || traeAdapterOk)
-    && (!cursorAdapterRequired || cursorAdapterOk)
-    && (!qoderAdapterRequired || qoderAdapterOk);
+function printSetupStatus(checked, statusClients) {
+  const report = checked.report;
+  if (!report) {
+    logRed("Backend status did not return a supported readiness summary.");
+  } else {
+    logWithPrefix(BACKEND_PREFIX, `Backend: ${report.summary.backendReady ? "ready" : "unavailable"}`);
+    for (const id of statusClients) {
+      const entry = report.summary.clients[id];
+      let state = "not reported";
+      if (entry?.ready) state = "ready";
+      else if (entry?.optionalUnavailable) state = "unavailable (optional)";
+      else if (entry?.accepted) state = "skipped";
+      else if (entry) state = "not ready";
+      const adapter = report[`${id}Adapter`];
+      const reason = adapter?.error ?? adapter?.reason;
+      const detail = entry && !entry.accepted && typeof reason === "string" ? ` (${reason})` : "";
+      logWithPrefix(BACKEND_PREFIX, `${clientLabel(id)} adapter: ${state}${detail}`);
+    }
+    const diagnosed = printSetupBackendDiagnostic(report, (line) => console.error(`${RED}${line}${RESET}`));
+    printSetupClientDiagnostics(report, (line) => console.error(`${RED}${line}${RESET}`));
+    if (report.backend?.ok === false && !diagnosed) {
+      const detail = [report.backend.errorCode, report.backend.error].filter((value) => typeof value === "string").join(" ");
+      if (detail) logRed(`Backend: ${detail}`);
+    }
+  }
+  if (checked.status !== 0) printCommandOutput(checked.stderr, BACKEND_PREFIX);
+  if (checked.error) logRed("Failed to run the Backend status command.");
 }
 
 function log(message) {

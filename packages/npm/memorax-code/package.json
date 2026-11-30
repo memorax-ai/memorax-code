@@ -54,6 +54,7 @@
     "smol-toml": "^1.8.0"
   },
   "scripts": {
+    "test": "node --test test/*.test.mjs",
     "preinstall": "node ./bin/memorax-code-npm-preinstall.mjs",
     "postinstall": "node ./bin/memorax-code-plugin-postinstall.mjs"
   }

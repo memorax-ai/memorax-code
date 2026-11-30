@@ -4,8 +4,16 @@ import { isDeepStrictEqual } from "node:util";
 
 import { parseDshVersion } from "./dsh-version.mjs";
 
+const bundledRecord = new URL("../memorax-code-adapter-common/src/runtime-record.mjs", import.meta.url);
+const { nonBlankPath } = await import(existsSync(bundledRecord) ? bundledRecord.href
+  : new URL("../../memorax-code-adapter-common/src/runtime-record.mjs", import.meta.url).href);
+
 const PACKAGE_METADATA_VERSION = 1;
 const STATE_VERSION = 1;
+
+export function configuredMemoraxCodeHome(...values) {
+  return values.find((value) => nonBlankPath(value) !== undefined);
+}
 
 export function buildDshCommand(command, args, options = {}) {
   const executable = nonEmptyString(command);
@@ -90,7 +98,7 @@ export function requireDshRuntimeAuthority(pluginRoot) {
   const metadata = readRecord(join(root, ".memorax-code-package.json"));
   if (metadata?.version !== PACKAGE_METADATA_VERSION
     || !nonEmptyString(metadata.memoraxCodeCommand)
-    || !nonEmptyString(metadata.memoraxCodeHome)
+    || !nonBlankPath(metadata.memoraxCodeHome)
     || !nonEmptyString(metadata.dshCommand)
     || isNpxCommand(metadata.dshCommand)
     || !nonEmptyString(metadata.dshHome)
@@ -111,11 +119,12 @@ export function requireDshRuntimeAuthority(pluginRoot) {
     throw disabledError();
   }
   const state = readRecord(join(memoraxCodeHome, "adapters", "dsh", "state.json"));
+  const stateHome = nonBlankPath(state?.memoraxCodeHome);
   if (state?.version !== STATE_VERSION
     || state.runtime !== "dsh"
     || state.integration !== "plugin"
     || typeof state.enabled !== "boolean"
-    || resolveString(state.memoraxCodeHome) !== memoraxCodeHome
+    || !stateHome || resolve(stateHome) !== memoraxCodeHome
     || resolveString(state.dshHome) !== dshHome
     || resolveString(state.adapterRoot) !== resolve(metadata.sourceAdapterRoot)
     || resolveString(state.runtimeBundleRoot) !== runtimeBundleRoot

@@ -1,6 +1,3 @@
-import {
-  type AutomaticMemoryWritebackRejectionReason,
-} from "../../memory/automatic-writeback.js";
 import { createHarnessMemoryRuntime, type HarnessMemoryRuntimeOptions } from "../../memory/harness-runtime.js";
 import type {
   DshTurnStartCommand,
@@ -12,8 +9,7 @@ import type {
   MemoryObservabilityHook,
 } from "../../memory/observability.js";
 import type { RepositoryMemorySessionRuntime } from "../../memory/repository-session.js";
-import type { MemoryTurnCoordinator } from "../../memory/turn-coordinator.js";
-import type { RepositoryMemoryScopeFailureReason } from "../../repository/scope.js";
+import type { MemoryTurnCoordinator, MemoryTurnWritebackSkipReason } from "../../memory/turn-coordinator.js";
 import {
   dshSessionEventTurn,
   type DshSessionTurn,
@@ -31,12 +27,7 @@ import {
   type TraceTurnOutcome,
 } from "../../trace/store.js";
 
-export type DshMemoryHookWritebackSkipReason =
-  | "turn_metadata_mismatch"
-  | "config_missing"
-  | DshSessionTurnFailureReason
-  | RepositoryMemoryScopeFailureReason
-  | AutomaticMemoryWritebackRejectionReason;
+export type DshMemoryHookWritebackSkipReason = DshSessionTurnFailureReason | MemoryTurnWritebackSkipReason;
 
 export type DshMemoryHookWritebackResult =
   | { ok: true; scheduled: true }

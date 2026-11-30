@@ -1,15 +1,15 @@
 import assert from "node:assert/strict";
 import childProcess, { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
-import { defaultBranchSnapshot, prepareSharedRepoMemorySnapshot, publishSharedRepoMemorySnapshot, readSharedRepoMemory, sharedSnapshotRoot } from "../src/repo-memory/repo-memory-shared-bundle.mjs";
+import { defaultBranchSnapshot, prepareSharedRepoMemorySnapshot, publishSharedRepoMemorySnapshot, readSharedRepoMemory, sharedRepoMemoryPath, sharedSnapshotRoot } from "../src/repo-memory/repo-memory-shared-bundle.mjs";
 import { runRepoMemoryJob } from "../src/repo-memory/repo-memory-job-supervisor.mjs";
 import { evaluateRepository } from "../src/repo-memory/repo-memory-update-policy-evaluator.mjs";
-import { startupLockPathForRepo } from "../src/repo-memory/repo-memory-job-marker.mjs";
+import { markerPathForRepo, readActiveRepoMemoryJobMarker, startupLockPathForRepo, withRepoMemoryStartupLock, writeRepoMemoryJobMarker } from "../src/repo-memory/repo-memory-job-marker.mjs";
 
 const driver = fileURLToPath(new URL("./support/repo-memory-job-driver.mjs", import.meta.url));
 const validator = fileURLToPath(new URL("./support/repo-memory-job-validator.mjs", import.meta.url));
@@ -33,7 +33,7 @@ test("a dirty feature worktree builds only the fixed mainline snapshot and publi
   writeFileSync(join(f.repo, "source.txt"), "uncommitted feature content\n");
   writeFileSync(join(f.repo, "untracked.txt"), "local work\n");
   const before = git(f.repo, ["status", "--porcelain"]);
-  const result = maintain(f);
+  const result = maintain(f, [], { REPO_MEMORY_TEST_PUBLICATION_LOCK: startupLockPathForRepo(f.home, f.repo).lockPath });
   assert.equal(result.action, "build");
   const state = terminal(result.job.jobPath);
   assert.equal(state.status, "succeeded", JSON.stringify(state));
@@ -48,6 +48,125 @@ test("a dirty feature worktree builds only the fixed mainline snapshot and publi
   assert.match(readFileSync(join(baseline.path, ".repo_memory/PROFILE.md"), "utf8"), new RegExp(f.head));
   assert.equal(resolve(f).memoryPath, join(baseline.path, ".repo_memory"));
 });
+
+test("an expired worker leaves the successor's active marker and shared baseline intact", t => {
+  const f = fixture(t);
+  build(f);
+  const baselinePath = join(sharedRepoMemoryPath(f.home, f.repo), "baseline.json");
+  const baseline = readFileSync(baselinePath, "utf8");
+  const target = advance(f);
+  const first = join(f.root, "first-validation"), second = join(f.root, "second-validation");
+  const options = { memoraxCodeHome: f.home, repoRealpath: f.repo };
+  const env = { MEMORAX_CODE_REPO_MEMORY_UPDATE_POLICY: "every-commit" };
+  const prior = maintain(f, [], { ...env, REPO_MEMORY_TEST_VALIDATION_BARRIER: first }).job;
+  try {
+    waitForPath(first + ".ready");
+    const expired = withRepoMemoryStartupLock(options, () => {
+      const current = readActiveRepoMemoryJobMarker(options);
+      assert.equal(current.marker.jobId, prior.jobId);
+      writeRepoMemoryJobMarker({ memoraxCodeHome: f.home, marker: { ...current.marker, startedAt: "2000-01-01T00:00:00Z" } });
+      return readActiveRepoMemoryJobMarker(options).reason;
+    });
+    assert.equal(expired, "ttl_expired");
+    const next = maintain(f, ["--now", "2099-01-01T00:00:00Z"], { ...env, REPO_MEMORY_TEST_VALIDATION_BARRIER: second }).job;
+    try {
+      waitForPath(second + ".ready");
+      const owner = readActiveRepoMemoryJobMarker(options);
+      assert.equal(owner.active, true);
+      assert.equal(owner.marker.jobId, next.jobId);
+      assert.notEqual(next.jobId, prior.jobId);
+      const marker = readFileSync(owner.markerPath, "utf8");
+      writeFileSync(`${first}.release`, "");
+      const failed = terminal(prior.jobPath);
+      assert.equal(failed.status, "failed");
+      assert.equal(failed.failureReason, "job_ownership_lost");
+      assert.equal(existsSync(sharedSnapshotRoot(prior.jobPath)), false);
+      assert.equal(readFileSync(baselinePath, "utf8"), baseline);
+      assert.equal(readFileSync(owner.markerPath, "utf8"), marker);
+    } finally {
+      writeFileSync(`${second}.release`, "");
+      assert.equal(terminal(next.jobPath).status, "succeeded");
+    }
+    assert.equal(readSharedRepoMemory(f.home, f.repo).head, target);
+  } finally {
+    writeFileSync(`${first}.release`, "");
+    terminal(prior.jobPath);
+  }
+});
+
+function waitForPath(path, present = true) {
+  const deadline = Date.now() + 10_000;
+  while (existsSync(path) !== present) {
+    if (Date.now() >= deadline) assert.fail(`timed out waiting for fixture path: ${path}`);
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+  }
+}
+
+test("a worker that times out on the repository lock finishes only its private job", t => {
+  const f = fixture(t);
+  const gate = join(f.root, "validation");
+  const options = { memoraxCodeHome: f.home, repoRealpath: f.repo };
+  const job = maintain(f, [], { REPO_MEMORY_TEST_VALIDATION_BARRIER: gate }).job;
+  try {
+    waitForPath(gate + ".ready");
+    assert.equal(withRepoMemoryStartupLock(options, () => {
+      const { markerPath } = readActiveRepoMemoryJobMarker(options);
+      const marker = readFileSync(markerPath, "utf8");
+      writeFileSync(`${gate}.release`, "");
+      const state = terminal(job.jobPath);
+      assert.equal(state.status, "failed");
+      assert.equal(state.failureReason, "job_ownership_lost");
+      assert.equal(existsSync(sharedSnapshotRoot(job.jobPath)), false);
+      assert.equal(readSharedRepoMemory(f.home, f.repo), undefined);
+      assert.equal(readFileSync(markerPath, "utf8"), marker);
+      return true;
+    }), true);
+  } finally {
+    writeFileSync(`${gate}.release`, "");
+    terminal(job.jobPath);
+  }
+});
+
+test("a validation exception removes the private shared snapshot and its marker", t => {
+  const f = fixture(t);
+  const job = maintain(f, [], { REPO_MEMORY_TEST_BEHAVIOR: "break-git" }).job;
+  const state = terminal(job.jobPath);
+  assert.equal(state.status, "failed");
+  assert.equal(state.failureReason, "worker_internal_error");
+  assert.match(state.error, /git could not resolve HEAD/);
+  assert.equal(existsSync(sharedSnapshotRoot(job.jobPath)), false);
+  assert.equal(readSharedRepoMemory(f.home, f.repo), undefined);
+  waitForPath(markerPathForRepo(f.home, f.repo).markerPath, false);
+});
+
+for (const [phase, failureReason] of [["lock acquisition", "job_ownership_lost"], ["publication", "worker_internal_error"]]) {
+  test(`a filesystem failure during ${phase} records ${failureReason}`, t => {
+    const f = fixture(t);
+    const gate = join(f.root, "validation");
+    const job = maintain(f, [], { REPO_MEMORY_TEST_VALIDATION_BARRIER: gate }).job;
+    try {
+      waitForPath(gate + ".ready");
+      const { markerPath, inProgressDir } = markerPathForRepo(f.home, f.repo);
+      const marker = readFileSync(markerPath, "utf8");
+      const saved = join(f.root, "saved-marker-dir");
+      const blocked = phase === "lock acquisition" ? inProgressDir : join(sharedRepoMemoryPath(f.home, f.repo), "versions");
+      if (phase === "lock acquisition") renameSync(inProgressDir, saved);
+      writeFileSync(blocked, "fixture file where a directory is required");
+      writeFileSync(`${gate}.release`, "");
+      const state = terminal(job.jobPath);
+      assert.equal(state.status, "failed");
+      assert.equal(state.failureReason, failureReason);
+      assert.ok(state.error.includes(blocked), state.error);
+      assert.equal(existsSync(sharedSnapshotRoot(job.jobPath)), false);
+      assert.equal(readSharedRepoMemory(f.home, f.repo), undefined);
+      if (phase === "lock acquisition") assert.equal(readFileSync(join(saved, basename(markerPath)), "utf8"), marker);
+      else waitForPath(markerPath, false);
+    } finally {
+      writeFileSync(`${gate}.release`, "");
+      terminal(job.jobPath);
+    }
+  });
+}
 
 test("dry-run does not create a snapshot, attempt record, or job", t => {
   const f = fixture(t);
@@ -170,6 +289,44 @@ for (const [mode, failureReason] of [["build", "snapshot_prepare_failed"], ["upd
   });
 }
 
+test("a launcher that loses its lock after spawning terminates its worker before marker publication", async t => {
+  const f = fixture(t);
+  const lockPath = startupLockPathForRepo(f.home, f.repo).lockPath;
+  const spawnWorker = childProcess.spawn;
+  let worker, exited;
+  const mock = t.mock.method(childProcess, "spawn", (...args) => {
+    worker = spawnWorker(...args);
+    exited = new Promise(resolveExit => worker.once("exit", resolveExit));
+    const lock = JSON.parse(readFileSync(lockPath, "utf8"));
+    writeFileSync(lockPath, JSON.stringify({ ...lock, token: "fixture-replacement" }));
+    return worker;
+  });
+  syncBuiltinESMExports();
+  try {
+    const runtime = { runner: "fixture", memoraxCodeHome: f.home, validatorPath: validator, evaluateRepository,
+      createCommand: () => [process.execPath, "--version"] };
+    assert.throws(() => runRepoMemoryJob(["maintain", "--repo", f.repo], runtime), /startup lock ownership lost/);
+    assert.equal(worker?.killed, true);
+    const jobsDir = join(f.home, "repo-memory-jobs");
+    const jobs = readdirSync(jobsDir).filter(name => name !== "in-progress");
+    assert.equal(jobs.length, 1);
+    const jobPath = join(jobsDir, jobs[0], "job.json");
+    await exited;
+    const state = JSON.parse(readFileSync(jobPath, "utf8"));
+    assert.equal(state.status, "failed");
+    assert.equal(state.failureReason, "startup_ownership_lost");
+    assert.equal(state.workerPid, worker.pid);
+    assert.equal(existsSync(sharedSnapshotRoot(jobPath)), false);
+    assert.equal(existsSync(markerPathForRepo(f.home, f.repo).markerPath), false);
+    assert.equal(JSON.parse(readFileSync(lockPath, "utf8")).token, "fixture-replacement");
+  } finally {
+    mock.mock.restore();
+    syncBuiltinESMExports();
+    if (worker && !worker.killed) worker.kill();
+    await exited;
+  }
+});
+
 test("only mainline commits and shared publication age feed update policy", t => {
   const f = fixture(t); build(f);
   const baseline = readSharedRepoMemory(f.home, f.repo);
@@ -283,8 +440,9 @@ test("concurrent worktrees dispatch only one mainline build", async t => {
 
 function fixture(t, defaultBranch = true) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "repo-memory-mainline-")));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
-  const repo = join(root, "repo"), home = join(root, "home"); mkdirSync(repo); mkdirSync(home);
+  const repo = join(root, "repo"), home = join(root, "home");
+  t.after(() => cleanupFixture(root, home));
+  mkdirSync(repo); mkdirSync(home);
   git(repo, ["init", "-b", "trunk"]); git(repo, ["config", "user.name", "Fixture"]); git(repo, ["config", "user.email", "fixture@example.invalid"]);
   const head = commit(repo, "source.txt", "mainline source\n");
   if (defaultBranch) {
@@ -293,6 +451,44 @@ function fixture(t, defaultBranch = true) {
   }
   return { root, repo, home, head };
 }
+async function cleanupFixture(root, home) {
+  const jobs = join(home, "repo-memory-jobs");
+  const entries = lstatSync(jobs, { throwIfNoEntry: false })?.isDirectory() ? readdirSync(jobs, { withFileTypes: true }) : [];
+  await Promise.all(entries.map(async entry => {
+    if (entry.name === "in-progress" || !entry.isDirectory()) return;
+    const jobPath = join(jobs, entry.name, "job.json");
+    if (!lstatSync(jobPath, { throwIfNoEntry: false })?.isFile()) return;
+    const state = JSON.parse(readFileSync(jobPath, "utf8"));
+    const workerPid = state.workerPid ?? state.pid;
+    if (!Number.isSafeInteger(workerPid) || workerPid <= 0 || workerPid === process.pid || workerHasExited(workerPid)) return;
+    if (state.status !== "succeeded" && state.status !== "failed") {
+      if (process.platform === "win32") {
+        const result = spawnSync("taskkill.exe", ["/PID", String(workerPid), "/T", "/F"], {
+          encoding: "utf8", windowsHide: true, timeout: 5000,
+        });
+        if (result.error) throw result.error;
+        if (result.status !== 0 && !workerHasExited(workerPid)) {
+          throw new Error(`taskkill failed for worker ${workerPid} (${jobPath}): ${result.stderr || result.stdout || result.status}`);
+        }
+      } else {
+        try { process.kill(workerPid, "SIGTERM"); }
+        catch (error) { if (error.code !== "ESRCH") throw error; }
+      }
+    }
+    const deadline = Date.now() + 10_000;
+    while (!workerHasExited(workerPid)) {
+      if (Date.now() >= deadline) throw new Error(`timed out waiting for worker ${workerPid} to exit (${jobPath})`);
+      await new Promise(resolveWait => setTimeout(resolveWait, 25));
+    }
+  }));
+  rmSync(root, { recursive: true, force: true });
+}
+
+function workerHasExited(pid) {
+  try { process.kill(pid, 0); return false; }
+  catch (error) { if (error.code === "ESRCH") return true; throw error; }
+}
+
 function git(repo, args) {
   const result = spawnSync("git", args, { cwd: repo, encoding: "utf8" }); assert.equal(result.status, 0, result.stderr); return result.stdout.trim();
 }

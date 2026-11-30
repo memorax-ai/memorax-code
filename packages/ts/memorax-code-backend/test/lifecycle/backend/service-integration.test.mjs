@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { mkdtemp, readFile, realpath, rm, stat } from "node:fs/promises";
+import { mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { runBackendStatus } from "../../../dist/lifecycle/backend/status.js";
 import { backendServiceLogs, isProcessAlive, readBackendToken, startBackendService, stopBackendService, writeBackendToken } from "../../../dist/lifecycle/backend/service.js";
 import { freePort, listen } from "../../support/helpers.mjs";
@@ -37,6 +38,32 @@ test("Backend service manager can start, report logs, and stop a local Backend",
   } finally {
     const stopped = await stopBackendService({ home, port, timeoutMs: 5000 });
     assert.equal(stopped.ok, true);
+  }
+});
+
+test("the detached Backend starts without any one-shot Hook recovery environment", { timeout: 15_000 }, async () => {
+  const home = await mkdtemp(join(tmpdir(), "memorax-code-service-recovery-env-"));
+  const port = await freePort();
+  const observed = join(home, "observed.json");
+  const probe = join(home, "observe-service.mjs");
+  const markers = ["MEMORAX_CODE_HOOK_RECOVERY_CLIENT", "MEMORAX_CODE_DSH_ADAPTER_RECOVERY", "MEMORAX_CODE_DSH_ADAPTER_EXPECTED_REVISION"];
+  const previous = markers.map(key => process.env[key]);
+  try {
+    await writeFile(probe, 'import { writeFileSync } from "node:fs";\n'
+      + 'writeFileSync(' + JSON.stringify(observed) + ', JSON.stringify(' + JSON.stringify(markers) + '.map(key => Object.hasOwn(process.env, key))));\n');
+    [process.env[markers[0]], process.env[markers[1]], process.env[markers[2]]] = ["codex", "1", "fixture-revision"];
+    const started = await startBackendService({ home, port, timeoutMs: 5000 }, {
+      spawnProcess: (command, args, options) => spawn(command, args, {
+        ...options, env: { ...options.env, NODE_OPTIONS: "--import=" + pathToFileURL(probe).href },
+      }),
+    });
+    assert.equal(started.ok, true, started.error);
+    assert.deepEqual(JSON.parse(await readFile(observed, "utf8")), [false, false, false]);
+  } finally {
+    markers.forEach((key, index) => restoreEnv(key, previous[index]));
+    const stopped = await stopBackendService({ home, port, timeoutMs: 5000 });
+    assert.equal(stopped.ok, true, stopped.error);
+    await rm(home, { recursive: true, force: true });
   }
 });
 

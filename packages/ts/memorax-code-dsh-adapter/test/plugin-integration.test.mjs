@@ -65,6 +65,7 @@ test("records once and writes the exact durable top-level DSH Turn", async () =>
     backendClient,
     createUserMessage: createDshUserMessage,
     defer: (callback) => deferred.push(callback),
+    memoraxCodeHome: "/memorax-home ",
     loadPersonalContext: async (input) => {
       personalContextCalls.push(input);
       return {
@@ -127,7 +128,7 @@ test("records once and writes the exact durable top-level DSH Turn", async () =>
     triggers: ["cadence"],
   }]);
   assert.deepEqual(personalContextCalls, [{
-    memoraxCodeHome: "/memorax-home",
+    memoraxCodeHome: "/memorax-home ",
     includeProfile: true,
     includeProcedure: true,
   }]);

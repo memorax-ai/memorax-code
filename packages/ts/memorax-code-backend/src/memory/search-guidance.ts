@@ -125,10 +125,9 @@ export function createMemorySearchGuidanceRuntime(options: {
         || !referencesMatchCommand(current.references, command)) return unavailable;
       if (!currentAccount(current.scope)) { turns.clear(); return unavailable; }
       // Retransmitted or concurrent Hook calls share even a failed provider attempt.
-      current.evaluation ??= evaluateJevSearch({ currentPrompt: current.prompt,
+      const result = await (current.evaluation ??= evaluateJevSearch({ currentPrompt: current.prompt,
         ...(current.previousTurn ? { previousTurn: current.previousTurn } : {}),
-      }, { env: env(), fetchImpl: options.fetchImpl });
-      const result = await current.evaluation;
+      }, { env: env(), fetchImpl: options.fetchImpl }));
       if (!configured().ok || turns.get(key) !== current || !currentAccount(current.scope)) return unavailable;
       return result;
     },

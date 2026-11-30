@@ -1,6 +1,6 @@
 import { strict as assert } from "node:assert";
 import { existsSync } from "node:fs";
-import { mkdir, readFile, stat, symlink, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -105,6 +105,10 @@ test("Repo Memory agent ownership protects user definitions and detects edits", 
 
   const managed = await fixture(t);
   const agentPath = join(managed.qoderHome, "agents", "memorax-repo-memory.md");
+  await rm(agentPath);
+  const missingAgent = await readQoderAdapterStatus(managed.options);
+  assert.equal(missingAgent.enabled, false);
+  assert.deepEqual(missingAgent.state, { enabled: true, installPending: false });
   await writeFile(agentPath, "User-edited agent.\n");
   assert.equal((await readQoderAdapterStatus(managed.options)).enabled, false);
   assert.equal((await enableQoderAdapter(managed.options)).reason, "agent_conflict");
@@ -207,7 +211,9 @@ test("pending installation authority can recover without duplicating native Hook
   const f = await fixture(t);
   const state = await json(f.installed.statePath);
   await writeFile(f.installed.statePath, JSON.stringify({ ...state, enabled: false, installPending: true, pendingSkillDigest: state.skillDigest }));
-  assert.equal((await readQoderAdapterStatus(f.options)).reason, "install_incomplete");
+  const pending = await readQoderAdapterStatus(f.options);
+  assert.equal(pending.reason, "install_incomplete");
+  assert.deepEqual(pending.state, { enabled: false, installPending: true });
   const repaired = await enableQoderAdapter(f.options);
   assert.equal(repaired.enabled, true);
   assert.equal((await json(repaired.statePath)).installPending, undefined);

@@ -77,6 +77,7 @@ test("Cursor installation owns only its Hook entries, shared Skill, and marked R
     assert.equal((await enableCursorAdapter(fixture.options)).changed, false);
     await rm(generationRoot, { recursive: true });
     await writeFile(installed.statePath, JSON.stringify({ ...state, enabled: false, installPending: true }));
+    assert.deepEqual((await readCursorAdapterStatus(fixture.options)).state, { enabled: false, installPending: true });
     assert.equal((await enableCursorAdapter(fixture.options)).enabled, true);
     await writeCursorRuntimeObservation({ memoraxCodeHome: fixture.options.memoraxCodeHome,
       cursorHome: fixture.options.cursorHome, runtimeDigest: state.runtimeDigest });
@@ -198,7 +199,9 @@ test("Cursor agent updates change immutable runtime identity and repair a missin
     assert.equal(await readFile(join(first.runtimeRoot, first.runtimeDigest, "agents", "memorax-repo-memory.md"), "utf8"), agentSource);
     assert.equal(await readFile(updated.repoMemoryAgentPath, "utf8"), nextSource);
     await rm(updated.repoMemoryAgentPath);
-    assert.equal((await readCursorAdapterStatus(fixture.options)).enabled, false);
+    const missingAgent = await readCursorAdapterStatus(fixture.options);
+    assert.equal(missingAgent.enabled, false);
+    assert.deepEqual(missingAgent.state, { enabled: true, installPending: false });
     assert.equal((await enableCursorAdapter(fixture.options)).enabled, true);
     assert.equal(await readFile(updated.repoMemoryAgentPath, "utf8"), nextSource);
   } finally { await fixture.close(); }
@@ -413,6 +416,23 @@ test("Cursor lifecycle waits for its cross-process lock before changing user con
     await Promise.allSettled([holder, install].filter(Boolean));
     await fixture.close();
   }
+});
+
+test("Cursor revokes the generation even when its Hook manifest cannot be cleaned", async (t) => {
+  const fixture = await createFixture();
+  t.after(() => rm(fixture.root, { recursive: true, force: true }));
+  const installed = await enableCursorAdapter(fixture.options);
+  assert.equal(installed.enabled, true);
+  const hooksPath = join(fixture.options.cursorHome, "hooks.json");
+  await writeFile(hooksPath, "{");
+  const result = await disableCursorAdapter(fixture.options);
+  assert.equal(result.ok, false);
+  assert.equal(result.action, "disable");
+  assert.equal(result.failure.stage, "config-parse");
+  const state = JSON.parse(await readFile(installed.statePath, "utf8"));
+  assert.equal(state.enabled, false);
+  assert.equal(Object.hasOwn(state, "installPending"), false);
+  assert.equal(await readFile(hooksPath, "utf8"), "{");
 });
 
 async function createFixture() {

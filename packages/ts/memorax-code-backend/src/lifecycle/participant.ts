@@ -40,6 +40,8 @@ export type AdapterReport = {
   state?: {
     version?: number;
     enabled?: boolean;
+    installPending?: boolean;
+    unreadable?: boolean;
     integration?: string;
     backendUrl?: string;
   };
@@ -96,6 +98,29 @@ export type AdapterPluginLifecycleReport = {
   installPath?: string;
 };
 
+export type AdapterRemovalReport = AdapterPluginLifecycleReport & {
+  action: string;
+  skipped?: boolean;
+};
+
+export type ClientPluginRemovalOptions = {
+  memoraxCodeHome?: string;
+  homeDir?: string;
+  codexHome?: string;
+  claudeHome?: string;
+  dshHome?: string;
+  dshAdapterRoot?: string;
+  openCodeConfigDir?: string;
+  codeBuddyHome?: string;
+  workBuddyHome?: string;
+  traeHome?: string;
+  cursorHome?: string;
+  qoderHome?: string;
+  codexCommand?: string;
+  claudeCommand?: string;
+  dshCommand?: string;
+};
+
 export type AdapterLifecycleContext = Readonly<{
   argv: string[];
   serviceOptions: BackendServiceOptions;
@@ -107,7 +132,7 @@ export type AdapterLifecycleBackendContext = AdapterLifecycleContext & Readonly<
 
 // Mutating phases run under the caller's Backend lifecycle lock; participant
 // locks, when needed, are acquired inside it.
-export type AdapterLifecycleParticipant<RemoveReport> = Readonly<{
+export type AdapterLifecycleParticipant<RemoveReport, PackageRemoveReport = RemoveReport> = Readonly<{
   status(context: AdapterLifecycleBackendContext): Promise<AdapterReport>;
   // Native installation may already enable Hooks; this is not a pure staging phase.
   prepareEnable(context: AdapterLifecycleBackendContext): Promise<AdapterReport>;
@@ -118,4 +143,7 @@ export type AdapterLifecycleParticipant<RemoveReport> = Readonly<{
   quiesce?(context: AdapterLifecycleContext): Promise<AdapterReport>;
   disable(context: AdapterLifecycleContext): Promise<AdapterReport>;
   remove(context: AdapterLifecycleContext): Promise<RemoveReport>;
+  packageRemovalAction: string;
+  // Capture native code and recorded homes while the package still exists.
+  prepareRemove(options: ClientPluginRemovalOptions): Promise<() => Promise<PackageRemoveReport>>;
 }>;

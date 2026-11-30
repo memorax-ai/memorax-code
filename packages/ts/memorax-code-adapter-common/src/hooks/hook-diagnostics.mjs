@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { nonBlankPath } from "../runtime-record.mjs";
+import { isWireClientId } from "../clients/client-descriptors.mjs";
 import { writeDiagnosticRecord } from "../diagnostic-record.mjs";
 
 const FAILURES = {
@@ -15,7 +17,6 @@ const FAILURES = {
   HOOK_BACKEND_REQUEST_FAILED: ["request", "The Hook command could not receive a Backend response.", "Backend command acceptance could not be confirmed.", "Run memorax-code status. Do not repeat a writeback solely because its response was unavailable."],
   HOOK_BACKEND_HTTP_REJECTED: ["response", "The Backend returned an unsuccessful HTTP status for a Hook command.", "This Hook command did not complete successfully.", "Run memorax-code status and share this diagnostic if the rejection persists."],
 };
-const CLIENTS = new Set(["codex", "claude-code", "dsh", "opencode", "codebuddy", "workbuddy", "trae", "cursor", "qoder"]);
 const OPERATIONS = new Set(["hook.runtime", "hook.ensure-backend", "memory.turn-start", "memory.pre-compact", "memory.writeback"]);
 const SYSTEM_CODES = new Set(["ENOENT", "ENOEXEC", "EACCES", "EPERM", "ENOSPC", "EROFS", "ENOTDIR", "EISDIR", "EMFILE", "ENAMETOOLONG", "ECONNREFUSED", "ECONNRESET", "ENOTFOUND", "EAI_AGAIN", "ETIMEDOUT", "ERR_MODULE_NOT_FOUND", "MODULE_NOT_FOUND"]);
 
@@ -27,7 +28,8 @@ export function recordHookFailure({ memoraxCodeHome, client, input, operation, e
     const systemCode = [error?.code, error?.cause?.code].find((code) => SYSTEM_CODES.has(code));
     const sessionHash = identityHash(input?.sessionId ?? input?.session_id);
     const turnHash = identityHash(input?.turnId ?? input?.turn_id ?? input?.promptId ?? input?.prompt_id ?? input?.userMessageId);
-    return writeDiagnosticRecord(memoraxCodeHome ?? (process.env.MEMORAX_CODE_HOME?.trim() || join(homedir(), ".memorax-code")), {
+    const home = nonBlankPath(memoraxCodeHome) ?? nonBlankPath(process.env.MEMORAX_CODE_HOME) ?? join(homedir(), ".memorax-code");
+    return writeDiagnosticRecord(home, {
       source: "client-hook",
       operation,
       stage: errorCode === "HOOK_RUNTIME_FAILED" && ["input", "runtime-selection", "runtime-import"].includes(runtimeStage) ? runtimeStage : stage,
@@ -38,7 +40,7 @@ export function recordHookFailure({ memoraxCodeHome, client, input, operation, e
       version: typeof version === "string" && /^\d+\.\d+\.\d+(?:[-+][\w.-]+)?$/.test(version) ? version : "unknown",
       runtimeVersion: process.version,
       platform: process.platform,
-      ...(CLIENTS.has(client) ? { client } : {}),
+      ...(isWireClientId(client) ? { client } : {}),
       ...(sessionHash ? { sessionHash } : {}),
       ...(turnHash ? { turnHash } : {}),
       ...(systemCode ? { systemCode } : {}),

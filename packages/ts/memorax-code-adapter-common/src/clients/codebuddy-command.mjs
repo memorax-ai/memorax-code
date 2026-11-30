@@ -1,6 +1,7 @@
-import { accessSync, constants, existsSync, readFileSync } from "node:fs";
+import { constants } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve, win32 } from "node:path";
+import { commandPathAccessible, readPackageMetadata, stringValue } from "../package-command.mjs";
 
 const APP_NAMES = ["WorkBuddy.app", "CodeBuddy.app"];
 const BUNDLED_SEGMENTS = ["Contents", "Resources", "app.asar.unpacked", "cli", "bin", "codebuddy"];
@@ -58,13 +59,8 @@ export function isWorkBuddyBundledCommand(command) {
 }
 
 export function readCodeBuddyPackageMetadata(pluginRoot) {
-  if (!pluginRoot) return undefined;
-  try {
-    const metadata = JSON.parse(readFileSync(join(pluginRoot, ".memorax-code-package.json"), "utf8"));
-    return metadata?.version === 1 ? metadata : undefined;
-  } catch {
-    return undefined;
-  }
+  const metadata = readPackageMetadata(pluginRoot);
+  return metadata?.version === 1 ? metadata : undefined;
 }
 
 /** Resolve only the selected client's executable; GUI workers cannot assume a shell PATH. */
@@ -74,7 +70,7 @@ export function resolveHookCodeBuddyCommand({
   pluginRoot,
   homeDir = homedir(),
   platform = process.platform,
-  pathExists = commandPathExists,
+  pathExists = (command) => commandPathAccessible(command, platform === "win32" ? constants.F_OK : constants.X_OK),
 } = {}) {
   const metadata = readCodeBuddyPackageMetadata(stringValue(pluginRoot) ?? stringValue(env.CODEBUDDY_PLUGIN_ROOT));
   const metadataClient = codeBuddyMetadataClient(metadata, { env, platform });
@@ -89,14 +85,15 @@ export function resolveHookCodeBuddyCommand({
     : stringValue(env.MEMORAX_CODE_CODEBUDDY_COMMAND) ?? stringValue(env.CODEBUDDY_CLI_PATH);
   if (configured) return configured;
   if (selectedClient === "codebuddy") return "codebuddy";
-  const bundled = bundledCodeBuddyCommand({ env, homeDir, platform, pathExists });
+  const bundled = findBundledWorkBuddyCommand({ env, homeDir, platform, pathExists });
   if (bundled) return bundled;
   throw new Error("WorkBuddy runtime is unavailable; set MEMORAX_CODE_WORKBUDDY_COMMAND or WORKBUDDY_CODEBUDDY_PATH");
 }
 
-function bundledCodeBuddyCommand({ env, homeDir, platform, pathExists }) {
+export function findBundledWorkBuddyCommand({ env, homeDir, platform, pathExists, applicationRoots, windowsRoots }) {
   if (platform === "darwin") {
-    for (const root of [join(homeDir, "Applications"), "/Applications"]) {
+    const roots = applicationRoots === undefined ? [join(homeDir, "Applications"), "/Applications"] : applicationRoots;
+    for (const root of roots) {
       for (const appName of APP_NAMES) {
         const command = join(root, appName, ...BUNDLED_SEGMENTS);
         if (pathExists(command, platform)) return command;
@@ -104,19 +101,12 @@ function bundledCodeBuddyCommand({ env, homeDir, platform, pathExists }) {
     }
   }
   if (platform === "win32") {
-    const localAppData = stringValue(env.LOCALAPPDATA) ?? win32.join(homeDir, "AppData", "Local");
-    const programFiles = stringValue(env.ProgramFiles) ?? "C:\\Program Files";
-    const programFilesX86 = stringValue(env["ProgramFiles(x86)"]) ?? "C:\\Program Files (x86)";
-    for (const root of [
-      win32.join(localAppData, "Programs", "WorkBuddy"),
-      win32.join(localAppData, "Programs", "CodeBuddy"),
-      win32.join(localAppData, "WorkBuddy"),
-      win32.join(localAppData, "CodeBuddy"),
-      win32.join(programFiles, "WorkBuddy"),
-      win32.join(programFiles, "CodeBuddy"),
-      win32.join(programFilesX86, "WorkBuddy"),
-      win32.join(programFilesX86, "CodeBuddy"),
-    ]) {
+    const roots = windowsRoots === undefined ? workBuddyWindowsRoots(
+      stringValue(env.LOCALAPPDATA) ?? win32.join(homeDir, "AppData", "Local"),
+      stringValue(env.ProgramFiles),
+      stringValue(env["ProgramFiles(x86)"]),
+    ) : windowsRoots;
+    for (const root of roots) {
       for (const segments of WINDOWS_SEGMENTS) {
         const command = win32.join(root, ...segments);
         if (pathExists(command, platform)) return command;
@@ -126,17 +116,15 @@ function bundledCodeBuddyCommand({ env, homeDir, platform, pathExists }) {
   return undefined;
 }
 
-function commandPathExists(command, platform) {
-  if (!command.includes("/") && !command.includes("\\")) return true;
-  if (!existsSync(command)) return false;
-  try {
-    accessSync(command, platform === "win32" ? constants.F_OK : constants.X_OK);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-function stringValue(value) {
-  return typeof value === "string" && value.trim() ? value.trim() : undefined;
+export function workBuddyWindowsRoots(localAppData, programFiles = "C:\\Program Files", programFilesX86 = "C:\\Program Files (x86)") {
+  return [
+    win32.join(localAppData, "Programs", "WorkBuddy"),
+    win32.join(localAppData, "Programs", "CodeBuddy"),
+    win32.join(localAppData, "WorkBuddy"),
+    win32.join(localAppData, "CodeBuddy"),
+    win32.join(programFiles, "WorkBuddy"),
+    win32.join(programFiles, "CodeBuddy"),
+    win32.join(programFilesX86, "WorkBuddy"),
+    win32.join(programFilesX86, "CodeBuddy"),
+  ];
 }

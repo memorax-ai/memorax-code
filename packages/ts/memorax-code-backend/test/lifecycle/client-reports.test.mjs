@@ -4,6 +4,9 @@ import { diagnoseLifecycleReport, clientDeploymentDiagnosticLines } from "../../
 import assert from "node:assert/strict";
 import { readdir, readFile, mkdtemp, rm } from "node:fs/promises";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import ts from "typescript";
+import { CLIENT_DESCRIPTORS } from "../../../memorax-code-adapter-common/src/clients/client-descriptors.mjs";
 import {
   LIFECYCLE_CLIENTS,
   isAdapterReady,
@@ -34,6 +37,21 @@ function installedAdapter(client) {
     ...(client.hookKey ? { [client.hookKey]: { ok: true, status: "unverified", configured: true, runtimeObserved: false } } : {}),
   };
 }
+
+test("the declared client descriptor tuple matches each runtime identity and display name", () => {
+  const path = fileURLToPath(new URL("../../../memorax-code-adapter-common/src/clients/client-descriptors.d.mts", import.meta.url));
+  const program = ts.createProgram([path], { types: [], lib: ["lib.es5.d.ts"] });
+  const checker = program.getTypeChecker();
+  const source = program.getSourceFile(path);
+  const symbol = checker.getExportsOfModule(checker.getSymbolAtLocation(source))
+    .find((entry) => entry.name === "CLIENT_DESCRIPTORS");
+  const tuple = checker.getTypeOfSymbolAtLocation(symbol, source);
+  assert.ok(checker.isTupleType(tuple));
+  const rows = checker.getTypeArguments(tuple).map((row) => Object.fromEntries(row.getProperties().map((field) => [
+    field.name, checker.getTypeOfSymbolAtLocation(field, source).value,
+  ])));
+  assert.deepEqual(rows, CLIENT_DESCRIPTORS);
+});
 
 test("lifecycle client catalog covers every Backend client without duplicate report keys", async () => {
   assert.equal(new Set(LIFECYCLE_CLIENTS.map(({ reportKey }) => reportKey)).size, LIFECYCLE_CLIENTS.length);
@@ -148,6 +166,34 @@ test("Trae Global Hooks activation requirement is retained without becoming a re
   assert.equal(summary.runtimeObserved, false);
   assert.equal(raw.globalHooksActivationRequired, true);
   assert.equal(Object.hasOwn(raw, "activationRequired"), false);
+});
+
+test("status summary reports checked clients, readiness, and optional acceptance independently", async () => {
+  const { summarizeStatus } = await import("../../dist/lifecycle/client-reports.js");
+  const adapters = Object.fromEntries(clients.map((client) => [client.reportKey, installedAdapter(client)]));
+  adapters.claudeAdapter = { ok: true, installed: false };
+  adapters.dshAdapter = { ok: false, optional: true };
+  adapters.cursorAdapter.enabled = false;
+  adapters.traeAdapter.globalHooksActivationRequired = true;
+  const summary = summarizeStatus(true, adapters);
+  assert.equal(summary.version, 1);
+  assert.equal(summary.backendReady, true);
+  assert.equal(Object.hasOwn(summary, "managedClients"), false);
+  assert.deepEqual(Object.keys(summary.clients), clients.map(({ id }) => id));
+  for (const { id, reportKey } of clients) {
+    assert.deepEqual(summary.clients[id], {
+      ...summarizeAdapterReport(adapters[reportKey]), accepted: id !== "cursor", optionalUnavailable: id === "dsh",
+    });
+  }
+  assert.equal(summary.clients.claude.ready, false);
+  assert.equal(summary.clients.trae.activationRequired, true);
+  assert.equal(summary.clients.trae.hookStatus, "unverified");
+  assert.equal(summary.clients.trae.integration, "plugin");
+  const partial = summarizeStatus(false, { claudeAdapter: adapters.claudeAdapter, dshAdapter: { ok: false } });
+  assert.deepEqual(Object.keys(partial.clients), ["claude", "dsh"]);
+  assert.equal(partial.clients.claude.accepted, false);
+  assert.equal(partial.clients.dsh.accepted, false);
+  assert.equal(partial.clients.dsh.optionalUnavailable, false);
 });
 
 test("failed client deployments retain client identity without becoming Backend failures", async () => {

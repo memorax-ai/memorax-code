@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { nonBlankPath } from "../lib/memorax-code-adapter-common/src/runtime-record.mjs";
 import { unsupportedNodeVersionMessage } from "../lib/node-version.mjs";
 import { runNpmPreinstallPackageTransition } from "../lib/package-transition.mjs";
 import { reportUpdateFailure } from "../lib/update-diagnostics.mjs";
@@ -16,7 +17,7 @@ if (nodeVersionError) {
 
 const scriptDir = dirname(fileURLToPath(import.meta.url));
 const packageRoot = dirname(scriptDir);
-const memoraxCodeHome = process.env.MEMORAX_CODE_HOME?.trim() || join(homedir(), ".memorax-code");
+const memoraxCodeHome = nonBlankPath(process.env.MEMORAX_CODE_HOME) ?? join(homedir(), ".memorax-code");
 
 try {
   const result = runNpmPreinstallPackageTransition({

@@ -3,11 +3,13 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawn, spawnSync } from "node:child_process";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
-import { buildPrompt, updatePrompt } from "../src/repo-memory/repo-memory-job-supervisor.mjs";
+import { buildPrompt, runRepoMemoryJob, updatePrompt } from "../src/repo-memory/repo-memory-job-supervisor.mjs";
 import {
   markerPathForRepo,
+  repoKeyForPath,
   repoMemoryJobsDir,
   startupLockPathForRepo,
 } from "../src/repo-memory/repo-memory-job-marker.mjs";
@@ -46,18 +48,19 @@ function runJobAsync(args, env = {}) {
 
 function tempRoot(t, prefix) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), prefix)));
-  t.after(() => {
+  t.after(async () => {
     const memoraxCodeHome = join(root, "memorax-code");
     const jobsDir = repoMemoryJobsDir(memoraxCodeHome);
     for (const entry of existsSync(jobsDir) ? readdirSync(jobsDir, { withFileTypes: true }) : []) {
       if (!entry.isDirectory() || entry.name === "in-progress") continue;
       const jobPath = join(jobsDir, entry.name, "job.json");
       const state = JSON.parse(readFileSync(jobPath, "utf8"));
-      if (state.status !== "succeeded" && state.status !== "failed") {
-        killAndWait(state.pid, jobPath);
-        if (process.platform === "win32") continue;
-      }
-      waitForMarkerAbsent(memoraxCodeHome, state.repo);
+      const workerPid = state.workerPid ?? state.pid;
+      const hasWorker = Number.isSafeInteger(workerPid) && workerPid > 0 && workerPid !== process.pid;
+      const terminate = hasWorker && state.status !== "succeeded" && state.status !== "failed";
+      if (terminate) killAndWait(workerPid, jobPath);
+      if (!terminate || process.platform !== "win32") waitForMarkerAbsent(memoraxCodeHome, state.repo);
+      if (hasWorker) await waitForWorkerExit(workerPid);
     }
     rmSync(root, { recursive: true, force: true });
   });
@@ -132,6 +135,40 @@ test("repo memory start and maintain reuse an active job before inspecting the b
   assert.equal(payload.job.alreadyRunning, true);
   assert.equal(payload.job.jobId, startedPayload.jobId);
   assert.equal(countJobDirs(memoraxCodeHome), 1);
+});
+
+test("repo memory startup rechecks an active legacy marker after command preparation", (t) => {
+  const root = tempRoot(t, "repo-memory-legacy-startup-");
+  const main = join(root, "main");
+  const repo = join(root, "linked");
+  const memoraxCodeHome = join(root, "memorax-code");
+  initRepo(main);
+  runGit(main, ["worktree", "add", "--detach", repo]);
+  writeMarker(memoraxCodeHome, repo, { startedAt: new Date(0).toISOString() });
+  const { markerPath, inProgressDir } = markerPathForRepo(memoraxCodeHome, repo);
+  const legacyKey = repoKeyForPath(repo);
+  const legacyPath = join(inProgressDir, `${legacyKey}.json`);
+  assert.notEqual(markerPath, legacyPath);
+  const shared = readFileSync(markerPath);
+  const legacy = JSON.stringify({ ...JSON.parse(shared), repoKey: legacyKey, jobId: "legacy-job", startedAt: new Date().toISOString() });
+  let preparations = 0;
+  const result = runRepoMemoryJob(["start", "--mode", "build", "--repo", repo], {
+    memoraxCodeHome, runner: "fixture",
+    validatorPath: fileURLToPath(new URL("./support/repo-memory-job-validator.mjs", import.meta.url)),
+    evaluateRepository: () => assert.fail("build does not evaluate maintenance"),
+    createCommand({ finalMessagePath }) {
+      // The optimistic read has completed. Make the legacy job visible before the startup lock is acquired.
+      preparations += 1;
+      writeFileSync(legacyPath, legacy);
+      return [process.execPath, fixtureRunner, repo, finalMessagePath];
+    },
+  });
+  assert.equal(preparations, 1);
+  assert.equal(result.alreadyRunning, true);
+  assert.equal(result.jobId, "legacy-job");
+  assert.equal(countJobDirs(memoraxCodeHome), 0);
+  assert.deepEqual(readFileSync(markerPath), shared);
+  assert.equal(readFileSync(legacyPath, "utf8"), legacy);
 });
 
 test("repo memory job launcher writes job state in MEMORAX_CODE_HOME", (t) => {
@@ -437,26 +474,37 @@ function writeMarker(memoraxCodeHome, repo, overrides = {}) {
   }, null, 2)}\n`);
 }
 
-function killMaybe(pid) {
-  try {
-    process.kill(pid);
-  } catch {
-    // Test cleanup only.
-  }
-}
-
 function killAndWait(pid, jobPath) {
   if (process.platform === "win32") {
     // Forced termination cannot run the worker's SIGTERM finalizer on Windows.
     // Scheduling assertions are complete; terminate only this fixture's process tree.
-    const result = spawnSync("taskkill.exe", ["/PID", String(pid), "/T", "/F"], { encoding: "utf8", windowsHide: true });
-    assert.equal(result.status, 0, result.stderr || result.stdout);
+    const result = spawnSync("taskkill.exe", ["/PID", String(pid), "/T", "/F"], { encoding: "utf8", windowsHide: true, timeout: 10_000 });
+    if (result.error) throw result.error;
+    if (result.status !== 0 && !workerExited(pid)) assert.fail(result.stderr || result.stdout || `taskkill failed for worker ${pid}`);
     return;
   }
-  killMaybe(pid);
+  try { process.kill(pid, "SIGTERM"); } catch (error) {
+    if (error.code !== "ESRCH") throw error;
+  }
   const state = waitForTerminal(jobPath);
   assert.equal(state.status, "failed");
   assert.equal(state.failureReason, "worker_interrupted");
+}
+
+function workerExited(pid) {
+  try { process.kill(pid, 0); } catch (error) {
+    if (error.code === "ESRCH") return true;
+    throw error;
+  }
+  return false;
+}
+
+async function waitForWorkerExit(pid) {
+  const deadline = Date.now() + 10_000;
+  while (!workerExited(pid)) {
+    if (Date.now() >= deadline) throw new Error(`timed out waiting for repo memory worker ${pid} to exit`);
+    await delay(25);
+  }
 }
 
 function waitForTerminal(jobPath, timeoutMs = 10_000) {

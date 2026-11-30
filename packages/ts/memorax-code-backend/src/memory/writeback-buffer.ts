@@ -11,10 +11,11 @@ import {
   type RepositoryMemoryScope,
 } from "../repository/scope.js";
 import type { TraceContext } from "../trace/context.js";
+import type { MemoryHookClient } from "./hook-command.js";
 
 export type MemoryWritebackBufferDecision = {
   contentType?: "auto" | "code" | "dialogue";
-  client: "codex" | "claude-code" | "opencode" | "dsh" | "codebuddy" | "workbuddy" | "trae" | "cursor" | "qoder";
+  client: MemoryHookClient;
   sessionKey: string;
   idempotencyKey: string;
   messages: WritebackMessage[];

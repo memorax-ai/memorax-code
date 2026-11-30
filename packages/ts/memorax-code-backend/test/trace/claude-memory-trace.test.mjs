@@ -334,9 +334,10 @@ test("Claude current-turn state is isolated and closes without changing Codex st
       now: () => new Date("2026-07-24T00:00:02.000Z"),
     });
     assert.equal(current.ok, true);
+    assert.equal(current.source, "session");
     assert.equal(current.traceContext.client, "claude");
     assert.equal(current.traceContext.turnId, context.turnId);
-    assert.deepEqual(await readCurrentCodexTurn({ memoraxCodeHome: root }), { ok: false, reason: "missing" });
+    assert.deepEqual(await readCurrentCodexTurn({ memoraxCodeHome: root }), { ok: false, reason: "missing", source: "global" });
 
     assert.deepEqual(await markCurrentClaudeTurnOutcome(context, "completed", { memoraxCodeHome: root }), {
       updated: true,
@@ -348,6 +349,7 @@ test("Claude current-turn state is isolated and closes without changing Codex st
     }), {
       ok: false,
       reason: "closed",
+      source: "session",
       outcome: "completed",
     });
   } finally {

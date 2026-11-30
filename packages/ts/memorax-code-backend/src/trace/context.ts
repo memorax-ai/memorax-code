@@ -1,8 +1,9 @@
+import { CLIENT_DESCRIPTORS, type ClientDescriptor } from "../../../memorax-code-adapter-common/src/clients/client-descriptors.mjs";
 import {
   memoryProjectFromUnknown,
   resolveMemoryProject,
   type MemoryProjectIdentity,
-} from "../memory/project.js";
+} from "./project.js";
 
 export type TraceContextOrigin =
   | "codex-hook-body"
@@ -18,7 +19,7 @@ export type TraceContextOrigin =
   | "qoder-hook-body"
   | "current-turn-file"
   | "manual";
-export type TraceClient = "codex" | "claude" | "dsh" | "opencode" | "codebuddy" | "workbuddy" | "trae" | "cursor" | "qoder";
+export type TraceClient = ClientDescriptor["traceClientId"];
 
 export type TraceRelatedTurn = Readonly<{
   turnId?: string;
@@ -45,6 +46,13 @@ export type TraceContext = Readonly<{
 }>;
 
 export function traceContextFromHookBody(
+  body: unknown,
+  capturedAt = new Date().toISOString(),
+): TraceContext | undefined {
+  return traceContextFromCodexHookBody(body, capturedAt);
+}
+
+function traceContextFromCodexHookBody(
   body: unknown,
   capturedAt = new Date().toISOString(),
 ): TraceContext | undefined {
@@ -216,6 +224,18 @@ export function traceContextFromDshSessionEventLog(
   return traceContextFromDshBody(body, "dsh-session-event-log", capturedAt);
 }
 
+// DSH derives its trace context from the particular Cordis event.
+export const TRACE_HOOK_BODY_PARSERS = {
+  codex: traceContextFromCodexHookBody,
+  claude: traceContextFromClaudeHookBody,
+  opencode: traceContextFromOpenCodeHookBody,
+  codebuddy: traceContextFromCodeBuddyHookBody,
+  workbuddy: traceContextFromCodeBuddyHookBody,
+  trae: traceContextFromTraeHookBody,
+  cursor: traceContextFromCursorHookBody,
+  qoder: traceContextFromQoderHookBody,
+} satisfies Record<Exclude<TraceClient, "dsh">, typeof traceContextFromCodexHookBody>;
+
 export function traceContextFromCurrentTurnRecord(
   value: unknown,
 ): TraceContext | undefined {
@@ -277,15 +297,7 @@ function pruneRecord<T extends Record<string, unknown>>(value: T): T {
 }
 
 export function isTraceClient(value: unknown): value is TraceClient {
-  return value === "codex"
-    || value === "claude"
-    || value === "dsh"
-    || value === "opencode"
-    || value === "codebuddy"
-    || value === "workbuddy"
-    || value === "trae"
-    || value === "cursor"
-    || value === "qoder";
+  return CLIENT_DESCRIPTORS.some(({ traceClientId }) => traceClientId === value);
 }
 
 function traceContextFromDshBody(

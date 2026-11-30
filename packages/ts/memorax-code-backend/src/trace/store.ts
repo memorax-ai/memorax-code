@@ -1,12 +1,6 @@
-import { createHash } from "node:crypto";
-import { mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
-import { join } from "node:path";
-import type {
-  ClaudeTurnActivity,
-  ClaudeTurnTokenUsage,
-} from "../clients/claude/transcript-turn.js";
-import type { CodexTurnActivity, CodexTurnTokenUsage } from "../clients/codex/rollout-turn.js";
-import type { CodeBuddyActivity } from "../clients/codebuddy/jsonl-history.js";
+import { createHash, randomUUID } from "node:crypto";
+import { constants, mkdir, open, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
+import { isAbsolute, join } from "node:path";
 import {
   TRACE_CLEANUP_DEBOUNCE_MS,
   TRACE_CURRENT_TURN_TTL_MS,
@@ -24,13 +18,36 @@ import {
   type TraceRelatedTurn,
 } from "./context.js";
 import { appendRepairingJsonl } from "../shared/jsonl-append.js";
+import { setTraceCacheEntry } from "./cache.js";
 
 export type TraceTurnOutcome = "completed" | "interrupted";
 export type TraceCurrentTurnState = "open" | TraceTurnOutcome;
-export type CodexTurnOutcome = TraceTurnOutcome;
-export type CodexCurrentTurnState = TraceCurrentTurnState;
-export type TraceTurnActivity = CodexTurnActivity | ClaudeTurnActivity | CodeBuddyActivity;
-export type TraceTurnTokenUsage = CodexTurnTokenUsage | ClaudeTurnTokenUsage;
+
+export type TraceTurnActivity =
+  | Readonly<{ index: number; type: "memory_cli_search" | "memory_cli_add" }>
+  | Readonly<{ index: number; type: "repo_memory_operation"; operation: "repo-build" | "repo-read" | "repo-update" }>
+  | Readonly<{ kind: "tool"; name: string; input?: string; output?: string }>;
+
+export type TraceTurnTokenUsage = {
+  input_tokens: number;
+  output_tokens: number;
+} & ({
+  cached_input_tokens: number;
+  cache_write_input_tokens: number;
+  reasoning_output_tokens: number;
+  total_tokens: number;
+} | {
+  cache_creation_input_tokens: number;
+  cache_read_input_tokens: number;
+  cache_creation: {
+    ephemeral_1h_input_tokens: number;
+    ephemeral_5m_input_tokens: number;
+  };
+  server_tool_use: {
+    web_search_requests: number;
+    web_fetch_requests: number;
+  };
+});
 
 export type TraceEventInput = Readonly<{
   eventId?: string;
@@ -53,27 +70,30 @@ export type TraceEventInput = Readonly<{
   now?: () => Date;
 }>;
 
-export type CodexTraceEventInput = TraceEventInput;
-export type ClaudeTraceEventInput = TraceEventInput;
 export type TraceEventWriteResult =
   | { written: true; path: string }
   | { written: false; reason: string };
 
-export type TraceCurrentTurnOptions = Readonly<{
+type CurrentTurnOptions = Readonly<{
   memoraxCodeHome?: string;
   env?: Record<string, string | undefined>;
   config?: ClientTraceConfig;
-  client?: TraceClient;
   expectedSessionId?: string;
   allowStale?: boolean;
   now?: () => Date;
 }>;
 
-export type CodexCurrentTurnOptions = Omit<TraceCurrentTurnOptions, "client">;
-export type ClaudeCurrentTurnOptions = Omit<TraceCurrentTurnOptions, "client">;
-export type TraceCurrentTurnReadOptions = TraceCurrentTurnOptions & Readonly<{
-  client: TraceClient;
-}>;
+export type TraceCurrentTurnOptions = CurrentTurnOptions & { readonly client?: TraceClient };
+export type TraceCurrentTurnReadOptions = CurrentTurnOptions & { readonly client: TraceClient };
+
+type CurrentTurnSource = "session" | "global";
+type CurrentTurnReadFailure = {
+  ok: false;
+  source: CurrentTurnSource;
+  reason: "missing" | "unreadable" | "corrupt_json" | "invalid" | "stale" | "session_mismatch";
+};
+type CurrentTurnReadSuccess = { ok: true; source: CurrentTurnSource; traceContext: TraceContext };
+type CurrentTurnRecordResult = (CurrentTurnReadSuccess & { turnState: TraceCurrentTurnState }) | CurrentTurnReadFailure;
 
 export type TraceRetentionOptions = Readonly<{
   memoraxCodeHome?: string;
@@ -83,18 +103,7 @@ export type TraceRetentionOptions = Readonly<{
   now?: () => Date;
 }>;
 
-export type CodexTraceRetentionOptions = Omit<TraceRetentionOptions, "client">;
-export type ClaudeTraceRetentionOptions = Omit<TraceRetentionOptions, "client">;
-
-type ExistingTraceJson = Record<string, unknown> & {
-  created_at?: unknown;
-  updated_at?: unknown;
-  codex?: unknown;
-  claude?: unknown;
-  dsh?: unknown;
-  opencode?: unknown;
-};
-
+const MAX_TRACE_CACHE_PATHS = 128;
 const eventCounters = new Map<string, number>();
 const lastCleanupByRoot = new Map<string, number>();
 const currentTurnPathOperations = new Map<string, Promise<unknown>>();
@@ -144,33 +153,21 @@ async function recordTraceEventForClient(
 
   await writeTraceJson(paths.traceJson(traceContext.sessionId), traceContext, config, now);
   const explicitEventId = normalizedString(input.eventId)?.slice(0, 200);
-  const eventId = explicitEventId || nextEventId(sessionDir, now);
-  const event = buildTraceEvent(input, config, now, eventId);
-  const appended = await appendJsonlEvent(eventsPath, event, explicitEventId);
+  const appended = await appendJsonlEvent(eventsPath, input, config, now, explicitEventId);
   if (!appended) return { written: false, reason: "duplicate_event" };
   return { written: true, path: eventsPath };
 }
 
 export async function recordCodexTraceEvent(
-  input: CodexTraceEventInput,
+  input: TraceEventInput,
 ): Promise<TraceEventWriteResult> {
   return recordTraceEventForClient("codex", input);
 }
 
 export async function recordClaudeTraceEvent(
-  input: ClaudeTraceEventInput,
+  input: TraceEventInput,
 ): Promise<TraceEventWriteResult> {
   return recordTraceEventForClient("claude", input);
-}
-
-export type CodeBuddyTraceEventInput = TraceEventInput;
-export type CodeBuddyCurrentTurnOptions = Omit<TraceCurrentTurnOptions, "client">;
-export type CodeBuddyTurnOutcome = TraceTurnOutcome;
-
-export async function recordCodeBuddyTraceEvent(
-  input: CodeBuddyTraceEventInput,
-): Promise<TraceEventWriteResult> {
-  return recordTraceEventForClient("codebuddy", input);
 }
 
 export function traceTurnEventId(
@@ -214,93 +211,64 @@ export async function writeCurrentTraceTurn(
   }, null, 2)}\n`;
   await mkdir(paths.root, { recursive: true });
   await mkdir(paths.sessionDir(traceContext.sessionId), { recursive: true });
-  await Promise.all([
-    serializeCurrentTurnPath(paths.currentTurnPath, () => writeFile(paths.currentTurnPath, record, "utf8")),
-    serializeCurrentTurnPath(
-      paths.sessionCurrentTurnPath(traceContext.sessionId),
-      () => writeFile(paths.sessionCurrentTurnPath(traceContext.sessionId), record, "utf8"),
-    ),
-  ]);
+  await Promise.all([paths.currentTurnPath, paths.sessionCurrentTurnPath(traceContext.sessionId)].map((path) =>
+    serializeCurrentTurnPath(path, () => publishCurrentTurn(path, record)),
+  ));
   return { written: true };
 }
 
 export async function writeCurrentCodexTurn(
   traceContext: TraceContext | undefined,
-  options: CodexCurrentTurnOptions = {},
+  options: CurrentTurnOptions = {},
 ): Promise<{ written: true } | { written: false; reason: string }> {
   return writeCurrentTraceTurn(traceContext, { ...options, client: "codex" });
 }
 
 export async function writeCurrentClaudeTurn(
   traceContext: TraceContext | undefined,
-  options: ClaudeCurrentTurnOptions = {},
+  options: CurrentTurnOptions = {},
 ): Promise<{ written: true } | { written: false; reason: string }> {
   return writeCurrentTraceTurn(traceContext, { ...options, client: "claude" });
 }
 
 export async function readCurrentTraceTurn(
   options: TraceCurrentTurnReadOptions,
-): Promise<
-  | { ok: true; traceContext: TraceContext }
-  | { ok: false; reason: "missing" | "invalid" | "stale" | "session_mismatch" }
-> {
+): Promise<CurrentTurnReadSuccess | CurrentTurnReadFailure> {
   // Closed turns remain useful for later CLI correlation; reconciliation uses readOpenTraceTurn.
   const current = await readCurrentTraceTurnRecord(options);
   return current.ok
-    ? { ok: true, traceContext: current.traceContext }
+    ? { ok: true, source: current.source, traceContext: current.traceContext }
     : current;
 }
 
-export async function readCurrentCodexTurn(
-  options: CodexCurrentTurnOptions = {},
-): Promise<
-  | { ok: true; traceContext: TraceContext }
-  | { ok: false; reason: "missing" | "invalid" | "stale" | "session_mismatch" }
-> {
+export async function readCurrentCodexTurn(options: CurrentTurnOptions = {}) {
   return readCurrentTraceTurn({ ...options, client: "codex" });
 }
 
-export async function readCurrentClaudeTurn(
-  options: ClaudeCurrentTurnOptions = {},
-): Promise<
-  | { ok: true; traceContext: TraceContext }
-  | { ok: false; reason: "missing" | "invalid" | "stale" | "session_mismatch" }
-> {
+export async function readCurrentClaudeTurn(options: CurrentTurnOptions = {}) {
   return readCurrentTraceTurn({ ...options, client: "claude" });
 }
 
 export async function readOpenTraceTurn(
   options: TraceCurrentTurnReadOptions,
 ): Promise<
-  | { ok: true; traceContext: TraceContext }
-  | { ok: false; reason: "missing" | "invalid" | "stale" | "session_mismatch" }
-  | { ok: false; reason: "closed"; outcome: TraceTurnOutcome }
+  | CurrentTurnReadSuccess
+  | CurrentTurnReadFailure
+  | { ok: false; source: CurrentTurnSource; reason: "closed"; outcome: TraceTurnOutcome }
 > {
   const current = await readCurrentTraceTurnRecord(options);
   if (!current.ok) return current;
   if (current.turnState !== "open") {
-    return { ok: false, reason: "closed", outcome: current.turnState };
+    return { ok: false, source: current.source, reason: "closed", outcome: current.turnState };
   }
-  return { ok: true, traceContext: current.traceContext };
+  return { ok: true, source: current.source, traceContext: current.traceContext };
 }
 
-export async function readOpenCodexTurn(
-  options: CodexCurrentTurnOptions = {},
-): Promise<
-  | { ok: true; traceContext: TraceContext }
-  | { ok: false; reason: "missing" | "invalid" | "stale" | "session_mismatch" }
-  | { ok: false; reason: "closed"; outcome: CodexTurnOutcome }
-> {
+export async function readOpenCodexTurn(options: CurrentTurnOptions = {}) {
   return readOpenTraceTurn({ ...options, client: "codex" });
 }
 
-export async function readOpenClaudeTurn(
-  options: ClaudeCurrentTurnOptions = {},
-): Promise<
-  | { ok: true; traceContext: TraceContext }
-  | { ok: false; reason: "missing" | "invalid" | "stale" | "session_mismatch" }
-  | { ok: false; reason: "closed"; outcome: TraceTurnOutcome }
-> {
+export async function readOpenClaudeTurn(options: CurrentTurnOptions = {}) {
   return readOpenTraceTurn({ ...options, client: "claude" });
 }
 
@@ -332,8 +300,8 @@ export async function markCurrentTraceTurnOutcome(
 
 export async function markCurrentCodexTurnOutcome(
   traceContext: TraceContext | undefined,
-  outcome: CodexTurnOutcome,
-  options: CodexCurrentTurnOptions = {},
+  outcome: TraceTurnOutcome,
+  options: CurrentTurnOptions = {},
 ): Promise<{ updated: true } | { updated: false; reason: string }> {
   return markCurrentTraceTurnOutcome(traceContext, outcome, { ...options, client: "codex" });
 }
@@ -341,106 +309,76 @@ export async function markCurrentCodexTurnOutcome(
 export async function markCurrentClaudeTurnOutcome(
   traceContext: TraceContext | undefined,
   outcome: TraceTurnOutcome,
-  options: ClaudeCurrentTurnOptions = {},
+  options: CurrentTurnOptions = {},
 ): Promise<{ updated: true } | { updated: false; reason: string }> {
   return markCurrentTraceTurnOutcome(traceContext, outcome, { ...options, client: "claude" });
 }
 
 export async function writeCurrentCodeBuddyTurn(
   traceContext: TraceContext | undefined,
-  options: CodeBuddyCurrentTurnOptions = {},
+  options: CurrentTurnOptions = {},
 ): Promise<{ written: true } | { written: false; reason: string }> {
   return writeCurrentTraceTurn(traceContext, { ...options, client: "codebuddy" });
 }
 
 export async function markCurrentCodeBuddyTurnOutcome(
   traceContext: TraceContext | undefined,
-  outcome: CodeBuddyTurnOutcome,
-  options: CodeBuddyCurrentTurnOptions = {},
+  outcome: TraceTurnOutcome,
+  options: CurrentTurnOptions = {},
 ): Promise<{ updated: true } | { updated: false; reason: string }> {
   return markCurrentTraceTurnOutcome(traceContext, outcome, { ...options, client: "codebuddy" });
 }
 
 async function readCurrentTraceTurnRecord(
   options: TraceCurrentTurnReadOptions,
-): Promise<
-  | { ok: true; traceContext: TraceContext; turnState: TraceCurrentTurnState }
-  | { ok: false; reason: "missing" | "invalid" | "stale" | "session_mismatch" }
-> {
+): Promise<CurrentTurnRecordResult> {
   const client = options.client;
-  if (!isTraceClient(client)) return { ok: false, reason: "invalid" };
+  const expectedSessionId = normalizedString(options.expectedSessionId);
+  if (!isTraceClient(client)) return { ok: false, source: expectedSessionId ? "session" : "global", reason: "invalid" };
   const env = options.env ?? process.env;
   const memoraxCodeHome = options.memoraxCodeHome ?? memoraxCodeHomeForTrace(env);
   const paths = clientTracePaths(client, memoraxCodeHome);
   const now = options.now?.() ?? new Date();
-  const expectedSessionId = normalizedString(options.expectedSessionId);
-  if (expectedSessionId) {
-    const sessionCurrent = await readCurrentTraceTurnPath(
-      paths.sessionCurrentTurnPath(expectedSessionId),
-      now,
-      options.allowStale ?? false,
-      client,
-    );
-    if (sessionCurrent.ok) {
-      if (sessionCurrent.traceContext.sessionId !== expectedSessionId) {
-        return { ok: false, reason: "session_mismatch" };
-      }
-      return sessionCurrent;
-    }
-    if (sessionCurrent.reason !== "missing") return sessionCurrent;
-
-    // Global state can belong to another active session; only use it when the scoped file is absent and IDs match.
-    const globalCurrent = await readCurrentTraceTurnPath(
-      paths.currentTurnPath,
-      now,
-      options.allowStale ?? false,
-      client,
-    );
-    if (!globalCurrent.ok) return globalCurrent;
-    if (globalCurrent.traceContext.sessionId !== expectedSessionId) {
-      return { ok: false, reason: "session_mismatch" };
-    }
-    return globalCurrent;
+  let current = expectedSessionId
+    ? await readCurrentTraceTurnPath(paths.sessionCurrentTurnPath(expectedSessionId), "session", client)
+    : undefined;
+  if (!current || (!current.ok && current.reason === "missing")) {
+    current = await readCurrentTraceTurnPath(paths.currentTurnPath, "global", client);
   }
-
-  return await readCurrentTraceTurnPath(
-    paths.currentTurnPath,
-    now,
-    options.allowStale ?? false,
-    client,
-  );
+  if (!current.ok) return current;
+  if (expectedSessionId && current.traceContext.sessionId !== expectedSessionId) {
+    return { ok: false, source: current.source, reason: "session_mismatch" };
+  }
+  if (!options.allowStale && now.getTime() - Date.parse(current.traceContext.capturedAt) > TRACE_CURRENT_TURN_TTL_MS) {
+    return { ok: false, source: current.source, reason: "stale" };
+  }
+  return current;
 }
 
 async function readCurrentTraceTurnPath(
   path: string,
-  now: Date,
-  allowStale: boolean,
+  source: CurrentTurnSource,
   expectedClient: TraceClient,
-): Promise<
-  | { ok: true; traceContext: TraceContext; turnState: TraceCurrentTurnState }
-  | { ok: false; reason: "missing" | "invalid" | "stale" }
-> {
+): Promise<CurrentTurnRecordResult> {
+  let content: string;
+  try {
+    content = await readFile(path, "utf8");
+  } catch (error) {
+    return { ok: false, source, reason: isNodeErrorCode(error, "ENOENT") ? "missing" : "unreadable" };
+  }
   let raw: unknown;
   try {
-    raw = JSON.parse(await readFile(path, "utf8"));
+    raw = JSON.parse(content);
   } catch {
-    return { ok: false, reason: "missing" };
+    return { ok: false, source, reason: "corrupt_json" };
   }
-  if (!isRecord(raw) || raw.schema_version !== "1" || !isRecord(raw.trace)) {
-    return { ok: false, reason: "invalid" };
+  if (!hasValidCurrentTurnTrace(raw)) {
+    return { ok: false, source, reason: "invalid" };
   }
   const traceContext = traceContextFromCurrentTurnRecord(raw);
-  if (!traceContext || traceContext.client !== expectedClient) return { ok: false, reason: "invalid" };
-  if (!allowStale && now.getTime() - Date.parse(traceContext.capturedAt) > TRACE_CURRENT_TURN_TTL_MS) {
-    return { ok: false, reason: "stale" };
-  }
   const turnState = currentTurnState(raw);
-  if (!turnState) return { ok: false, reason: "invalid" };
-  return {
-    ok: true,
-    traceContext,
-    turnState,
-  };
+  if (!traceContext || traceContext.client !== expectedClient || !turnState) return { ok: false, source, reason: "invalid" };
+  return { ok: true, source, traceContext, turnState };
 }
 
 async function markCurrentTraceTurnPath(
@@ -455,7 +393,7 @@ async function markCurrentTraceTurnPath(
     } catch {
       return false;
     }
-    if (!isRecord(raw) || raw.schema_version !== "1" || !isRecord(raw.trace)) return false;
+    if (!hasValidCurrentTurnTrace(raw)) return false;
     const current = traceContextFromCurrentTurnRecord(raw);
     if (
       !current
@@ -465,12 +403,56 @@ async function markCurrentTraceTurnPath(
     ) {
       return false;
     }
-    await writeFile(path, `${JSON.stringify({
+    await publishCurrentTurn(path, `${JSON.stringify({
       ...raw,
       turn_state: outcome,
-    }, null, 2)}\n`, "utf8");
+    }, null, 2)}\n`);
     return true;
   });
+}
+
+async function publishCurrentTurn(path: string, record: string): Promise<void> {
+  const temporary = `${path}.${process.pid}.${randomUUID()}.tmp`;
+  const handle = await open(temporary, "wx", 0o600);
+  try {
+    try {
+      await handle.writeFile(record, "utf8");
+    } finally {
+      await handle.close();
+    }
+    // A directory may allow replacement while the current file denies writes. Check without truncating it.
+    const existing = await open(path, constants.O_WRONLY | constants.O_NONBLOCK).catch((error: unknown) => {
+      if (!isNodeErrorCode(error, "ENOENT")) throw error;
+      return undefined;
+    });
+    await existing?.close();
+    await rename(temporary, path);
+  } catch (error) {
+    await rm(temporary, { force: true });
+    throw error;
+  }
+}
+
+function hasValidCurrentTurnTrace(record: unknown): record is Record<string, unknown> {
+  if (!isRecord(record) || record.schema_version !== "1" || !isRecord(record.trace)) return false;
+  if ("cwd" in record.trace) {
+    const rawCwd = record.trace.cwd;
+    if (typeof rawCwd !== "string" || !rawCwd.trim() || rawCwd.includes("\0") || !isAbsolute(rawCwd)) return false;
+  }
+  // Supplied scope and identity fields must be usable, including under legacy spellings.
+  for (const names of [
+    ["workspace_kind", "workspaceKind"], ["session_id", "sessionId"],
+    ["turn_id", "turnId"], ["captured_at", "capturedAt"],
+  ]) {
+    let previous: string | undefined;
+    for (const name of names) {
+      if (!(name in record.trace)) continue;
+      const value = normalizedString(record.trace[name]);
+      if (!value || (previous !== undefined && previous !== value)) return false;
+      previous = value;
+    }
+  }
+  return true;
 }
 
 function currentTurnState(value: unknown): TraceCurrentTurnState | undefined {
@@ -507,13 +489,13 @@ export async function pruneExpiredTraceSessionsForClient(
 }
 
 export async function pruneExpiredCodexTraceSessions(
-  options: CodexTraceRetentionOptions = {},
+  options: Omit<TraceRetentionOptions, "client"> = {},
 ): Promise<void> {
   return pruneExpiredTraceSessionsForClient({ ...options, client: "codex" });
 }
 
 export async function pruneExpiredClaudeTraceSessions(
-  options: ClaudeTraceRetentionOptions = {},
+  options: Omit<TraceRetentionOptions, "client"> = {},
 ): Promise<void> {
   return pruneExpiredTraceSessionsForClient({ ...options, client: "claude" });
 }
@@ -616,10 +598,10 @@ async function writeTraceJson(path: string, context: TraceContext, config: Clien
   await writeFile(path, `${JSON.stringify(trace, null, 2)}\n`, "utf8");
 }
 
-async function readExistingTraceJson(path: string): Promise<ExistingTraceJson | undefined> {
+async function readExistingTraceJson(path: string): Promise<Record<string, unknown> | undefined> {
   try {
-    const value = JSON.parse(await readFile(path, "utf8"));
-    return isRecord(value) ? value as ExistingTraceJson : undefined;
+    const value: unknown = JSON.parse(await readFile(path, "utf8"));
+    return isRecord(value) ? value : undefined;
   } catch {
     return undefined;
   }
@@ -636,7 +618,7 @@ async function pruneExpiredTraceSessions(
     if (now.getTime() - lastCleanup < TRACE_CLEANUP_DEBOUNCE_MS) return;
     if (await hasFreshCleanupMarker(root, now)) return;
   }
-  lastCleanupByRoot.set(root, now.getTime());
+  setTraceCacheEntry(lastCleanupByRoot, root, now.getTime(), MAX_TRACE_CACHE_PATHS);
   const sessionsRoot = join(root, "sessions");
   let entries: string[];
   try {
@@ -653,7 +635,9 @@ async function pruneExpiredTraceSessions(
       const activityMs = await sessionActivityMs(path, info.mtimeMs);
       if (activityMs < cutoff) {
         await rm(path, { recursive: true, force: true });
-        eventIdsByPath.delete(join(path, "events.jsonl"));
+        const eventsPath = join(path, "events.jsonl");
+        eventCounters.delete(eventsPath);
+        eventIdsByPath.delete(eventsPath);
       }
     } catch {
       // Ignore cleanup races.
@@ -684,7 +668,7 @@ async function writeMaxFileWarningEvent(input: {
     if (isNodeErrorCode(error, "EEXIST")) return;
     return;
   }
-  const event = buildTraceEvent({
+  await appendJsonlEvent(input.eventsPath, {
     ...input.input,
     type: "trace_warning",
     source: "trace-store",
@@ -693,21 +677,25 @@ async function writeMaxFileWarningEvent(input: {
     request: undefined,
     response: { reason: "max_file_bytes", max_file_bytes: input.config.maxFileBytes },
     error: undefined,
-  }, input.config, input.now, nextEventId(input.sessionDir, input.now));
-  await appendJsonlEvent(input.eventsPath, event);
+  }, input.config, input.now);
 }
 
 async function appendJsonlEvent(
   path: string,
-  event: Record<string, unknown>,
+  input: TraceEventInput,
+  config: ClientTraceConfig,
+  now: Date,
   explicitEventId?: string,
 ): Promise<boolean> {
   return await serializeTraceEventPath(path, async () => {
     const knownEventIds = await traceEventIds(path);
-    if (explicitEventId && knownEventIds.has(explicitEventId)) return false;
+    // A clipped ID may end in whitespace. Disk rehydration trims legacy IDs.
+    const explicitKey = explicitEventId?.trimEnd();
+    if (explicitKey && knownEventIds.has(explicitKey)) return false;
+    const eventId = explicitEventId ?? nextEventId(path, now, knownEventIds);
+    const event = buildTraceEvent(input, config, now, eventId);
     await appendRepairingJsonl(path, `${JSON.stringify(event)}\n`);
-    const eventId = normalizedString(event.event_id);
-    if (eventId) knownEventIds.add(eventId);
+    knownEventIds.add(explicitKey ?? eventId);
     return true;
   });
 }
@@ -719,9 +707,8 @@ async function traceEventIds(path: string): Promise<Set<string>> {
   let text = "";
   try {
     text = await readFile(path, "utf8");
-  } catch {
-    eventIdsByPath.set(path, eventIds);
-    return eventIds;
+  } catch (error) {
+    if (!isNodeErrorCode(error, "ENOENT")) throw error;
   }
   for (const line of text.split(/\r?\n/)) {
     if (!line.trim()) continue;
@@ -734,7 +721,7 @@ async function traceEventIds(path: string): Promise<Set<string>> {
       // appendRepairingJsonl owns incomplete-tail recovery.
     }
   }
-  eventIdsByPath.set(path, eventIds);
+  setTraceCacheEntry(eventIdsByPath, path, eventIds, MAX_TRACE_CACHE_PATHS);
   return eventIds;
 }
 
@@ -782,10 +769,12 @@ async function sessionActivityMs(sessionDir: string, fallbackMs: number): Promis
   return Math.max(...candidates);
 }
 
-function nextEventId(sessionKey: string, now: Date): string {
-  const counter = (eventCounters.get(sessionKey) ?? 0) + 1;
-  eventCounters.set(sessionKey, counter);
-  return `evt_${now.getTime()}_${counter}`;
+function nextEventId(path: string, now: Date, knownEventIds: ReadonlySet<string>): string {
+  const prefix = `evt_${now.getTime()}_`;
+  let counter = (eventCounters.get(path) ?? 0) + 1;
+  while (knownEventIds.has(`${prefix}${counter}`)) counter++;
+  setTraceCacheEntry(eventCounters, path, counter, MAX_TRACE_CACHE_PATHS);
+  return `${prefix}${counter}`;
 }
 
 function hashText(value: string): string {

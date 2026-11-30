@@ -23,29 +23,7 @@ import {
   withJsonFileLockAsync,
 } from "../src/config-utils.mjs";
 
-const configUtilsSourceUrl = new URL(
-  "../src/config-utils.mjs",
-  import.meta.url,
-);
-const configUtilsUrl = configUtilsSourceUrl.href;
-const configUtilsDeclarationUrl = new URL(
-  "../src/config-utils.d.mts",
-  import.meta.url,
-);
-
-test("config-utils declaration covers every JavaScript function export", async () => {
-  const [source, declaration] = await Promise.all([
-    readFile(configUtilsSourceUrl, "utf8"),
-    readFile(configUtilsDeclarationUrl, "utf8"),
-  ]);
-  const exportedFunctions = [...source.matchAll(
-    /^export (?:async )?function ([A-Za-z0-9_]+)/gm,
-  )].map((match) => match[1]);
-
-  for (const name of exportedFunctions) {
-    assert.match(declaration, new RegExp(`export function ${name}\\b`));
-  }
-});
+const configUtilsUrl = new URL("../src/config-utils.mjs", import.meta.url).href;
 
 test("JSON state lock wait is bounded and releases the owning lock", async () => {
   const root = await mkdtemp(join(tmpdir(), "memorax-code-json-lock-bounded-"));

@@ -5,15 +5,14 @@ import { tmpdir } from "node:os";
 import { basename, delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
+import { stageAdapterCommon } from "./support/stage-package-fixture.mjs";
 
 const packageRoot = dirname(dirname(fileURLToPath(import.meta.url)));
 
 async function createPackageFixture(version) {
   const root = await mkdtemp(join(tmpdir(), "memorax-code-update-test-"));
-  const commonRoot = join(packageRoot, "..", "..", "ts", "memorax-code-adapter-common", "src");
   await mkdir(join(root, "bin"), { recursive: true });
   await mkdir(join(root, "lib"), { recursive: true });
-  await mkdir(join(root, "lib", "memorax-code-adapter-common", "src"), { recursive: true });
   await cp(join(packageRoot, "bin", "memorax-code.mjs"), join(root, "bin", "memorax-code.mjs"));
   for (const name of ["automatic-update", "package-update", "package-transition"]) {
     await cp(join(packageRoot, "lib", name + ".mjs"), join(root, "lib", name + ".mjs"));
@@ -23,20 +22,7 @@ async function createPackageFixture(version) {
   await cp(join(packageRoot, "lib", "client-hook-runtime.mjs"), join(root, "lib", "client-hook-runtime.mjs"));
   await cp(join(packageRoot, "lib", "node-version.mjs"), join(root, "lib", "node-version.mjs"));
   await cp(join(packageRoot, "lib", "npm-invocation.mjs"), join(root, "lib", "npm-invocation.mjs"));
-  for (const name of [
-    "clients/codebuddy-command.mjs",
-    "config-utils.mjs", "diagnostic-record.mjs", "deployment-failure.mjs",
-    "automatic-update-state.mjs",
-    "runtime-record.mjs",
-    "windows-directory-retry.mjs",
-    "package-recovery.mjs",
-    "setup-completion.mjs",
-    "memorax-code-config-file.mjs", "jev-config-defaults.mjs",
-  ]) {
-    const target = join(root, "lib", "memorax-code-adapter-common", "src", name);
-    await mkdir(dirname(target), { recursive: true });
-    await cp(join(commonRoot, name), target);
-  }
+  await stageAdapterCommon(root);
   await cp(join(packageRoot, "..", "..", "ts", "memorax-code-backend", "node_modules", "smol-toml"), join(root, "node_modules", "smol-toml"), { recursive: true });
   await cp(join(packageRoot, "lib", "run-entrypoint.mjs"), join(root, "lib", "run-entrypoint.mjs"));
   await cp(join(packageRoot, "lib", "setup-api-key-input.mjs"), join(root, "lib", "setup-api-key-input.mjs"));
@@ -121,7 +107,7 @@ test("memorax-code update resolves argument and environment homes before npm cha
   const fakeBin = join(root, "fake-bin");
   const capturePath = join(root, "npm-invocation.json");
   const userHome = join(root, "user-home");
-  const relativeHome = "./custom memorax-code home";
+  const relativeHome = "./custom = memorax-code home ";
   const memoraxCodeHome = join(root, relativeHome);
   try {
     await mkdir(fakeBin, { recursive: true });
@@ -145,6 +131,10 @@ test("memorax-code update resolves argument and environment homes before npm cha
 
     for (const [args, envHome] of [
       [["--home", relativeHome], join(root, "wrong-home")],
+      [["--home", relativeHome, "--home=other"], join(root, "wrong-home")],
+      [["--home=other", "--home", relativeHome], join(root, "wrong-home")],
+      [["--home", relativeHome, "--home", "other"], join(root, "wrong-home")],
+      [[`--home=${relativeHome}`, "--home=other"], join(root, "wrong-home")],
       [[], relativeHome],
     ]) {
       const result = spawnSync(
@@ -271,9 +261,15 @@ test("manual and automatic npm failures reuse their lifecycle hook diagnostic", 
 test("memorax-code update rejects a missing home value", async () => {
   const root = await createPackageFixture("0.0.1");
   try {
-    const result = runUpdate(root, "--home");
-    assert.equal(result.status, 2);
-    assert.match(result.stderr, /--home requires a directory/);
+    for (const args of [
+      ["--home"], ["--home="], ["--home", "  "], ["--home", "--latest"],
+      ["--home", root, "--home"], [`--home=${root}`, "--home= "],
+    ]) {
+      const result = runUpdate(root, "--dry-run", ...args);
+      assert.equal(result.status, 2, args.join(" "));
+      assert.equal(result.stderr.trim(), "memorax-code update: --home requires a directory");
+      assert.match(result.stdout, /^Usage: memorax-code update/m);
+    }
   } finally {
     await rm(root, { recursive: true, force: true });
   }

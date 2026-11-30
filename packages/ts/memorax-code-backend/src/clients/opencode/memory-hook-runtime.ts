@@ -1,4 +1,3 @@
-import type { AutomaticMemoryWritebackRejectionReason } from "../../memory/automatic-writeback.js";
 import {
   createHarnessMemoryRuntime,
   type HarnessMemoryRuntimeOptions,
@@ -9,7 +8,7 @@ import type {
   OpenCodeWritebackCommand,
 } from "../../memory/hook-command.js";
 import type { MemoryDiagnosticLogger } from "../../memory/observability.js";
-import type { RepositoryMemoryScopeFailureReason } from "../../repository/scope.js";
+import type { MemoryTurnWritebackSkipReason } from "../../memory/turn-coordinator.js";
 import { traceContextFromOpenCodeHookBody, type TraceContext } from "../../trace/context.js";
 import {
   markCurrentTraceTurnOutcome,
@@ -21,13 +20,7 @@ import {
   type OpenCodeMessageTurnFailureReason,
 } from "./message-turn.js";
 
-export type OpenCodeMemoryHookWritebackSkipReason =
-  | "turn_metadata_mismatch"
-  | "interrupted"
-  | "config_missing"
-  | OpenCodeMessageTurnFailureReason
-  | RepositoryMemoryScopeFailureReason
-  | AutomaticMemoryWritebackRejectionReason;
+export type OpenCodeMemoryHookWritebackSkipReason = OpenCodeMessageTurnFailureReason | MemoryTurnWritebackSkipReason;
 
 export type OpenCodeMemoryHookWritebackResult =
   | { ok: true; scheduled: true }

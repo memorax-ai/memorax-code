@@ -85,6 +85,7 @@ export class BackendTokenRecordError extends RuntimeRecordError {
   );
 }
 
+export function normalizedManagedBackendUrl(value: unknown): string | undefined;
 export function backendConnectionPath(memoraxCodeHome?: string): string;
 export function backendTokenPath(memoraxCodeHome?: string): string;
 export function readBackendConnectionAuthority(memoraxCodeHome?: string): BackendConnectionAuthorityState;

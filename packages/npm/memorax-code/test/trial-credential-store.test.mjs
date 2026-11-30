@@ -52,6 +52,40 @@ test("credential namespace and provision lock stay scoped to MemoraX Code home",
   });
 });
 
+test("credential read and write commands use separate namespaces for whitespace-distinct homes", async () => {
+  await withIsolatedHome(async (root) => {
+    const neighbor = join(root, "selected = env");
+    const selected = neighbor + (process.platform === "win32" ? "\u00a0" : " ");
+    const buckets = new Map();
+    const commands = [];
+    const runtime = {
+      runner: async ({ args, input }) => {
+        const namespace = args[args.indexOf("namespace") + 1];
+        assert.match(namespace, /^[a-f0-9]{64}$/);
+        commands.push([args[0], namespace]);
+        if (args[0] === "store") buckets.set(namespace, Buffer.from(input));
+        else assert.equal(args[0], "lookup");
+        const value = buckets.get(namespace);
+        return { status: value ? 0 : 1, stdout: args[0] === "lookup" && value ? Buffer.from(value) : Buffer.alloc(0), stderr: Buffer.alloc(0) };
+      },
+    };
+    const options = { platform: "linux", env: { MEMORAX_CODE_HOME: selected }, runtime };
+    const other = { ...options, memoraxCodeHome: neighbor };
+    const first = initialCredential();
+    const second = initialCredential({ markId: OTHER_MARK_ID });
+    assert.equal((await createTrialCredentialRecordIfAbsent(first, options)).created, true);
+    assert.equal(await loadTrialCredentialRecord(other), null);
+    assert.equal((await createTrialCredentialRecordIfAbsent(second, other)).created, true);
+    assert.deepEqual(await loadTrialCredentialRecord(options), first);
+    assert.deepEqual(await loadTrialCredentialRecord(other), second);
+    const selectedNamespace = trialCredentialNamespace(selected, { platform: "linux" });
+    const neighborNamespace = trialCredentialNamespace(neighbor, { platform: "linux" });
+    assert.notEqual(selectedNamespace, neighborNamespace);
+    assert.deepEqual(commands.filter(([kind]) => kind === "store"), [["store", selectedNamespace], ["store", neighborNamespace]]);
+    assert.deepEqual(commands.slice(-2), [["lookup", selectedNamespace], ["lookup", neighborNamespace]]);
+  });
+});
+
 test("credential provision lock serializes callers", async () => {
   await withIsolatedHome(async (home) => {
     const options = {

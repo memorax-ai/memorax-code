@@ -1,6 +1,71 @@
-import { commandAvailable, RepoMemoryError, runCommand, unique } from "./shared.js";
+import { commandAvailable, delay, RepoMemoryError, runCommand, runCommandAsync, unique } from "./shared.js";
 
 export type JsonObject = Record<string, unknown>;
+
+export const DEFAULT_PROVIDER_RETRIES = 3;
+export const DEFAULT_PROVIDER_RETRY_DELAY_MS = 1000;
+
+export function createProviderCli({ command, name, defaultHostname, transientError }: {
+  command: string;
+  name: string;
+  defaultHostname: string;
+  transientError: RegExp;
+}) {
+  async function runWithRetries(
+    run: typeof runCommand | typeof runCommandAsync,
+    args: string[],
+    label: string,
+    retries: number,
+    retryDelayMs: number,
+    writeStderr: (message: string) => void,
+  ) {
+    if (!commandAvailable(command)) throw new RepoMemoryError(`${name} CLI '${command}' is required. Install it and run: ${command} auth login`);
+    const attempts = Math.max(1, retries + 1);
+    let result;
+    for (let attempt = 1; attempt <= attempts; attempt++) {
+      result = await run(command, args, { cwd: process.cwd() });
+      if (result.status === 0 || attempt >= attempts || !transientError.test(`${result.stderr}\n${result.stdout}`)) break;
+      const delayMs = Math.max(0, retryDelayMs) * (2 ** (attempt - 1));
+      writeStderr(`${label} failed with transient error; retrying ${attempt}/${retries} after ${(delayMs / 1000).toFixed(1)}s: ${result.stderr.trim()}\n`);
+      await delay(delayMs);
+    }
+    return result;
+  }
+
+  async function json(
+    args: string[],
+    retries: number,
+    retryDelayMs: number,
+    writeStderr: (message: string) => void,
+    label = `${command} ${args.join(" ")}`,
+  ): Promise<unknown> {
+    const result = await runWithRetries(runCommandAsync, args, label, retries, retryDelayMs, writeStderr);
+    if (result?.status !== 0) throw new RepoMemoryError(`${label} failed:\n${result?.stderr.trim() ?? ""}`);
+    const text = result.stdout.trim();
+    if (!text) return null;
+    try {
+      return JSON.parse(text);
+    } catch (error) {
+      throw new RepoMemoryError(`${label} returned invalid JSON: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
+  async function assertReady(hostname: string, writeStderr: (message: string) => void): Promise<void> {
+    const label = `${command} auth status`;
+    const args = ["auth", "status", ...(hostname ? ["--hostname", hostname] : [])];
+    const result = await runWithRetries(runCommand, args, label, DEFAULT_PROVIDER_RETRIES, DEFAULT_PROVIDER_RETRY_DELAY_MS, writeStderr);
+    if (!result) throw new RepoMemoryError(`${command} auth check failed`);
+    if (result.status === 0) return;
+    const details = [
+      ...(result.stderr.trim() ? [`stderr: ${result.stderr.trim()}`] : []),
+      ...(result.stdout.trim() ? [`stdout: ${result.stdout.trim()}`] : []),
+    ].join("\n") || `${label} returned no diagnostic output`;
+    const loginHint = hostname && hostname !== defaultHostname ? `${command} auth login --hostname ${hostname}` : `${command} auth login`;
+    throw new RepoMemoryError(`${command} auth check failed with exit code ${result.status}. Run: ${loginHint}\n${details}`);
+  }
+
+  return { json, assertReady };
+}
 
 export function textField(value: unknown, ...keys: string[]): string {
   if (typeof value === "string") return value.trim();

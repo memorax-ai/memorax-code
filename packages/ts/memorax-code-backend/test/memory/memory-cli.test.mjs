@@ -2,10 +2,12 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { execFile } from "node:child_process";
 import fsPromises, { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { test } from "node:test";
 import { promisify } from "node:util";
+import { homeArgValue } from "../../dist/lifecycle/cli-args.js";
+import { backendServiceHome } from "../../dist/lifecycle/lock.js";
 import { runMemoryCli } from "../../dist/memory/cli.js";
 import {
   traceContextFromClaudeHookBody,
@@ -97,6 +99,38 @@ test("memory CLI config-only status does not resolve or persist workspace scope"
   } finally {
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test("Search and Add use the account of the exact --home directory", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "memorax-cli-home-accounts-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const neighbor = join(root, "selected = env");
+  // A non-breaking space is significant to Win32 and is also stripped by String.trim().
+  const selected = neighbor + (process.platform === "win32" ? "\u00a0" : " ");
+  const workspace = join(root, "workspace");
+  await mkdir(workspace);
+  for (const [home, account] of [[neighbor, "neighbor"], [selected, "selected"]]) {
+    await mkdir(home);
+    await writeFile(join(home, "config.toml"), `[memorax]\nendpoint = "http://127.0.0.1:1"\nuser_id = "${account}"\napi_key = "fixture-${account}"\n`);
+  }
+  const home = backendServiceHome({ home: homeArgValue([`--home=${neighbor}`, "--home", selected]) });
+  assert.equal(home, selected);
+  const requests = [];
+  const options = {
+    cwd: workspace, env: { MEMORAX_CODE_HOME: home },
+    fetchImpl: async (url, init) => {
+      const action = new URL(url).pathname.split("/").at(-1);
+      requests.push([action, JSON.parse(init.body).user_id, new Headers(init.headers).get("authorization")]);
+      const data = action === "add" ? { task_id: "fixture-task", status: "queued" } : { data: [] };
+      return Response.json({ success: true, data });
+    },
+  };
+  for (const args of [["search", "--query", "fixture"], ["add", "--memory", "fixture", "--type", "procedural", "--reason", "fixture"]]) {
+    const result = await runMemoryCli(args, options);
+    assert.equal(result.ok, true, result.error);
+    assert.equal(result.effectiveUserId, "selected@workspace");
+  }
+  assert.deepEqual(requests, [["search", "selected@workspace", "Token fixture-selected"], ["add", "selected@workspace", "Token fixture-selected"]]);
 });
 
 test("memory CLI searches within a readable non-Git workspace scope", async () => {
@@ -345,8 +379,9 @@ test("memory CLI gives the same scope recovery guidance for a Claude turn", asyn
   assert.equal(requestCount, 0);
 });
 
-test("memory CLI accepts a sibling linked worktree from the current turn repository", async () => {
+test("memory CLI searches a sibling linked worktree only with its own gitdir backlink", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "memorax-code-cli-linked-worktree-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
   const memoraxCodeHome = join(root, "memorax-code-home");
   const main = join(root, "Project");
   const linked = join(root, "Project-feature");
@@ -359,7 +394,7 @@ test("memory CLI accepts a sibling linked worktree from the current turn reposit
   }), { memoraxCodeHome });
   const requests = [];
 
-  const result = await runMemoryCli(["search", "--query", "shared repository memory"], {
+  const search = () => runMemoryCli(["search", "--query", "shared repository memory"], {
     cwd: linked,
     env: {
       CODEX_THREAD_ID: "session-linked-worktree",
@@ -377,11 +412,25 @@ test("memory CLI accepts a sibling linked worktree from the current turn reposit
     },
   });
 
+  const result = await search();
   assert.equal(result.ok, true);
   assert.equal(result.scopeKind, "git-repository");
   assert.equal(result.effectiveUserId, "user-1@Project");
   assert.equal(requests.length, 1);
   assert.equal(requests[0].user_id, "user-1@Project");
+
+  const other = join(root, "Project-review");
+  await createLinkedWorktreeMetadata(other, commonDir, "review");
+  const backlink = join(commonDir, "worktrees", "feature", "gitdir");
+  for (const target of [undefined, join(other, ".git")]) {
+    if (target === undefined) await rm(backlink);
+    else await writeFile(backlink, `${target}\n`, "utf8");
+    const denied = await search();
+    assert.equal(denied.ok, false);
+    assert.equal(denied.stage, "scope");
+    assert.equal(denied.errorCode, "MEMORY_SCOPE_UNAVAILABLE");
+    assert.equal(requests.length, 1);
+  }
 });
 
 test("memory CLI preserves projectless turn scope across trace settings", async (t) => {
@@ -1246,6 +1295,163 @@ test("memory CLI binds DSH search and add to the current turn scope", async () =
   ]);
 });
 
+async function currentTurnCliFixture(t) {
+  const root = await mkdtemp(join(tmpdir(), "memorax-cli-current-turn-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const home = join(root, "state");
+  const workspace = join(root, "cli-workspace");
+  const turnWorkspace = join(root, "turn-workspace");
+  const sessionId = "fixture-session";
+  await Promise.all([mkdir(workspace), mkdir(turnWorkspace)]);
+  const requests = [];
+
+  async function writeTurn(client, source, state, cwd = turnWorkspace) {
+    if (state === "missing") return;
+    const paths = clientTracePaths(client, home);
+    const path = source === "session" ? paths.sessionCurrentTurnPath(sessionId) : paths.currentTurnPath;
+    await mkdir(dirname(path), { recursive: true });
+    if (state === "unreadable") return mkdir(path);
+    if (state === "corrupt_json") return writeFile(path, "{");
+    await writeFile(path, JSON.stringify({
+      schema_version: state === "invalid" ? "0" : "1",
+      turn_state: "open",
+      trace: {
+        client,
+        session_id: state === "session_mismatch" ? "other-fixture-session" : sessionId,
+        turn_id: "fixture-turn",
+        cwd,
+        captured_at: (state === "stale" ? new Date(0) : new Date()).toISOString(),
+      },
+    }));
+  }
+
+  function run(binding, args = ["search", "--query", "fixture"]) {
+    return runMemoryCli(args, {
+      cwd: workspace,
+      env: {
+        MEMORAX_CODE_HOME: home,
+        MEMORAX_CODE_MEMORAX_ENDPOINT: "http://127.0.0.1:1",
+        MEMORAX_CODE_MEMORAX_API_KEY: "fixture-token",
+        MEMORAX_CODE_MEMORAX_USER_ID: "fixture-user",
+        MEMORAX_CODE_MEMORY_CLI_ADD_ENABLED: "true",
+        ...binding,
+      },
+      fetchImpl: async (_url, init) => {
+        requests.push(JSON.parse(init.body).user_id);
+        return Response.json({ success: true, data: { data: [] } });
+      },
+    });
+  }
+  return { home, sessionId, workspace, requests, writeTurn, run };
+}
+
+test("memory CLI rejects unusable session current-turn records before search or add", async (t) => {
+  const failures = [
+    ["corrupt_json", /json/i],
+    ["unreadable", /read/i],
+    ["invalid", /invalid/i],
+    ["session_mismatch", /different|another|mismatch/i],
+  ];
+  for (const client of ["codex", "codebuddy", "workbuddy"]) {
+    for (const [state, detail] of failures) {
+      await t.test(`${client} ${state}`, async (t) => {
+        const fixture = await currentTurnCliFixture(t);
+        await fixture.writeTurn(client, "global", "valid", fixture.workspace);
+        await fixture.writeTurn(client, "session", state);
+        const binding = client === "codex"
+          ? { CODEX_THREAD_ID: fixture.sessionId }
+          : { CODEBUDDY_SESSION_ID: fixture.sessionId };
+        if (client !== "codex") {
+          const peer = client === "codebuddy" ? "workbuddy" : "codebuddy";
+          await fixture.writeTurn(peer, "session", "valid", fixture.workspace);
+        }
+        const mismatch = state === "session_mismatch";
+        for (const args of [
+          ["search", "--query", "fixture"],
+          ["add", "--memory", "fixture", "--type", "procedural", "--reason", "fixture"],
+        ]) {
+          const result = await fixture.run(binding, args);
+          assert.equal(result.ok, false);
+          assert.equal(result.stage, "scope");
+          assert.equal(result.errorCode, mismatch ? "MEMORY_SCOPE_MISMATCH" : "MEMORY_SCOPE_UNAVAILABLE");
+          assert.equal(result.workspaceScopeReason, mismatch ? "workspace_scope_mismatch" : "workspace_scope_unavailable");
+          assert.match(result.error, /current-turn/i);
+          assert.match(result.error, detail);
+          assert.doesNotMatch(result.error, /fixture-session|fixture-turn|cli-workspace|turn-workspace/);
+          assert.deepEqual(fixture.requests, []);
+        }
+      });
+    }
+  }
+});
+
+test("a bound CLI rejects non-absolute session cwd before calling the provider", async (t) => {
+  const fixture = await currentTurnCliFixture(t);
+  for (const client of ["codex", "cursor"]) {
+    const binding = { MEMORAX_CODE_MEMORY_CLI_TRACE_CLIENT: client, MEMORAX_CODE_MEMORY_CLI_TRACE_SESSION_ID: fixture.sessionId };
+    await fixture.writeTurn(client, "global", "valid", fixture.workspace);
+    for (const cwd of [".", "sub/dir", `  ${fixture.workspace}`]) {
+      await fixture.writeTurn(client, "session", "valid", cwd);
+      for (const args of [
+        ["search", "--query", "fixture"],
+        ["add", "--memory", "fixture", "--type", "procedural", "--reason", "fixture"],
+      ]) {
+        const result = await fixture.run(binding, args);
+        assert.equal(result.ok, false);
+        assert.equal(result.stage, "scope");
+        assert.equal(result.errorCode, "MEMORY_SCOPE_UNAVAILABLE");
+        assert.match(result.error, /invalid/i);
+        assert.deepEqual(fixture.requests, []);
+      }
+    }
+  }
+});
+
+test("memory CLI retains cwd scope without usable session authority", async (t) => {
+  for (const [sessionState, globalState] of [
+    ["missing", "missing"], ["missing", "session_mismatch"], ["missing", "stale"],
+    ["missing", "corrupt_json"], ["missing", "unreadable"], ["missing", "invalid"],
+    ["stale", "valid"],
+  ]) {
+    await t.test(`session ${sessionState}, global ${globalState}`, async (t) => {
+      const fixture = await currentTurnCliFixture(t);
+      await fixture.writeTurn("codex", "session", sessionState);
+      await fixture.writeTurn("codex", "global", globalState);
+      const result = await fixture.run({ CODEX_THREAD_ID: fixture.sessionId });
+      assert.equal(result.ok, true);
+      assert.deepEqual(fixture.requests, ["fixture-user@cli-workspace"]);
+    });
+  }
+  await t.test("plain terminal", async (t) => {
+    const fixture = await currentTurnCliFixture(t);
+    await fixture.writeTurn("codex", "session", "corrupt_json");
+    await fixture.writeTurn("codex", "global", "valid");
+    const result = await fixture.run({});
+    assert.equal(result.ok, true);
+    assert.deepEqual(fixture.requests, ["fixture-user@cli-workspace"]);
+  });
+});
+
+test("memory CLI enforces the workspace of a matching legacy global turn", async (t) => {
+  const fixture = await currentTurnCliFixture(t);
+  await fixture.writeTurn("codex", "global", "valid");
+  const result = await fixture.run({ CODEX_THREAD_ID: fixture.sessionId });
+  assert.equal(result.ok, false);
+  assert.equal(result.workspaceScopeReason, "workspace_scope_mismatch");
+  assert.deepEqual(fixture.requests, []);
+});
+
+test("memory CLI binds a native peer when only the other client's global record is damaged", async (t) => {
+  const fixture = await currentTurnCliFixture(t);
+  await fixture.writeTurn("codebuddy", "global", "invalid");
+  await fixture.writeTurn("workbuddy", "session", "valid", fixture.workspace);
+  const result = await fixture.run({ CODEBUDDY_SESSION_ID: fixture.sessionId });
+  assert.equal(result.ok, true);
+  assert.deepEqual(fixture.requests, ["fixture-user@cli-workspace"]);
+  const eventsPath = clientTracePaths("workbuddy", fixture.home).eventsJsonl(fixture.sessionId);
+  assert.equal(JSON.parse(await readFile(eventsPath, "utf8")).trace.turn_id, "fixture-turn");
+});
+
 test("memory CLI search does not trace to a different Codex thread current turn", async () => {
   const requests = [];
   const server = createServer(async (req, res) => {
@@ -1527,5 +1733,6 @@ async function createLinkedWorktreeMetadata(workspace, commonDir, name) {
   await mkdir(workspace, { recursive: true });
   await writeFile(join(adminDir, "HEAD"), "ref: refs/heads/main\n", "utf8");
   await writeFile(join(adminDir, "commondir"), "../..\n", "utf8");
+  await writeFile(join(adminDir, "gitdir"), `${join(workspace, ".git")}\n`, "utf8");
   await writeFile(join(workspace, ".git"), `gitdir: ${adminDir}\n`, "utf8");
 }

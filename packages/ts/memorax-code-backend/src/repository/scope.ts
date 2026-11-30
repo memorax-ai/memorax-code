@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
-import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 const GENERAL_SLUG = "General";
 const MAX_GIT_POINTER_BYTES = 64 * 1024;
@@ -257,13 +257,18 @@ async function resolveGitRepository(workspace: string): Promise<GitRepositoryRes
   }
   if (!marker) return { kind: "none" };
 
-  let directDirectoryMarker = false;
+  let fallbackDir: string | undefined;
   try {
-    const resolvedGitDir = await resolveGitDir(marker.path);
-    directDirectoryMarker = resolvedGitDir.directDirectoryMarker;
-    const gitDir = resolvedGitDir.path;
-    await validateGitHead(gitDir);
+    const { path: gitDir, directDirectoryMarker } = await resolveGitDir(marker.path);
+    if (directDirectoryMarker) fallbackDir = gitDir;
     const commonDir = await resolveGitCommonDir(gitDir);
+    if (commonDir !== gitDir) {
+      fallbackDir = undefined;
+      await validateLinkedWorktree(gitDir, commonDir, marker.path);
+    } else {
+      await checkOptionalGitFile(join(gitDir, "gitdir"));
+    }
+    await validateGitHead(gitDir);
     await validateGitCommonDir(commonDir);
     const remotes = await readCommonConfigRemotes(commonDir);
     const remoteName = selectedRemoteRepositoryName(remotes);
@@ -278,7 +283,7 @@ async function resolveGitRepository(workspace: string): Promise<GitRepositoryRes
     // Only a direct .git directory can anchor folder fallback for malformed or
     // incomplete metadata. An invalid .git file pointer or a permission error
     // leaves scope authority unverified, so resolution must fail closed.
-    if (directDirectoryMarker && canFallbackFromDirectGitDirectory(error)) {
+    if (fallbackDir && await canFallbackFromDirectGitDirectory(error, fallbackDir)) {
       return {
         kind: "degraded",
         reason: "git_metadata_invalid",
@@ -348,15 +353,30 @@ async function resolveGitDir(marker: string): Promise<{ path: string; directDire
 
 async function resolveGitCommonDir(gitDir: string): Promise<string> {
   const path = join(gitDir, "commondir");
+  let commonDir: string;
   try {
-    await fs.lstat(path);
+    commonDir = (await readSingleLine(path, MAX_GIT_POINTER_BYTES)).trim();
   } catch (error) {
     if (isNodeErrorCode(error, "ENOENT")) return gitDir;
     throw error;
   }
-  const commonDir = (await readSingleLine(path, MAX_GIT_POINTER_BYTES)).trim();
   if (!commonDir) throw new GitMetadataValidationError("invalid Git common directory pointer");
-  return await canonicalDirectory(resolveMetadataPath(gitDir, commonDir));
+  try {
+    return await canonicalDirectory(resolveMetadataPath(gitDir, commonDir));
+  } catch (cause) {
+    throw new GitMetadataAuthorityError("unverified Git common directory", { cause });
+  }
+}
+
+async function validateLinkedWorktree(gitDir: string, commonDir: string, marker: string): Promise<void> {
+  const child = relative(join(commonDir, "worktrees"), gitDir);
+  if (!child || child === ".." || isAbsolute(child) || child.includes(sep)) {
+    throw new GitMetadataAuthorityError("invalid Git worktree directory");
+  }
+  const backlink = (await readSingleLine(join(gitDir, "gitdir"), MAX_GIT_POINTER_BYTES)).trim();
+  if (await fs.realpath(resolveMetadataPath(gitDir, backlink)) !== await fs.realpath(marker)) {
+    throw new GitMetadataAuthorityError("Git worktree backlink does not match its marker");
+  }
 }
 
 function resolveMetadataPath(base: string, value: string): string {
@@ -407,8 +427,23 @@ async function readSingleLine(path: string, maxBytes: number): Promise<string> {
   return value;
 }
 
+async function gitFileStat(path: string) {
+  const file = await fs.lstat(path);
+  if (file.isSymbolicLink()) throw new GitMetadataAuthorityError("symbolic Git metadata file is not allowed");
+  return file;
+}
+
+async function checkOptionalGitFile(path: string): Promise<void> {
+  try {
+    await gitFileStat(path);
+    await fs.access(path, fs.constants.R_OK);
+  } catch (error) {
+    if (!isNodeErrorCode(error, "ENOENT")) throw error;
+  }
+}
+
 async function readBoundedTextFile(path: string, maxBytes: number): Promise<string> {
-  const file = await fs.stat(path);
+  const file = await gitFileStat(path);
   if (!file.isFile() || file.size > maxBytes) {
     throw new GitMetadataValidationError("invalid Git metadata file");
   }
@@ -631,9 +666,15 @@ function isNodeErrorCode(error: unknown, code: string): boolean {
 }
 
 class GitMetadataValidationError extends Error {}
+class GitMetadataAuthorityError extends Error {}
 
-function canFallbackFromDirectGitDirectory(error: unknown): boolean {
-  return error instanceof GitMetadataValidationError
-    || isNodeErrorCode(error, "ENOENT")
-    || isNodeErrorCode(error, "ENOTDIR");
+async function canFallbackFromDirectGitDirectory(error: unknown, gitDir: string): Promise<boolean> {
+  if (!(error instanceof GitMetadataValidationError) && !isNodeErrorCode(error, "ENOENT") && !isNodeErrorCode(error, "ENOTDIR")) return false;
+  // Incomplete metadata may have short-circuited the normal reads. Check the remaining authority before degrading.
+  try {
+    await Promise.all(["HEAD", "commondir", "gitdir", "config"].map((name) => checkOptionalGitFile(join(gitDir, name))));
+    return true;
+  } catch {
+    return false;
+  }
 }

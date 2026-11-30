@@ -4,7 +4,9 @@ import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { BackendConnectionAuthorityError } from "../../../memorax-code-adapter-common/src/backend-connection.mjs";
+import {
+  BackendConnectionAuthorityError, normalizedManagedBackendUrl, readBackendConnectionAuthority, resolveBackendConnection,
+} from "../../../memorax-code-adapter-common/src/backend-connection.mjs";
 import { RuntimeRecordError } from "../../../memorax-code-adapter-common/src/runtime-record.mjs";
 import {
   PACKAGE_TRANSITION_ID_ENV,
@@ -33,25 +35,22 @@ import {
 import { seedMissingMemoraxCodeConfig } from "../provider/memorax/config.js";
 import { jevConfigStatus, type JevConfigStatus } from "../provider/jev/config.js";
 import { runProcessWithWindowsNpm } from "../shared/windows-cli-invocation.js";
+import { ADAPTER_PARTICIPANTS } from "./adapter-participants.js";
+import { argValue, hasFlag, hasOption } from "./cli-args.js";
 import { loadManagedClientsConfig, resolveManagedClients, type ManagedClients } from "./client-selection.js";
 import { clearActiveManagedClients, readActiveManagedClients, writeActiveManagedClients } from "./active-clients.js";
-import { LIFECYCLE_CLIENTS, lifecycleAdapterReports, isAdapterReady, type ClientAdapterReports } from "./client-reports.js";
-export { isAdapterReady } from "./client-reports.js";
-import { codexAdapterLifecycle } from "../clients/codex/lifecycle.js";
-import { claudeAdapterLifecycle } from "../clients/claude/lifecycle.js";
+import {
+  LIFECYCLE_CLIENTS, isAdapterReady, isOptionalUnavailableDshAdapter, summarizeStatus,
+  type ClientAdapterReports, type LifecycleClientId, type MemoraxCodeStatusSummary,
+} from "./client-reports.js";
+export { isAdapterReady, isOptionalUnavailableDshAdapter, isOptionalUnconfiguredClaudeAdapter } from "./client-reports.js";
+import { resolveCodeBuddyClientSelection } from "../clients/codebuddy/lifecycle.js";
 import {
   collectDshAdapterLifecycleStatus,
   withDshAdapterLifecycleLock,
   type DshAdapterLifecycleParticipant,
 } from "../clients/dsh/lifecycle.js";
-import { openCodeAdapterLifecycle } from "../clients/opencode/lifecycle.js";
-import { codeBuddyAdapterLifecycle, workBuddyAdapterLifecycle, resolveCodeBuddyClientSelection } from "../clients/codebuddy/lifecycle.js";
-import { traeAdapterLifecycle } from "../clients/trae/lifecycle.js";
-import { cursorAdapterLifecycle } from "../clients/cursor/lifecycle.js";
-import { qoderAdapterLifecycle } from "../clients/qoder/lifecycle.js";
-import type {
-  AdapterReport,
-} from "./participant.js";
+import type { AdapterLifecycleContext, AdapterReport } from "./participant.js";
 export type {
   AdapterPluginLifecycleReport,
   AdapterReport,
@@ -63,21 +62,24 @@ export type MemoraxCodeStatusReport = ClientAdapterReports & {
   degraded?: true;
   backend: Awaited<ReturnType<typeof runBackendStatus>>;
   jev?: JevConfigStatus;
+  summary: MemoraxCodeStatusSummary;
 };
 
-export type MemoraxCodeLifecycleReport = ClientAdapterReports & {
+type NonDshClient = keyof typeof ADAPTER_PARTICIPANTS;
+
+type SeparatePluginReports = {
+  [Id in Exclude<NonDshClient, "claude" | "opencode"> as `${Id}Plugin`]?:
+    Awaited<ReturnType<(typeof ADAPTER_PARTICIPANTS)[Id]["remove"]>>;
+};
+
+export type MemoraxCodeLifecycleReport = ClientAdapterReports & SeparatePluginReports & {
   ok: boolean;
   action: "start" | "stop" | "restart" | "uninstall";
+  skipped?: true;
   degraded?: true;
   reason?: string;
   message?: string;
   backend?: Awaited<ReturnType<typeof startBackendService | typeof stopBackendService>>;
-  codexPlugin?: Awaited<ReturnType<typeof codexAdapterLifecycle.remove>>;
-  codebuddyPlugin?: Awaited<ReturnType<typeof codeBuddyAdapterLifecycle.remove>>;
-  workbuddyPlugin?: Awaited<ReturnType<typeof workBuddyAdapterLifecycle.remove>>;
-  traePlugin?: Awaited<ReturnType<typeof traeAdapterLifecycle.remove>>;
-  cursorPlugin?: Awaited<ReturnType<typeof cursorAdapterLifecycle.remove>>;
-  qoderPlugin?: Awaited<ReturnType<typeof qoderAdapterLifecycle.remove>>;
   npmPackageRemoval?: NpmPackageRemovalReport;
   removesPlugin?: boolean;
   removesUserState?: false;
@@ -118,25 +120,47 @@ export async function collectMemoraxCodeStatus(
   serviceOptions: BackendServiceOptions,
   argv: string[],
 ): Promise<MemoraxCodeStatusReport> {
-  const jev = jevConfigStatus({ ...process.env, MEMORAX_CODE_HOME: memoraxCodeHomeForService(serviceOptions) });
-  const clients = await managedClientsFor(argv, serviceOptions, { preferActive: true });
+  const home = memoraxCodeHomeForService(serviceOptions);
+  const active = readActiveManagedClients(home);
+  const checksActiveClients = active !== undefined && !hasOption(argv, "--clients");
+  const clients = checksActiveClients
+    ? await resolveCodeBuddyClientSelection(active, home, argv)
+    : await managedClientsFor(argv, serviceOptions);
+  const buddyHomeOverride = argValue(argv, "--codebuddy-home") ?? argValue(argv, "--workbuddy-home");
+  const managedClients = checksActiveClients && buddyHomeOverride === undefined
+    ? clients
+    : await managedClientsForStatusSummary(home, active);
   let serviceState;
   try {
     serviceState = readBackendServiceState(serviceOptions);
   } catch (error) {
-    return {
+    return statusReport(home, managedClients, {
       ok: false,
-      action: "status",
-      jev,
-      backend: {
-        ok: false,
-        url: backendUrl,
-        error: error instanceof Error ? error.message : String(error),
-        ...runtimeRecordErrorFields(error),
-      },
-    };
+      url: backendUrl,
+      error: error instanceof Error ? error.message : String(error),
+      ...runtimeRecordErrorFields(error),
+    });
   }
-  const backend = await runBackendStatus(
+  const backend = await probeBackendService(backendUrl, backendToken, serviceOptions, serviceState);
+  const adapters: ClientAdapterReports = {};
+  const context = { argv, serviceOptions, backendUrl };
+  for (const { id, reportKey } of LIFECYCLE_CLIENTS) {
+    if (!clients[id]) continue;
+    const report = id === "dsh"
+      ? markOptionalDshAdapter(await collectDshAdapterLifecycleStatus(context), isOptionalDshSelection(argv))
+      : await ADAPTER_PARTICIPANTS[id].status(context);
+    if (report) adapters[reportKey] = report;
+  }
+  return statusReport(home, managedClients, backend, adapters);
+}
+
+function probeBackendService(
+  backendUrl: string,
+  backendToken: string | undefined,
+  serviceOptions: BackendServiceOptions,
+  serviceState: ReturnType<typeof readBackendServiceState>,
+) {
+  return runBackendStatus(
     backendUrl,
     backendToken,
     serviceOptions.timeoutMs ?? 5000,
@@ -148,56 +172,46 @@ export async function collectMemoraxCodeStatus(
         }
       : undefined,
   );
-  const codexAdapter = clients.codex
-    ? await codexAdapterLifecycle.status({ argv, serviceOptions, backendUrl })
-    : undefined;
-  const claudeAdapter = clients.claude
-    ? await claudeAdapterLifecycle.status({ argv, serviceOptions, backendUrl })
-    : undefined;
-  const dshAdapter = markOptionalDshAdapter(
-    clients.dsh
-      ? await collectDshAdapterLifecycleStatus({ argv, serviceOptions, backendUrl })
-      : undefined,
-    clients.dsh && isOptionalDshSelection(argv),
-  );
-  const opencodeAdapter = clients.opencode
-    ? await openCodeAdapterLifecycle.status({ argv, serviceOptions, backendUrl })
-    : undefined;
-  const codebuddyAdapter = clients.codebuddy
-    ? await codeBuddyAdapterLifecycle.status({ argv, serviceOptions, backendUrl })
-    : undefined;
-  const workbuddyAdapter = clients.workbuddy
-    ? await workBuddyAdapterLifecycle.status({ argv, serviceOptions, backendUrl })
-    : undefined;
-  const traeAdapter = clients.trae
-    ? await traeAdapterLifecycle.status({ argv, serviceOptions, backendUrl })
-    : undefined;
-  const cursorAdapter = clients.cursor
-    ? await cursorAdapterLifecycle.status({ argv, serviceOptions, backendUrl })
-    : undefined;
-  const qoderAdapter = clients.qoder
-    ? await qoderAdapterLifecycle.status({ argv, serviceOptions, backendUrl })
-    : undefined;
-  const adapters = lifecycleAdapterReports({ codexAdapter, claudeAdapter, dshAdapter, opencodeAdapter, codebuddyAdapter, workbuddyAdapter, traeAdapter, cursorAdapter, qoderAdapter });
-  const optionalDshUnavailable = isOptionalUnavailableDshAdapter(dshAdapter);
+}
+
+export async function backendConnectionStatusFailure(error: unknown, serviceOptions: BackendServiceOptions): Promise<MemoraxCodeStatusReport> {
+  const home = memoraxCodeHomeForService(serviceOptions);
+  let state;
+  try {
+    state = readBackendServiceState(serviceOptions);
+  } catch {
+    // Keep the first failed preflight when service state is unreadable too.
+  }
+  const managedClients = await managedClientsForStatusSummary(home, readActiveManagedClients(home));
+  return statusReport(home, managedClients, {
+    ok: false,
+    url: state?.url ?? "",
+    error: error instanceof Error ? error.message : String(error),
+    ...runtimeRecordErrorFields(error),
+  });
+}
+
+async function managedClientsForStatusSummary(home: string, active: ManagedClients | undefined): Promise<ManagedClients | undefined> {
+  // An unreadable legacy WorkBuddy installation cannot establish the restored
+  // client set. Explicitly requested clients still have their own status.
+  return active && resolveCodeBuddyClientSelection(active, home).catch(() => undefined);
+}
+
+function statusReport(
+  home: string,
+  managedClients: ManagedClients | undefined,
+  backend: MemoraxCodeStatusReport["backend"],
+  adapters: ClientAdapterReports = {},
+): MemoraxCodeStatusReport {
+  const summary = summarizeStatus(backend.ok, adapters, managedClients);
   return {
-    ok: backend.ok
-      && adapters.every(({ client, report }) => isAdapterReady(report)
-        || (client.id === "claude" && isOptionalUnconfiguredClaudeAdapter(report, codexAdapter))
-        || (client.id === "dsh" && optionalDshUnavailable)),
+    ok: backend.ok && Object.values(summary.clients).every((client) => client.accepted),
     action: "status",
-    jev,
-    ...(optionalDshUnavailable ? { degraded: true } : {}),
+    jev: jevConfigStatus({ ...process.env, MEMORAX_CODE_HOME: home }),
+    ...(summary.clients.dsh?.optionalUnavailable && { degraded: true }),
     backend,
-    ...(codexAdapter ? { codexAdapter } : {}),
-    ...(claudeAdapter ? { claudeAdapter } : {}),
-    ...(dshAdapter ? { dshAdapter } : {}),
-    ...(opencodeAdapter ? { opencodeAdapter } : {}),
-    ...(codebuddyAdapter ? { codebuddyAdapter } : {}),
-    ...(workbuddyAdapter ? { workbuddyAdapter } : {}),
-    ...(traeAdapter ? { traeAdapter } : {}),
-    ...(cursorAdapter ? { cursorAdapter } : {}),
-    ...(qoderAdapter ? { qoderAdapter } : {}),
+    ...adapters,
+    summary,
   };
 }
 
@@ -206,8 +220,10 @@ export async function startMemoraxCodeService(
   argv: string[],
   commitReadyState?: (report: MemoraxCodeLifecycleReport) => void | Promise<void>,
 ): Promise<MemoraxCodeLifecycleReport> {
+  const recoveryClient = process.env.MEMORAX_CODE_HOOK_RECOVERY_CLIENT || undefined;
+  delete process.env.MEMORAX_CODE_HOOK_RECOVERY_CLIENT;
   return withMemoraxCodeLifecycleLock("start", serviceOptions, async () => {
-    const report = await startMemoraxCodeServiceLocked(serviceOptions, argv);
+    const report = await startMemoraxCodeServiceLocked(serviceOptions, argv, recoveryClient);
     if (report.ok && report.backend?.ok) await commitReadyState?.(report);
     return report;
   });
@@ -216,11 +232,12 @@ export async function startMemoraxCodeService(
 async function startMemoraxCodeServiceLocked(
   serviceOptions: BackendServiceOptions,
   argv: string[],
+  recoveryClient?: string,
 ): Promise<MemoraxCodeLifecycleReport> {
   const memoraxCodeHome = memoraxCodeHomeForService(serviceOptions);
-  let backendUrl: string;
+  let endpoint: ReturnType<typeof preflightBackendServiceStart>;
   try {
-    backendUrl = expectedBackendUrl(serviceOptions);
+    endpoint = preflightBackendServiceStart(serviceOptions);
   } catch (error) {
     return {
       ok: false,
@@ -238,18 +255,51 @@ async function startMemoraxCodeServiceLocked(
     return { ok: false, action: "start", backend: serviceStateFailure };
   }
   const packageReplacement = isPackageReplacement();
-  const preserveClients = packageReplacement || argv.includes("--preserve-clients");
+  const preserveClients = recoveryClient !== undefined || packageReplacement || hasFlag(argv, "--preserve-clients");
   // Active client intent must not bypass strict lifecycle config validation.
   if (preserveClients) loadManagedClientsConfig(memoraxCodeHome);
   const requestedClients = await managedClientsFor(argv, serviceOptions, {
-    preferActive: preserveClients,
+    preferActive: preserveClients, persistedOnly: recoveryClient !== undefined,
   });
   const clients = isDshAdapterRecovery()
     ? { ...requestedClients, dsh: true }
     : requestedClients;
+  const backendUrl = endpoint.url;
+  const context = { argv, serviceOptions };
+  if (recoveryClient !== undefined) {
+    const client = LIFECYCLE_CLIENTS.find(({ id }) => id === recoveryClient)?.id;
+    const status = client && client !== "dsh" && clients[client]
+      ? await ADAPTER_PARTICIPANTS[client].status({ ...context, backendUrl }).catch(() => undefined)
+      : undefined;
+    if (status?.ok !== true || status.enabled !== true) return skippedHookRecovery("hook_recovery_not_authorized");
+    const authority = readBackendConnectionAuthority(memoraxCodeHome);
+    if (authority.status === "invalid" || authority.status === "unsupported") return skippedHookRecovery("hook_recovery_not_authorized");
+    const state = readBackendServiceState(serviceOptions);
+    const requestedUrl = normalizedManagedBackendUrl(backendUrl);
+    // The authority reader already canonicalizes its URL with normalizedManagedBackendUrl.
+    if (!requestedUrl || (authority.status === "valid" && authority.authority.url !== requestedUrl)
+      || (state && normalizedManagedBackendUrl(state.url) !== requestedUrl)) {
+      return skippedHookRecovery("hook_recovery_endpoint_changed");
+    }
+    if (state?.instanceId) {
+      let token = endpoint.authToken;
+      if (authority.status === "valid") {
+        try {
+          const current = resolveBackendConnection({ memoraxCodeHome, env: {} });
+          if (current.source !== "authority" || current.url !== requestedUrl) return skippedHookRecovery("hook_recovery_endpoint_changed");
+          token = current.token;
+        } catch (error) {
+          if (error instanceof RuntimeRecordError || error instanceof BackendConnectionAuthorityError) {
+            return skippedHookRecovery("hook_recovery_not_authorized");
+          }
+          throw error;
+        }
+      }
+      if ((await probeBackendService(requestedUrl, token, serviceOptions, state)).ok) return skippedHookRecovery("backend_already_healthy");
+    }
+  }
   const previousClients = await activeClientsFor(memoraxCodeHome, argv);
   const optionalDsh = clients.dsh && isOptionalDshSelection(argv);
-  const context = { argv, serviceOptions };
   if (clients.dsh || previousClients?.dsh || isDshAdapterRecovery()) {
     try {
       return await withDshAdapterLifecycleLock(context, (dshLifecycle) => (
@@ -276,6 +326,10 @@ async function startMemoraxCodeServiceLocked(
     clients,
     previousClients,
   );
+}
+
+function skippedHookRecovery(reason: string): MemoraxCodeLifecycleReport {
+  return { ok: true, action: "start", skipped: true, reason };
 }
 
 async function executeMemoraxCodeStart(
@@ -348,58 +402,13 @@ async function executeMemoraxCodeStart(
         : {}),
     };
   }
-  const deselectedCodex = previousClients?.codex && !clients.codex
-    ? await codexAdapterLifecycle.disable({ argv, serviceOptions })
-    : undefined;
-  const deselectedClaude = previousClients?.claude && !clients.claude
-    ? await claudeAdapterLifecycle.disable({ argv, serviceOptions })
-    : undefined;
-  const deselectedDsh = previousClients?.dsh && !clients.dsh && dshLifecycle
-    ? await dshLifecycle.disable({ argv, serviceOptions })
-    : undefined;
-  const deselectedOpenCode = previousClients?.opencode && !clients.opencode
-    ? await openCodeAdapterLifecycle.disable({ argv, serviceOptions })
-    : undefined;
-  const deselectedCodeBuddy = previousClients?.codebuddy && !clients.codebuddy
-    ? await codeBuddyAdapterLifecycle.disable({ argv, serviceOptions })
-    : undefined;
-  const deselectedWorkBuddy = previousClients?.workbuddy && !clients.workbuddy
-    ? await workBuddyAdapterLifecycle.disable({ argv, serviceOptions })
-    : undefined;
-  const deselectedTrae = previousClients?.trae && !clients.trae
-    ? await traeAdapterLifecycle.disable({ argv, serviceOptions })
-    : undefined;
-  const deselectedCursor = previousClients?.cursor && !clients.cursor
-    ? await cursorAdapterLifecycle.disable({ argv, serviceOptions })
-    : undefined;
-  const deselectedQoder = previousClients?.qoder && !clients.qoder
-    ? await qoderAdapterLifecycle.disable({ argv, serviceOptions })
-    : undefined;
-  if (deselectedCodex?.ok === false
-    || deselectedClaude?.ok === false
-    || deselectedDsh?.ok === false
-    || deselectedOpenCode?.ok === false
-    || deselectedCodeBuddy?.ok === false
-    || deselectedWorkBuddy?.ok === false
-    || deselectedTrae?.ok === false
-    || deselectedCursor?.ok === false
-    || deselectedQoder?.ok === false) {
-    const recovery = await recoverPreparationFailure("adapter_disable_failed");
+  const deselected = await disableAdapters(lifecycleContext, id => Boolean(previousClients?.[id] && !clients[id]), dshLifecycle);
+  if (Object.values(deselected).some(report => report.ok === false)) {
     return {
       ok: false,
       action: "start",
-      backend: recovery.backend,
-      ...(deselectedCodex ? { codexAdapter: deselectedCodex } : {}),
-      ...(deselectedClaude ? { claudeAdapter: deselectedClaude } : {}),
-      ...(recovery.dshAdapter || deselectedDsh
-        ? { dshAdapter: recovery.dshAdapter ?? deselectedDsh }
-        : {}),
-      ...(deselectedOpenCode ? { opencodeAdapter: deselectedOpenCode } : {}),
-      ...(deselectedCodeBuddy ? { codebuddyAdapter: deselectedCodeBuddy } : {}),
-      ...(deselectedWorkBuddy ? { workbuddyAdapter: deselectedWorkBuddy } : {}),
-      ...(deselectedTrae ? { traeAdapter: deselectedTrae } : {}),
-      ...(deselectedCursor ? { cursorAdapter: deselectedCursor } : {}),
-      ...(deselectedQoder ? { qoderAdapter: deselectedQoder } : {}),
+      ...deselected,
+      ...await recoverPreparationFailure("adapter_disable_failed"),
     };
   }
   // The marker is a conservative cleanup scope, not a readiness signal. Persist
@@ -409,152 +418,62 @@ async function executeMemoraxCodeStart(
     writeActiveManagedClients(memoraxCodeHome, clients);
     await seedMissingMemoraxCodeConfig(memoraxCodeHomeForService(serviceOptions));
   } catch (error) {
-    const recovery = await recoverPreparationFailure("lifecycle_state_prepare_failed");
     return {
       ok: false,
       action: "start",
       reason: "lifecycle_state_prepare_failed",
       message: error instanceof Error ? error.message : String(error),
-      backend: recovery.backend,
-      ...(recovery.dshAdapter ? { dshAdapter: recovery.dshAdapter } : {}),
+      ...await recoverPreparationFailure("lifecycle_state_prepare_failed"),
     };
   }
-  const codexAdapter = clients.codex
-    ? await codexAdapterLifecycle.prepareEnable({ argv, serviceOptions, backendUrl })
-    : undefined;
-  if (codexAdapter?.ok === false) {
-    const recovery = await recoverPreparationFailure("codex_adapter_enable_failed");
+  const adapters: ClientAdapterReports = {};
+  // DSH prepares inert Profiles under its lock and activates after Backend readiness.
+  const prepared: NonDshClient[] = [];
+  const newlyEnabled: NonDshClient[] = [];
+  async function prepare(id: NonDshClient) {
+    if (!clients[id]) return;
+    const participant = ADAPTER_PARTICIPANTS[id];
+    let wasDisabled = false;
+    try {
+      const before = await participant.status(lifecycleBackendContext);
+      const previouslyEnabled = before.state?.enabled === true && before.state.installPending !== true;
+      wasDisabled = before.ok !== false && before.enabled !== true
+        && before.state?.unreadable !== true && !previouslyEnabled;
+    } catch {
+      // An unavailable status cannot authorize disabling the integration.
+    }
+    const report = await participant.prepareEnable(lifecycleBackendContext);
+    if (report) {
+      adapters[`${id}Adapter`] = report;
+      prepared.push(id);
+      if (wasDisabled && report.ok !== false && report.skipped !== true) newlyEnabled.push(id);
+    }
+    return report;
+  }
+  async function disablePrepared(order: NonDshClient[]) {
+    for (const id of order) {
+      adapters[`${id}Adapter`] = await ADAPTER_PARTICIPANTS[id].disable(lifecycleContext);
+    }
+  }
+  async function failedEnable(id: LifecycleClientId): Promise<MemoraxCodeLifecycleReport> {
+    await disablePrepared(newlyEnabled.reverse());
+    const recovery = await recoverPreparationFailure(`${id}_adapter_enable_failed`);
     return {
       ok: false,
       action: "start",
-      backend: recovery.backend,
-      codexAdapter,
-      ...(recovery.dshAdapter ? { dshAdapter: recovery.dshAdapter } : {}),
+      ...(id === "claude" ? { reason: recovery.backend.reason } : {}),
+      ...adapters,
+      ...recovery,
     };
   }
-  const claudeAdapter = clients.claude
-    ? await claudeAdapterLifecycle.prepareEnable({ argv, serviceOptions, backendUrl })
-    : undefined;
-  const opencodeAdapter = clients.opencode
-    ? await openCodeAdapterLifecycle.prepareEnable({ argv, serviceOptions, backendUrl })
-    : undefined;
-  const codebuddyAdapter = clients.codebuddy
-    ? await codeBuddyAdapterLifecycle.prepareEnable({ argv, serviceOptions, backendUrl })
-    : undefined;
-  const workbuddyAdapter = clients.workbuddy
-    ? await workBuddyAdapterLifecycle.prepareEnable({ argv, serviceOptions, backendUrl })
-    : undefined;
-  const traeAdapter = clients.trae
-    ? await traeAdapterLifecycle.prepareEnable({ argv, serviceOptions, backendUrl })
-    : undefined;
-  const cursorAdapter = clients.cursor
-    ? await cursorAdapterLifecycle.prepareEnable({ argv, serviceOptions, backendUrl })
-    : undefined;
-  const qoderAdapter = clients.qoder
-    ? await qoderAdapterLifecycle.prepareEnable({ argv, serviceOptions, backendUrl })
-    : undefined;
-  if (opencodeAdapter?.ok === false) {
-    const recovery = await recoverPreparationFailure("opencode_adapter_enable_failed");
-    return {
-      ok: false,
-      action: "start",
-      backend: recovery.backend,
-      ...(codexAdapter ? { codexAdapter } : {}),
-      ...(claudeAdapter ? { claudeAdapter } : {}),
-      ...(recovery.dshAdapter ? { dshAdapter: recovery.dshAdapter } : {}),
-      opencodeAdapter,
-      ...(codebuddyAdapter ? { codebuddyAdapter } : {}),
-      ...(workbuddyAdapter ? { workbuddyAdapter } : {}),
-      ...(traeAdapter ? { traeAdapter } : {}),
-      ...(cursorAdapter ? { cursorAdapter } : {}),
-      ...(qoderAdapter ? { qoderAdapter } : {}),
-    };
+  // Codex has an independent early-exit contract. The middle group completes
+  // preparation in catalog order before its first failure is reported.
+  if ((await prepare("codex"))?.ok === false) return failedEnable("codex");
+  for (const { id } of LIFECYCLE_CLIENTS) {
+    if (id !== "codex" && id !== "dsh") await prepare(id);
   }
-  if (codebuddyAdapter?.ok === false) {
-    const recovery = await recoverPreparationFailure("codebuddy_adapter_enable_failed");
-    return {
-      ok: false,
-      action: "start",
-      backend: recovery.backend,
-      ...(codexAdapter ? { codexAdapter } : {}),
-      ...(claudeAdapter ? { claudeAdapter } : {}),
-      ...(recovery.dshAdapter ? { dshAdapter: recovery.dshAdapter } : {}),
-      ...(opencodeAdapter ? { opencodeAdapter } : {}),
-      codebuddyAdapter,
-      ...(workbuddyAdapter ? { workbuddyAdapter } : {}),
-      ...(traeAdapter ? { traeAdapter } : {}),
-      ...(cursorAdapter ? { cursorAdapter } : {}),
-      ...(qoderAdapter ? { qoderAdapter } : {}),
-    };
-  }
-  if (workbuddyAdapter?.ok === false) {
-    const recovery = await recoverPreparationFailure("workbuddy_adapter_enable_failed");
-    return {
-      ok: false,
-      action: "start",
-      backend: recovery.backend,
-      ...(codexAdapter ? { codexAdapter } : {}),
-      ...(claudeAdapter ? { claudeAdapter } : {}),
-      ...(recovery.dshAdapter ? { dshAdapter: recovery.dshAdapter } : {}),
-      ...(opencodeAdapter ? { opencodeAdapter } : {}),
-      workbuddyAdapter,
-      ...(codebuddyAdapter ? { codebuddyAdapter } : {}),
-      ...(traeAdapter ? { traeAdapter } : {}),
-      ...(cursorAdapter ? { cursorAdapter } : {}),
-      ...(qoderAdapter ? { qoderAdapter } : {}),
-    };
-  }
-  if (traeAdapter?.ok === false) {
-    const recovery = await recoverPreparationFailure("trae_adapter_enable_failed");
-    return {
-      ok: false,
-      action: "start",
-      backend: recovery.backend,
-      ...(codexAdapter ? { codexAdapter } : {}),
-      ...(claudeAdapter ? { claudeAdapter } : {}),
-      ...(recovery.dshAdapter ? { dshAdapter: recovery.dshAdapter } : {}),
-      ...(opencodeAdapter ? { opencodeAdapter } : {}),
-      ...(codebuddyAdapter ? { codebuddyAdapter } : {}),
-      ...(workbuddyAdapter ? { workbuddyAdapter } : {}),
-      traeAdapter,
-      ...(cursorAdapter ? { cursorAdapter } : {}),
-      ...(qoderAdapter ? { qoderAdapter } : {}),
-    };
-  }
-  if (cursorAdapter?.ok === false) {
-    const recovery = await recoverPreparationFailure("cursor_adapter_enable_failed");
-    return {
-      ok: false,
-      action: "start",
-      backend: recovery.backend,
-      ...(codexAdapter ? { codexAdapter } : {}),
-      ...(claudeAdapter ? { claudeAdapter } : {}),
-      ...(recovery.dshAdapter ? { dshAdapter: recovery.dshAdapter } : {}),
-      ...(opencodeAdapter ? { opencodeAdapter } : {}),
-      ...(codebuddyAdapter ? { codebuddyAdapter } : {}),
-      ...(workbuddyAdapter ? { workbuddyAdapter } : {}),
-      ...(traeAdapter ? { traeAdapter } : {}),
-      cursorAdapter,
-      ...(qoderAdapter ? { qoderAdapter } : {}),
-    };
-  }
-  if (qoderAdapter?.ok === false) {
-    const recovery = await recoverPreparationFailure("qoder_adapter_enable_failed");
-    return {
-      ok: false,
-      action: "start",
-      backend: recovery.backend,
-      ...(codexAdapter ? { codexAdapter } : {}),
-      ...(claudeAdapter ? { claudeAdapter } : {}),
-      ...(recovery.dshAdapter ? { dshAdapter: recovery.dshAdapter } : {}),
-      ...(opencodeAdapter ? { opencodeAdapter } : {}),
-      ...(codebuddyAdapter ? { codebuddyAdapter } : {}),
-      ...(workbuddyAdapter ? { workbuddyAdapter } : {}),
-      ...(traeAdapter ? { traeAdapter } : {}),
-      ...(cursorAdapter ? { cursorAdapter } : {}),
-      qoderAdapter,
-    };
-  }
+  const failed = prepared.find(id => adapters[`${id}Adapter`]?.ok === false);
+  if (failed) return failedEnable(failed);
   const preparedDshAdapter = markOptionalDshAdapter(
     quiescedDsh?.ok === false
       ? quiescedDsh
@@ -563,85 +482,43 @@ async function executeMemoraxCodeStart(
         : undefined,
     optionalDsh,
   );
-  if (preparedDshAdapter?.ok === false && !optionalDsh) {
-    const recovery = await recoverPreparationFailure("dsh_adapter_enable_failed");
-    return {
-      ok: false,
-      action: "start",
-      backend: recovery.backend,
-      ...(codexAdapter ? { codexAdapter } : {}),
-      ...(claudeAdapter ? { claudeAdapter } : {}),
-      dshAdapter: recovery.dshAdapter ?? preparedDshAdapter,
-      ...(opencodeAdapter ? { opencodeAdapter } : {}),
-      ...(codebuddyAdapter ? { codebuddyAdapter } : {}),
-      ...(workbuddyAdapter ? { workbuddyAdapter } : {}),
-      ...(traeAdapter ? { traeAdapter } : {}),
-      ...(cursorAdapter ? { cursorAdapter } : {}),
-      ...(qoderAdapter ? { qoderAdapter } : {}),
-    };
-  }
+  if (preparedDshAdapter) adapters.dshAdapter = preparedDshAdapter;
+  if (preparedDshAdapter?.ok === false && !optionalDsh) return failedEnable("dsh");
+
   const backend = await startBackendService(serviceOptions);
   if (!backend.ok) {
-    const disabledCodex = codexAdapter
-      ? await codexAdapterLifecycle.disable({ argv, serviceOptions })
-      : undefined;
-    const disabledOpenCode = opencodeAdapter
-      ? await openCodeAdapterLifecycle.disable({ argv, serviceOptions })
-      : undefined;
-    const disabledCodeBuddy = codebuddyAdapter
-      ? await codeBuddyAdapterLifecycle.disable({ argv, serviceOptions })
-      : undefined;
-    const disabledWorkBuddy = workbuddyAdapter
-      ? await workBuddyAdapterLifecycle.disable({ argv, serviceOptions })
-      : undefined;
-    const disabledTrae = traeAdapter
-      ? await traeAdapterLifecycle.disable({ argv, serviceOptions })
-      : undefined;
-    const disabledCursor = cursorAdapter
-      ? await cursorAdapterLifecycle.disable({ argv, serviceOptions })
-      : undefined;
-    const disabledQoder = qoderAdapter
-      ? await qoderAdapterLifecycle.disable({ argv, serviceOptions })
-      : undefined;
-    return {
-      ok: false,
-      action: "start",
-      backend,
-      ...(disabledCodex ? { codexAdapter: disabledCodex } : {}),
-      ...(claudeAdapter ? { claudeAdapter } : {}),
-      ...(preparedDshAdapter ? { dshAdapter: preparedDshAdapter } : {}),
-      ...(disabledOpenCode ? { opencodeAdapter: disabledOpenCode } : {}),
-      ...(disabledCodeBuddy ? { codebuddyAdapter: disabledCodeBuddy } : {}),
-      ...(disabledWorkBuddy ? { workbuddyAdapter: disabledWorkBuddy } : {}),
-      ...(disabledTrae ? { traeAdapter: disabledTrae } : {}),
-      ...(disabledCursor ? { cursorAdapter: disabledCursor } : {}),
-      ...(disabledQoder ? { qoderAdapter: disabledQoder } : {}),
-    };
+    await disablePrepared(prepared);
+    return { ok: false, action: "start", backend, ...adapters };
   }
   const dshAdapter = markOptionalDshAdapter(preparedDshAdapter?.installed === true
     ? await dshLifecycle?.activate?.(lifecycleBackendContext)
     : preparedDshAdapter, optionalDsh);
+  if (dshAdapter) adapters.dshAdapter = dshAdapter;
+  else delete adapters.dshAdapter;
   const optionalDshUnavailable = isOptionalUnavailableDshAdapter(dshAdapter);
   return {
-    ok: claudeAdapter?.ok !== false
-      && (!codebuddyAdapter || isAdapterReady(codebuddyAdapter))
-      && (!workbuddyAdapter || isAdapterReady(workbuddyAdapter))
-      && (!cursorAdapter || isAdapterReady(cursorAdapter))
-      && (!qoderAdapter || isAdapterReady(qoderAdapter))
+    ok: [adapters.codebuddyAdapter, adapters.workbuddyAdapter, adapters.cursorAdapter, adapters.qoderAdapter]
+      .every(report => !report || isAdapterReady(report))
       && (!dshAdapter || isAdapterReady(dshAdapter) || optionalDshUnavailable),
     action: "start",
     ...(optionalDshUnavailable ? { degraded: true } : {}),
     backend,
-    ...(codexAdapter ? { codexAdapter } : {}),
-    ...(claudeAdapter ? { claudeAdapter } : {}),
-    ...(dshAdapter ? { dshAdapter } : {}),
-    ...(opencodeAdapter ? { opencodeAdapter } : {}),
-    ...(codebuddyAdapter ? { codebuddyAdapter } : {}),
-    ...(workbuddyAdapter ? { workbuddyAdapter } : {}),
-    ...(traeAdapter ? { traeAdapter } : {}),
-    ...(cursorAdapter ? { cursorAdapter } : {}),
-    ...(qoderAdapter ? { qoderAdapter } : {}),
+    ...adapters,
   };
+}
+
+async function disableAdapters(
+  context: AdapterLifecycleContext,
+  selected: (id: LifecycleClientId) => boolean,
+  dshLifecycle?: DshAdapterLifecycleParticipant,
+): Promise<ClientAdapterReports> {
+  const reports: ClientAdapterReports = {};
+  for (const { id, reportKey } of LIFECYCLE_CLIENTS) {
+    if (!selected(id)) continue;
+    const participant = id === "dsh" ? dshLifecycle : ADAPTER_PARTICIPANTS[id];
+    if (participant) reports[reportKey] = await participant.disable(context);
+  }
+  return reports;
 }
 
 function expectedBackendUrl(serviceOptions: BackendServiceOptions): string {
@@ -693,18 +570,8 @@ async function executeMemoraxCodeStop(
       remainingClients: activeClients,
     };
   }
-  const remaining = activeClients && hasExplicitClientSelection(argv)
-    ? {
-      codex: activeClients.codex && !clients.codex,
-      claude: activeClients.claude && !clients.claude,
-      dsh: activeClients.dsh && !clients.dsh,
-      opencode: activeClients.opencode && !clients.opencode,
-      codebuddy: activeClients.codebuddy && !clients.codebuddy,
-      workbuddy: activeClients.workbuddy && !clients.workbuddy,
-      trae: activeClients.trae && !clients.trae,
-      cursor: activeClients.cursor && !clients.cursor,
-      qoder: activeClients.qoder && !clients.qoder,
-    }
+  const remaining = activeClients && hasOption(argv, "--clients")
+    ? Object.fromEntries(LIFECYCLE_CLIENTS.map(({ id }) => [id, activeClients[id] && !clients[id]])) as ManagedClients
     : undefined;
   const hasRemainingClients = LIFECYCLE_CLIENTS.some(({ id }) => remaining?.[id] === true);
   const backendOnlyStop = LIFECYCLE_CLIENTS.every(({ id }) => !clients[id]);
@@ -748,35 +615,8 @@ async function executeMemoraxCodeStop(
       remainingClients: activeClients,
     };
   }
-  const codexAdapter = clients.codex
-    ? await codexAdapterLifecycle.disable({ argv, serviceOptions })
-    : undefined;
-  const claudeAdapter = clients.claude
-    ? await claudeAdapterLifecycle.disable({ argv, serviceOptions })
-    : undefined;
-  const dshAdapter = clients.dsh && dshLifecycle
-    ? await dshLifecycle.disable({ argv, serviceOptions })
-    : undefined;
-  const opencodeAdapter = clients.opencode
-    ? await openCodeAdapterLifecycle.disable({ argv, serviceOptions })
-    : undefined;
-  const codebuddyAdapter = clients.codebuddy
-    ? await codeBuddyAdapterLifecycle.disable({ argv, serviceOptions })
-    : undefined;
-  const workbuddyAdapter = clients.workbuddy
-    ? await workBuddyAdapterLifecycle.disable({ argv, serviceOptions })
-    : undefined;
-  const traeAdapter = clients.trae
-    ? await traeAdapterLifecycle.disable({ argv, serviceOptions })
-    : undefined;
-  const cursorAdapter = clients.cursor
-    ? await cursorAdapterLifecycle.disable({ argv, serviceOptions })
-    : undefined;
-  const qoderAdapter = clients.qoder
-    ? await qoderAdapterLifecycle.disable({ argv, serviceOptions })
-    : undefined;
-  const adaptersOk = lifecycleAdapterReports({ codexAdapter, claudeAdapter, dshAdapter, opencodeAdapter, codebuddyAdapter, workbuddyAdapter, traeAdapter, cursorAdapter, qoderAdapter })
-    .every(({ report }) => report.ok !== false);
+  const adapters = await disableAdapters({ argv, serviceOptions }, id => clients[id] === true, dshLifecycle);
+  const adaptersOk = Object.values(adapters).every(report => report.ok !== false);
   const backend = stoppedBackend
     ?? (adaptersOk
       ? preservedBackendResult(serviceOptions, "active_clients_remaining")
@@ -787,15 +627,7 @@ async function executeMemoraxCodeStop(
       ok,
       action: "stop",
       backend,
-      ...(codexAdapter ? { codexAdapter } : {}),
-      ...(claudeAdapter ? { claudeAdapter } : {}),
-      ...(dshAdapter ? { dshAdapter } : {}),
-      ...(opencodeAdapter ? { opencodeAdapter } : {}),
-      ...(codebuddyAdapter ? { codebuddyAdapter } : {}),
-      ...(workbuddyAdapter ? { workbuddyAdapter } : {}),
-      ...(traeAdapter ? { traeAdapter } : {}),
-      ...(cursorAdapter ? { cursorAdapter } : {}),
-      ...(qoderAdapter ? { qoderAdapter } : {}),
+      ...adapters,
     },
     remainingClients: packageReplacement
       ? activeClients
@@ -912,79 +744,43 @@ async function executeMemoraxCodeUninstall(
       removesUserState: false,
     };
   }
-  const codexPlugin = clients.codex
-    ? await codexAdapterLifecycle.remove({ argv, serviceOptions })
-    : undefined;
-  const claudePlugin = clients.claude
-    ? await claudeAdapterLifecycle.remove({ argv, serviceOptions })
-    : undefined;
-  const dshPlugin = clients.dsh && dshLifecycle
-    ? await dshLifecycle.remove({ argv, serviceOptions })
-    : undefined;
-  const opencodePlugin = clients.opencode
-    ? await openCodeAdapterLifecycle.remove({ argv, serviceOptions })
-    : undefined;
-  const codebuddyPlugin = clients.codebuddy
-    ? await codeBuddyAdapterLifecycle.remove({ argv, serviceOptions })
-    : undefined;
-  const workbuddyPlugin = clients.workbuddy
-    ? await workBuddyAdapterLifecycle.remove({ argv, serviceOptions })
-    : undefined;
-  const traePlugin = clients.trae
-    ? await traeAdapterLifecycle.remove({ argv, serviceOptions })
-    : undefined;
-  const cursorPlugin = clients.cursor
-    ? await cursorAdapterLifecycle.remove({ argv, serviceOptions })
-    : undefined;
-  const qoderPlugin = clients.qoder
-    ? await qoderAdapterLifecycle.remove({ argv, serviceOptions })
-    : undefined;
-  const pluginCleanupOk = codexPlugin?.ok !== false
-    && claudePlugin?.ok !== false
-    && dshPlugin?.ok !== false
-    && opencodePlugin?.ok !== false
-    && codebuddyPlugin?.ok !== false
-    && workbuddyPlugin?.ok !== false
-    && traePlugin?.ok !== false
-    && cursorPlugin?.ok !== false
-    && qoderPlugin?.ok !== false;
+  const removalContext = { argv, serviceOptions };
+  const removals: Partial<MemoraxCodeLifecycleReport> = {};
+  let pluginCleanupOk = true;
+  let removesPlugin = false;
+  for (const { id, reportKey } of LIFECYCLE_CLIENTS) {
+    if (!clients[id]) continue;
+    let result: { ok?: boolean; skipped?: boolean };
+    if (id === "dsh") {
+      if (!dshLifecycle) continue;
+      result = removals.dshAdapter = await dshLifecycle.remove(removalContext);
+    } else {
+      const plugin = await ADAPTER_PARTICIPANTS[id].remove(removalContext);
+      result = plugin;
+      if (id === "claude" || id === "opencode") {
+        const adapter = stopped[reportKey];
+        if (adapter) removals[reportKey] = { ...adapter, pluginRemove: plugin };
+      } else {
+        Object.assign(removals, { [`${id}Plugin`]: plugin });
+      }
+    }
+    if (result.ok === false) pluginCleanupOk = false;
+    if (result.ok === true && (id !== "dsh" || result.skipped !== true)) removesPlugin = true;
+  }
   const npmPackageRemoval = !pluginCleanupOk
     ? skippedNpmPackageRemoval("plugin_cleanup_failed")
     : canRemoveSharedPackage
       ? await removeNpmPackageIfInstalled(argv)
       : skippedNpmPackageRemoval("partial_client_uninstall");
-  const claudeAdapter = stopped.claudeAdapter && claudePlugin
-    ? { ...stopped.claudeAdapter, pluginRemove: claudePlugin }
-    : stopped.claudeAdapter;
-  const dshAdapter = dshPlugin ?? stopped.dshAdapter;
-  const opencodeAdapter = stopped.opencodeAdapter && opencodePlugin
-    ? { ...stopped.opencodeAdapter, pluginRemove: opencodePlugin }
-    : stopped.opencodeAdapter;
   const ok = pluginCleanupOk && npmPackageRemoval.ok !== false;
   if (ok) commitActiveManagedClients(memoraxCodeHome, stopExecution.remainingClients);
   return {
     ...stopped,
     ok,
     action: "uninstall",
-    ...(codexPlugin ? { codexPlugin } : {}),
-    ...(claudeAdapter ? { claudeAdapter } : {}),
-    ...(dshAdapter ? { dshAdapter } : {}),
-    ...(opencodeAdapter ? { opencodeAdapter } : {}),
-    ...(codebuddyPlugin ? { codebuddyPlugin } : {}),
-    ...(workbuddyPlugin ? { workbuddyPlugin } : {}),
-    ...(traePlugin ? { traePlugin } : {}),
-    ...(cursorPlugin ? { cursorPlugin } : {}),
-    ...(qoderPlugin ? { qoderPlugin } : {}),
+    ...removals,
     npmPackageRemoval,
-    removesPlugin: codexPlugin?.ok === true
-      || claudePlugin?.ok === true
-      || (dshPlugin?.ok === true && dshPlugin.skipped !== true)
-      || opencodePlugin?.ok === true
-      || codebuddyPlugin?.ok === true
-      || workbuddyPlugin?.ok === true
-      || traePlugin?.ok === true
-      || cursorPlugin?.ok === true
-      || qoderPlugin?.ok === true,
+    removesPlugin,
     removesUserState: false,
   };
 }
@@ -1000,7 +796,7 @@ function isCompleteSuccessfulUninstall(report: MemoraxCodeLifecycleReport): bool
 }
 
 async function removeNpmPackageIfInstalled(argv: string[]): Promise<NpmPackageRemovalReport> {
-  if (argv.includes("--no-npm-uninstall")) {
+  if (hasFlag(argv, "--no-npm-uninstall")) {
     return { ok: true, action: "npm-package-remove", skipped: true, reason: "disabled_by_flag" };
   }
   const packageRoot = await currentNpmPackageRoot();
@@ -1072,15 +868,16 @@ async function activeClientsFor(memoraxCodeHome: string, argv: string[]): Promis
 async function managedClientsFor(
   argv: string[],
   serviceOptions: BackendServiceOptions,
-  options: { preferActive?: boolean } = {},
+  options: { preferActive?: boolean; persistedOnly?: boolean } = {},
 ): Promise<ManagedClients> {
   const memoraxCodeHome = memoraxCodeHomeForService(serviceOptions);
-  if (hasExplicitClientSelection(argv)) return resolveManagedClients(argv);
-  if (options.preferActive && !hasExplicitClientSelection(argv)) {
+  const selectionArgs = options.persistedOnly ? [] : argv;
+  if (hasOption(selectionArgs, "--clients")) return resolveManagedClients(selectionArgs);
+  if (options.preferActive) {
     const active = await activeClientsFor(memoraxCodeHome, argv);
     if (active) return active;
   }
-  return resolveCodeBuddyClientSelection(resolveManagedClients(argv, loadManagedClientsConfig(memoraxCodeHome)), memoraxCodeHome, argv);
+  return resolveCodeBuddyClientSelection(resolveManagedClients(selectionArgs, loadManagedClientsConfig(memoraxCodeHome)), memoraxCodeHome, argv);
 }
 
 async function configuredClientsForPackageRemoval(
@@ -1122,30 +919,13 @@ function commitActiveManagedClients(memoraxCodeHome: string, clients: ManagedCli
   else clearActiveManagedClients(memoraxCodeHome);
 }
 
-function hasExplicitClientSelection(argv: string[]): boolean {
-  return argv.includes("--clients");
-}
-
 function isOptionalDshSelection(argv: string[]): boolean {
   return !isDshAdapterRecovery()
-    && (!hasExplicitClientSelection(argv) || truthyEnv(process.env[DSH_OPTIONAL_ENV]));
-}
-
-function argValue(argv: string[], name: string): string | undefined {
-  const index = argv.indexOf(name);
-  return index >= 0 ? argv[index + 1] : undefined;
+    && (!hasOption(argv, "--clients") || truthyEnv(process.env[DSH_OPTIONAL_ENV]));
 }
 
 function includesManagedClients(selection: ManagedClients, required: ManagedClients): boolean {
-  return (!required.codex || selection.codex)
-    && (!required.claude || selection.claude)
-    && (!required.dsh || selection.dsh)
-    && (!required.opencode || selection.opencode)
-    && (!required.codebuddy || selection.codebuddy === true)
-    && (!required.workbuddy || selection.workbuddy === true)
-    && (!required.trae || selection.trae === true)
-    && (!required.cursor || selection.cursor === true)
-    && (!required.qoder || selection.qoder === true);
+  return LIFECYCLE_CLIENTS.every(({ id }) => !required[id] || selection[id] === true);
 }
 
 function isPackageReplacement(): boolean {
@@ -1377,10 +1157,6 @@ async function withMemoraxCodeLifecycleLock(
   }
 }
 
-export function isOptionalUnavailableDshAdapter(report: AdapterReport | undefined): boolean {
-  return Boolean(report?.optional === true && !isAdapterReady(report));
-}
-
 function markOptionalDshAdapter(
   report: AdapterReport | undefined,
   optional: boolean,
@@ -1388,18 +1164,6 @@ function markOptionalDshAdapter(
   return report && optional && !isAdapterReady(report)
     ? { ...report, optional: true }
     : report;
-}
-
-
-export function isOptionalUnconfiguredClaudeAdapter(report: AdapterReport | undefined, codexAdapter: AdapterReport | undefined): boolean {
-  return Boolean(
-    report
-      && codexAdapter
-      && isAdapterReady(codexAdapter)
-      && report.ok !== false
-      && report.installed !== true
-      && !report.error,
-  );
 }
 
 

@@ -44,6 +44,7 @@ export type MemoryTurnState = Omit<MemoryTurnStart, "repositoryMemory"> & Readon
 
 export type MemoryTurnWritebackSkipReason =
   | "turn_metadata_mismatch"
+  | ExplicitTurnDiscardReason
   | "config_missing"
   | RepositoryMemoryScopeFailureReason
   | AutomaticMemoryWritebackRejectionReason;
@@ -75,7 +76,8 @@ export type MemoryMaterializedTurn = Readonly<{
   assistantText: string;
 }>;
 
-export type MemoryTurnDiscardReason = "interrupted" | "rolled_back" | "superseded";
+type ExplicitTurnDiscardReason = "interrupted" | "rolled_back";
+export type MemoryTurnDiscardReason = ExplicitTurnDiscardReason | "superseded";
 
 export type MemoryTurnCoordinatorOptions = {
   automaticWriteback: AutomaticMemoryWritebackEnqueue;
@@ -108,6 +110,7 @@ const DEFAULT_CLEANUP_INTERVAL_MS = 60 * 1000;
 
 export function createMemoryTurnCoordinator(options: MemoryTurnCoordinatorOptions): MemoryTurnCoordinator {
   const turns = new Map<string, MemoryTurnState>();
+  const discardedTurns = new Map<string, ExplicitTurnDiscardReason>();
   const now = options.now ?? (() => Date.now());
   const ttlMs = positiveInteger(options.ttlMs, DEFAULT_TTL_MS);
   const maxEntries = positiveInteger(options.maxEntries, DEFAULT_MAX_ENTRIES);
@@ -156,19 +159,18 @@ export function createMemoryTurnCoordinator(options: MemoryTurnCoordinatorOption
         .sort((left, right) => right.createdAt - left.createdAt)[0];
     },
     discardTurn(key, reason) {
-      switch (reason) {
-        case "interrupted":
-        case "rolled_back":
-        case "superseded": {
-          const discarded = turns.delete(turnKey(key));
-          try {
-            options.onTurnDiscarded?.(key, reason);
-          } catch {
-            // Optional search guidance cannot change explicit metadata discard.
-          }
-          return discarded;
-        }
+      const id = turnKey(key);
+      if (reason !== "superseded") {
+        discardedTurns.set(id, reason);
+        evictOldest(discardedTurns, maxEntries);
       }
+      const discarded = turns.delete(id);
+      try {
+        options.onTurnDiscarded?.(key, reason);
+      } catch {
+        // Optional search guidance cannot change explicit metadata discard.
+      }
+      return discarded;
     },
     async completeMaterializedTurn(input) {
       const observedAt = now();
@@ -179,13 +181,18 @@ export function createMemoryTurnCoordinator(options: MemoryTurnCoordinatorOption
         reason,
         metadataDisposition: turnMetadataDisposition(turns, input, false),
       });
-      if (input.metadata && turnKey(input.metadata) !== turnKey(input.key)) {
+      const id = turnKey(input.key);
+      const discarded = discardedTurns.get(id);
+      if (discarded) return reject(discarded);
+      if (input.metadata && turnKey(input.metadata) !== id) {
         return reject("turn_metadata_mismatch");
       }
       if (input.metadata?.repositoryScopeReason || (input.metadata && !input.metadata.repositoryScope)) {
         return reject(input.metadata.repositoryScopeReason ?? "workspace_scope_unavailable");
       }
       const current = await input.resolveRepositoryMemory();
+      const discardedDuringResolution = discardedTurns.get(id);
+      if (discardedDuringResolution) return reject(discardedDuringResolution);
       if (!current.ok) return reject(current.reason);
       const currentScope = current.memory.scope;
       if (!currentScope) {
@@ -251,6 +258,7 @@ export function createMemoryTurnCoordinator(options: MemoryTurnCoordinatorOption
     close() {
       clearInterval(timer);
       turns.clear();
+      discardedTurns.clear();
     },
   };
 }
@@ -290,12 +298,8 @@ function cleanupExpired(turns: Map<string, MemoryTurnState>, nowMs: number, ttlM
   }
 }
 
-function evictOldest(turns: Map<string, MemoryTurnState>, maxEntries: number): void {
-  while (turns.size > maxEntries) {
-    const oldest = turns.keys().next().value;
-    if (typeof oldest !== "string") return;
-    turns.delete(oldest);
-  }
+function evictOldest<T>(entries: Map<string, T>, maxEntries: number): void {
+  if (entries.size > maxEntries) entries.delete(entries.keys().next().value!);
 }
 
 function positiveInteger(value: unknown, fallback: number): number {

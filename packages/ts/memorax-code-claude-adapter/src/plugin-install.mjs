@@ -5,7 +5,7 @@ import { dirname, join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { fileURLToPath } from "node:url";
 import { claudeSettingsPath, defaultClaudeHome, defaultMemoraxCodeHome, installedMarketplacePath } from "./adapter-paths.mjs";
-import { atomicWriteJson, readJsonFile, stringOption } from "./config-utils.mjs";
+import { atomicWriteJson, readJsonFile, stringOption } from "../../memorax-code-adapter-common/src/config-utils.mjs";
 import {
   CLAUDE_PLUGIN_HOOK_COMMAND_FILES,
   collectClaudePluginArtifactSources,
@@ -33,8 +33,10 @@ const STABLE_SHELL_REQUIRED_FILES = Object.freeze([
   "memorax-code-adapter-common/src/backend-command.mjs",
   "memorax-code-adapter-common/src/hooks/capture-cwd-hook.mjs",
   "memorax-code-adapter-common/src/hooks/client-hook-launcher.mjs",
+  "memorax-code-adapter-common/src/clients/client-descriptors.mjs",
   "memorax-code-adapter-common/src/config-utils.mjs",
   "memorax-code-adapter-common/src/diagnostic-record.mjs",
+  "memorax-code-adapter-common/src/package-command.mjs",
   "memorax-code-adapter-common/src/setup-completion.mjs",
   "memorax-code-adapter-common/src/hooks/ensure-backend-runner.mjs",
   "memorax-code-adapter-common/src/hooks/hook-diagnostics.mjs",
@@ -50,6 +52,7 @@ const STABLE_SHELL_REQUIRED_FILES = Object.freeze([
   "memorax-code-adapter-common/src/repo-memory/repo-memory-job-context.mjs",
   "memorax-code-adapter-common/src/personal-memory/procedure-memory-context.mjs",
   "memorax-code-adapter-common/src/personal-memory/user-profile-context.mjs",
+  "memorax-code-adapter-common/src/personal-memory/user-profile-parser.mjs",
   "memorax-code-adapter-common/src/runtime-record.mjs",
   "memorax-code-adapter-common/src/windows-directory-retry.mjs",
 ]);

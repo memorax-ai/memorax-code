@@ -1,9 +1,14 @@
 import { attachDeploymentFailure, deploymentFailure } from "../../../../memorax-code-adapter-common/src/deployment-failure.mjs";
+import { recordedRemovalHome, resolveRemovalOptions } from "../../lifecycle/adapter-participant.js";
+import { argValue } from "../../lifecycle/cli-args.js";
+import { backendServiceHome } from "../../lifecycle/lock.js";
 import type {
   AdapterLifecycleBackendContext,
   AdapterLifecycleContext,
   AdapterLifecycleParticipant,
+  AdapterRemovalReport,
   AdapterReport,
+  ClientPluginRemovalOptions,
 } from "../../lifecycle/participant.js";
 
 type DshProfileLifecycle = Readonly<{
@@ -12,7 +17,7 @@ type DshProfileLifecycle = Readonly<{
   activate(): AdapterReport;
   quiesce(): AdapterReport;
   disable(): AdapterReport;
-  remove(): AdapterReport;
+  remove(): AdapterReport & AdapterRemovalReport;
 }>;
 
 type DshProfileLifecycleModule = Readonly<{
@@ -24,6 +29,24 @@ type DshProfileLifecycleModule = Readonly<{
 }>;
 
 export type DshAdapterLifecycleParticipant = AdapterLifecycleParticipant<AdapterReport>;
+
+export async function prepareDshAdapterLifecycleRemoval(input: ClientPluginRemovalOptions) {
+  const module = await loadDshProfileLifecycle();
+  const options = resolveRemovalOptions(input);
+  const target = {
+    memoraxCodeHome: options.memoraxCodeHome,
+    homeDir: options.homeDir,
+    dshHome: options.dshHome || process.env.DSH_HOME?.trim() || recordedRemovalHome(options, "dsh", "dshHome"),
+    adapterRoot: options.dshAdapterRoot || undefined,
+    dshCommand: options.dshCommand || undefined,
+  };
+  return () => module.withDshPluginLifecycleLock(target, (lifecycle) => lifecycle.remove());
+}
+
+export const dshPackageRemoval = {
+  packageRemovalAction: "dsh-plugin-remove",
+  prepareRemove: prepareDshAdapterLifecycleRemoval,
+};
 
 export async function collectDshAdapterLifecycleStatus(
   context: AdapterLifecycleBackendContext,
@@ -54,6 +77,7 @@ export async function withDshAdapterLifecycleLock<T>(
 
 function lockedDshAdapterLifecycle(lifecycle: DshProfileLifecycle): DshAdapterLifecycleParticipant {
   return {
+    ...dshPackageRemoval,
     status: () => runLockedDshPhase("status", () => lifecycle.status()),
     prepareEnable: () => runLockedDshPhase(
       "prepareEnable",
@@ -88,7 +112,7 @@ function normalizeDshReport(report: AdapterReport): AdapterReport {
 function dshAdapterOptions(context: AdapterLifecycleContext): Record<string, unknown> {
   const { argv, serviceOptions } = context;
   return {
-    memoraxCodeHome: serviceOptions.home,
+    memoraxCodeHome: backendServiceHome(serviceOptions),
     ...(argValue(argv, "--dsh-home") ? { dshHome: argValue(argv, "--dsh-home") } : {}),
     ...(argValue(argv, "--dsh-command") ? { dshCommand: argValue(argv, "--dsh-command") } : {}),
     ...(argValue(argv, "--dsh-desktop-command")
@@ -116,11 +140,4 @@ function dshFailure(action: string, error: unknown): AdapterReport {
 async function loadDshProfileLifecycle(): Promise<DshProfileLifecycleModule> {
   return await import(new URL("../../../../memorax-code-dsh-adapter/src/profile-lifecycle.mjs", import.meta.url).href)
     .catch((error) => { throw attachDeploymentFailure(error, "adapter-load"); });
-}
-
-function argValue(argv: string[], name: string): string | undefined {
-  const index = argv.indexOf(name);
-  if (index >= 0) return argv[index + 1];
-  const inline = argv.find((arg) => arg.startsWith(`${name}=`));
-  return inline?.slice(name.length + 1);
 }

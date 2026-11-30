@@ -7,6 +7,7 @@ import {
   stringOption,
   withJsonFileLock,
 } from "../config-utils.mjs";
+import { nonBlankPath } from "../runtime-record.mjs";
 import {
   isMemorySkillReminderDue,
   codingMemoryReminderContext,
@@ -256,8 +257,8 @@ function defaultMemoraxCodeHome() {
 }
 
 function resolveMemoraxCodeHome(options) {
-  return stringOption(options.memoraxCodeHome)
-    ?? process.env.MEMORAX_CODE_HOME
+  return nonBlankPath(options?.memoraxCodeHome)
+    ?? nonBlankPath(process.env.MEMORAX_CODE_HOME)
     ?? defaultMemoraxCodeHome();
 }
 

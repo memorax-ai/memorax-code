@@ -40,8 +40,10 @@
     "src/runtime-state.mjs",
     "memorax-code-adapter-common/src/backend-command.mjs",
     "memorax-code-adapter-common/src/backend-connection.mjs",
+    "memorax-code-adapter-common/src/clients/client-descriptors.mjs",
     "memorax-code-adapter-common/src/config-utils.mjs",
     "memorax-code-adapter-common/src/diagnostic-record.mjs",
+    "memorax-code-adapter-common/src/package-command.mjs",
     "memorax-code-adapter-common/src/setup-completion.mjs",
     "memorax-code-adapter-common/src/hooks/ensure-backend-runner.mjs",
     "memorax-code-adapter-common/src/hooks/hook-diagnostics.mjs",
@@ -58,6 +60,7 @@
     "memorax-code-adapter-common/src/repo-memory/repo-memory-update-policy-evaluator.mjs",
     "memorax-code-adapter-common/src/repo-memory/repo-memory-update-policy.mjs",
     "memorax-code-adapter-common/src/personal-memory/user-profile-context.mjs",
+    "memorax-code-adapter-common/src/personal-memory/user-profile-parser.mjs",
     "memorax-code-adapter-common/src/runtime-record.mjs",
     "memorax-code-adapter-common/src/windows-directory-retry.mjs",
     "memorax-code-adapter-common/src/windows-cli-invocation.mjs"

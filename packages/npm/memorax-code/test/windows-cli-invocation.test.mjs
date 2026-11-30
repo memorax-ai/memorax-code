@@ -52,16 +52,18 @@ test("Windows Claude npm shim resolves the official native executable", () => {
 test("Windows DSH npm shim resolves the official Node entrypoint", () => {
   const shim = "C:\\MemoraX Code 中文\\bin\\dsh.cmd";
   const cli = "C:\\MemoraX Code 中文\\bin\\node_modules\\@deepseek-ai\\dsh\\lib\\bin.js";
-  assert.deepEqual(resolveAdapterCommonCliInvocation("dsh", ["--version"], {
-    platform: "win32",
-    resolvedCommand: shim,
-    nodePath: "C:\\node.exe",
-    env: {},
-    existsSync: (candidate) => candidate === cli,
-  }), {
-    command: "C:\\node.exe",
-    args: [cli, "--version"],
-  });
+  for (const resolve of [resolveWindowsCliInvocation, resolveAdapterCommonCliInvocation]) {
+    assert.deepEqual(resolve("dsh", ["--version"], {
+      platform: "win32",
+      resolvedCommand: shim,
+      nodePath: "C:\\node.exe",
+      env: {},
+      existsSync: (candidate) => candidate === cli,
+    }), {
+      command: "C:\\node.exe",
+      args: [cli, "--version"],
+    });
+  }
 });
 
 test("Windows CodeBuddy npm shims resolve official global and local Node entrypoints", () => {

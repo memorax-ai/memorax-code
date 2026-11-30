@@ -45,15 +45,15 @@ are not a compatibility contract.
 
 ## New configuration
 
-The generated template selects the existing client integrations, including the
-optional CodeBuddy/WorkBuddy, Trae, Cursor, and Qoder adapters, enables automatic
-writeback, sets the preferred language to Chinese (`zh`), uses a five-turn skill
-reminder and a 72-hour repository-update interval, and
-enables content-bearing local traces for every supported client. Foreground
-setup records the clients it detects on the host and leaves the others
-undecided. The tables below
-list all fallbacks, including tuning fields omitted from the generated file.
-Fresh setup also includes the disabled [Jev configuration](#jev-provider-configuration).
+Foreground setup creates `config.toml` after checking the installed clients
+and determining their selection. If you run `memorax-code start` first, it
+seeds a missing file with Codex, Claude Code, DSH and OpenCode enabled.
+Both paths enable automatic writeback, use Chinese (`zh`) for new memories,
+set the skill reminder to five turns and the repository-update interval to
+72 hours, and enable content-bearing local traces for every supported client.
+They also include the disabled [Jev configuration](#jev-provider-configuration).
+The tables below list all fallbacks, including tuning fields omitted from the
+generated file.
 
 On POSIX systems MemoraX Code creates `$MEMORAX_CODE_HOME` with mode `0700`
 and a new `config.toml` with mode `0600`. Windows relies on the current user's
@@ -795,8 +795,10 @@ Claude Code, DSH, and Trae retain their existing scope rules. Claude Cowork is
 not included in this integration.
 
 Automatic writeback and Skill Add/Search use the same resolved scope. The CLI
-uses the matching current-Turn context when invoked by an integrated client;
-standalone CLI commands resolve their working directory. Local client/session
+uses the matching current-Turn context when invoked by an integrated client.
+A damaged, unreadable, or conflicting record for that session stops the
+operation with a workspace scope error. An expired record allows the CLI to
+resolve its working directory, as standalone commands do. Local client/session
 identity and physical workspace identity remain separate even when remote
 memory is shared. Resolution never falls back to the bare base user ID.
 

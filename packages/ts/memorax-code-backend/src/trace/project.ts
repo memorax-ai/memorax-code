@@ -1,12 +1,14 @@
 import { createHash } from "node:crypto";
-import { existsSync, realpathSync } from "node:fs";
+import { lstatSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { setTraceCacheEntry } from "./cache.js";
 
 export type MemoryProjectIdentity = Readonly<{
   projectId: string;
   projectLabel: string;
 }>;
 
+const MAX_PROJECT_CWDS = 1024;
 const projectsByCwd = new Map<string, MemoryProjectIdentity>();
 
 export function resolveMemoryProject(cwd: string | undefined): MemoryProjectIdentity | undefined {
@@ -17,14 +19,21 @@ export function resolveMemoryProject(cwd: string | undefined): MemoryProjectIden
 
   let current = normalizedCwd;
   while (true) {
-    if (existsSync(join(current, ".git"))) {
+    let marker;
+    try {
+      marker = lstatSync(join(current, ".git"), { throwIfNoEntry: false });
+    } catch {
+      return undefined;
+    }
+    if (marker) {
+      if (!marker.isDirectory() && !marker.isFile()) return undefined;
       const root = normalizePath(current);
       const label = basename(root).trim();
       const identity = {
         projectId: `repo:${createHash("sha256").update(root).digest("hex").slice(0, 32)}`,
         projectLabel: isSafeProjectLabel(label) ? label : "Repository",
       };
-      projectsByCwd.set(normalizedCwd, identity);
+      setTraceCacheEntry(projectsByCwd, normalizedCwd, identity, MAX_PROJECT_CWDS);
       return identity;
     }
     const parent = dirname(current);

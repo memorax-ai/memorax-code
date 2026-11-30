@@ -69,7 +69,7 @@ type MemoryCliObservability = {
 
 type MemoryCliTraceBinding = Readonly<{
   client: TraceClient | "codebuddy-native";
-  expectedSessionId?: string;
+  expectedSessionId: string;
 }>;
 
 export async function runMemoryCli(args: string[], options: MemoryCliOptions = {}): Promise<MemoryCliResult> {
@@ -157,9 +157,7 @@ async function memorySearch(args: string[], options: MemoryCliOptions): Promise<
   const response = await invokeMemoraxMemoryProvider(
     { sessionId: memoryCliSessionId(args, options.env), prompt: query },
     {
-      provider_family: "memory",
       provider_id: "memory.memorax",
-      transport: "external_http",
       slot: "state_context",
       operation: "query",
       query,
@@ -227,12 +225,9 @@ async function memoryAdd(args: string[], options: MemoryCliOptions): Promise<Mem
   const response = await invokeMemoraxMemoryProvider(
     { sessionId, prompt: memory },
     {
-      provider_family: "memory",
       provider_id: "memory.memorax",
-      transport: "external_http",
       slot: "state_context",
       operation: "writeback",
-      dispatch: "async_best_effort",
       context: {
         idempotencyKey: `memory-cli:${sessionId}:${hashText(`${memoryType.value}\n${reason.value}\n${memoryResult.identity}`)}`,
         messages: memoryResult.messages,
@@ -279,34 +274,50 @@ async function resolveMemoryCliRepositoryMemory(
   const env = options.env ?? process.env;
   const memoraxCodeHome = defaultMemoraxCodeHome(env);
   const binding = memoryCliTraceBinding(env);
-  if (binding?.client === "codebuddy-native") {
-    // Both products expose the same native session variable. Only a unique,
-    // exact current-turn record whose workspace validates can identify one.
-    const candidates = await Promise.all((["codebuddy", "workbuddy"] as const).map(async (client) => {
-      const current = await readCurrentTraceTurn({ client, memoraxCodeHome, env, expectedSessionId: binding.expectedSessionId });
-      if (!current.ok || !current.traceContext.turnId || !current.traceContext.cwd) return undefined;
-      const result = await resolveMemoryCliRepositoryMemoryFromTurn(options, current.traceContext);
-      return result.ok ? { ...result, traceContext: current.traceContext } : result;
-    }));
-    const matches = candidates.filter((candidate) => candidate?.ok === true);
-    if (matches.length === 1) return matches[0]!;
-    // Without an operational turn, native shell commands retain ordinary cwd
-    // scope. A present turn with conflicting scope must still fail closed.
-    if (candidates.every((candidate) => candidate === undefined)) {
-      return resolveMemoryCliRepositoryMemoryFromTurn(options);
+  if (!binding) return resolveMemoryCliRepositoryMemoryFromTurn(options);
+
+  // Both products expose the same native session ID. A damaged session record
+  // blocks both candidates even if the other workspace matches.
+  const nativeCodeBuddy = binding.client === "codebuddy-native";
+  const clients: TraceClient[] = nativeCodeBuddy ? ["codebuddy", "workbuddy"] : [binding.client];
+  const turns = await Promise.all(clients.map(async (client) => ({
+    client,
+    current: await readCurrentTraceTurn({ client, memoraxCodeHome, env, expectedSessionId: binding.expectedSessionId }),
+  })));
+  const contexts: TraceContext[] = [];
+  for (const { client, current } of turns) {
+    if (!current.ok) {
+      if (current.source === "global" || current.reason === "missing" || current.reason === "stale") continue;
+      const detail = {
+        corrupt_json: "contains malformed JSON",
+        unreadable: "could not be read",
+        invalid: "has invalid fields",
+        session_mismatch: "belongs to another session",
+      }[current.reason];
+      return {
+        ok: false,
+        reason: current.reason === "session_mismatch" ? "workspace_scope_mismatch" : "workspace_scope_unavailable",
+        error: `The ${traceClientLabel(client)} session current-turn record ${detail}.`,
+      };
     }
-    return {
-      ok: false,
-      reason: "workspace_scope_mismatch",
-      error: "memory CLI cannot uniquely bind the native CodeBuddy/WorkBuddy session to a current turn in this workspace; start a new session in the target scope",
-    };
+    if (!nativeCodeBuddy || (current.traceContext.turnId && current.traceContext.cwd)) {
+      contexts.push(current.traceContext);
+    }
   }
-  const current = binding
-    ? await readCurrentTraceTurn({ client: binding.client, memoraxCodeHome, env, expectedSessionId: binding.expectedSessionId })
-    : undefined;
-  const traceContext = current?.ok ? current.traceContext : undefined;
-  const result = await resolveMemoryCliRepositoryMemoryFromTurn(options, traceContext);
-  return result.ok ? { ...result, traceContext } : result;
+  if (contexts.length === 0) return resolveMemoryCliRepositoryMemoryFromTurn(options);
+
+  const candidates = await Promise.all(contexts.map(async (traceContext) => {
+    const result = await resolveMemoryCliRepositoryMemoryFromTurn(options, traceContext);
+    return result.ok ? { ...result, traceContext } : result;
+  }));
+  if (!nativeCodeBuddy) return candidates[0]!;
+  const matches = candidates.filter((candidate) => candidate.ok);
+  if (matches.length === 1) return matches[0]!;
+  return {
+    ok: false,
+    reason: "workspace_scope_mismatch",
+    error: "memory CLI cannot uniquely bind the native CodeBuddy/WorkBuddy session to a current turn in this workspace; start a new session in the target scope",
+  };
 }
 
 async function resolveMemoryCliRepositoryMemoryFromTurn(

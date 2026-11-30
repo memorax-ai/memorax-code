@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmod, cp, mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { chmod, cp, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, delimiter, dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { stageAdapterCommon } from "./support/stage-package-fixture.mjs";
 
 const packageRoot = dirname(dirname(fileURLToPath(import.meta.url)));
 const setupCompletionRelativePath = join("runtime", "setup", "setup-completion.json");
@@ -471,6 +472,89 @@ test("setup rejects invalid API key stdin before starting setup without exposing
   }
 });
 
+test("installed entrypoints probe only the commands needed by their Backend role", async (t) => {
+  const fixture = await createPackageFixture();
+  t.after(fixture.cleanup);
+  for (const name of ["memorax-cli", "memorax-code-backend"]) {
+    await cp(join(packageRoot, "bin", `${name}.mjs`), join(fixture.root, "bin", `${name}.mjs`));
+  }
+  await writeFile(join(fixture.root, "bin", "service.mjs"), [
+    'import { runBackendEntrypoint } from "../lib/run-entrypoint.mjs";',
+    'await runBackendEntrypoint("service-entrypoint.js");',
+  ].join("\n"));
+
+  const probes = {
+    "resolve-codex-command": { ensureCodexCommandEnv: "codex" },
+    "resolve-claude-command": { ensureClaudeCommandEnv: "claude" },
+    "resolve-codebuddy-command": { ensureCodeBuddyCommandEnv: "codebuddy", ensureWorkBuddyCommandEnv: "workbuddy" },
+    "npm-invocation": { resolveNpmExecPath: "npm" },
+  };
+  for (const [name, exports] of Object.entries(probes)) {
+    const original = join(fixture.root, "lib", `${name}.mjs`);
+    await rename(original, join(fixture.root, "lib", `${name}-original.mjs`));
+    await writeFile(original, [
+      `export * from "./${name}-original.mjs";`,
+      ...Object.entries(exports).map(([fn, label]) =>
+        `export function ${fn}() { (globalThis.probes ??= []).push(${JSON.stringify(label)}); }`),
+    ].join("\n"));
+  }
+  const root = await realpath(fixture.root);
+  const dist = join(root, "lib", "memorax-code-backend", "dist");
+  for (const name of ["memorax-cli", "repo-memory", "user-profile", "memorax-code", "server", "service-entrypoint"]) {
+    await writeFile(join(dist, `${name}.js`), [
+      "console.log(JSON.stringify({ probes: globalThis.probes ?? [],",
+      "  version: process.env.MEMORAX_CODE_NPM_PACKAGE_VERSION,",
+      "  watchdog: process.env.MEMORAX_CODE_INSTALL_WATCHDOG,",
+      "  watchPaths: process.env.MEMORAX_CODE_INSTALL_WATCH_PATHS,",
+      "  skills: process.env.MEMORAX_CODE_CODEX_DEFAULT_SKILLS_ROOT,",
+      "  marketplace: process.env.MEMORAX_CODE_CLAUDE_MARKETPLACE_ROOT,",
+      "}));",
+    ].join("\n"));
+  }
+
+  const all = ["codex", "claude", "codebuddy", "workbuddy", "npm"];
+  for (const [bin, args, expected, server] of [
+    ["memorax-cli", ["status", "--config-only"], []],
+    ["memorax-code", ["repo-memory", "resolve"], []],
+    ["memorax-code", ["user-profile", "list"], []],
+    ["memorax-code", ["logs"], []],
+    ["memorax-code", ["logs", "--diagnostics"], []],
+    ["memorax-code", ["logs", "--id=example"], []],
+    ["memorax-code", ["start", "--clients", "cursor"], ["npm"]],
+    ["memorax-code", ["restart", "--clients=qoder,trae"], ["npm"]],
+    ["memorax-code", ["stop", "--clients", "none"], ["npm"]],
+    ["memorax-code", ["status", "--clients", "claude"], ["claude", "npm"]],
+    ["memorax-code", ["uninstall", "--clients= WorkBuddy,codebuddy, ,WORKBUDDY "], ["codebuddy", "workbuddy", "npm"]],
+    ["memorax-code", ["codex-plugin", "install"], ["codex", "npm"]],
+    ["memorax-code", ["status"], all],
+    ["memorax-code", ["status", "--clients=all"], all],
+    ["memorax-code", ["status", "--clients=unknown"], all],
+    ["memorax-code-backend", [], ["npm"], true],
+    ["service", [], ["npm"], true],
+    ["memorax-code", ["server"], ["npm"], true],
+  ]) {
+    await t.test([bin, ...args].join(" "), () => {
+      const result = runCli(fixture, args, { bin, extraEnv: {
+        MEMORAX_CODE_DEFER_CLIENT_HOOK_RUNTIME_ACTIVATION: "1",
+        MEMORAX_CODE_INSTALL_WATCHDOG: "",
+        MEMORAX_CODE_INSTALL_WATCH_PATHS: "",
+        MEMORAX_CODE_CODEX_DEFAULT_SKILLS_ROOT: "",
+        MEMORAX_CODE_CLAUDE_MARKETPLACE_ROOT: "",
+      } });
+      assert.equal(result.status, 0, result.stderr);
+      const observed = JSON.parse(result.stdout);
+      assert.deepEqual(observed.probes, expected);
+      if (server) {
+        assert.equal(observed.version, "0.0.0-test");
+        assert.equal(observed.watchdog, "1");
+        assert.ok(observed.watchPaths.split(delimiter).includes(join(dist, "server.js")));
+        assert.equal(observed.skills, join(root, "lib", "memorax-code-codex-adapter", "skills"));
+        assert.equal(observed.marketplace, join(root, "lib", "memorax-code-claude-marketplace"));
+      }
+    });
+  }
+});
+
 test("unknown commands are still delegated to the Backend entrypoint", async () => {
   const fixture = await createPackageFixture();
   try {
@@ -483,6 +567,98 @@ test("unknown commands are still delegated to the Backend entrypoint", async () 
   } finally {
     await fixture.cleanup();
   }
+});
+
+test("start and restart stage a pending Hook generation for the effective client selection", async (t) => {
+  const fixture = await createPackageFixture();
+  t.after(fixture.cleanup);
+  for (const subtree of [
+    "memorax-code-codex-adapter/src", "memorax-code-codex-adapter/runtime-hooks",
+    "memorax-code-claude-adapter/src", "memorax-code-claude-adapter/runtime-hooks",
+  ]) {
+    await cp(new URL(`../../../ts/${subtree}`, import.meta.url), join(fixture.root, "lib", subtree), { recursive: true });
+  }
+  await writeFile(join(fixture.root, "lib", "memorax-code-backend", "dist", "memorax-code.js"), [
+    "console.log(process.env.MEMORAX_CODE_PENDING_CLIENT_HOOK_RUNTIME_V1 || 'null');",
+    "process.exitCode = Number(process.env.MEMORAX_CODE_TEST_BACKEND_EXIT_CODE);",
+  ].join("\n"));
+
+  for (const [args, stage, defer] of [
+    [["start", "--clients", "none"], false],
+    [["restart", "--clients=cursor"], false],
+    [["start", "--clients", "opencode,qoder,trae"], false],
+    [["start", "--clients=codex,cursor"], true],
+    [["restart", "--clients", "claude"], true],
+    [["start", "--clients", "all"], true],
+    [["restart"], true],
+    [["start", "--clients=unknown"], true],
+    [["restart", "--clients"], true],
+    [["start", "--clients=none", "--preserve-clients"], true],
+    [["start", "--help", "--clients=codex"], false],
+    [["restart", "--clients=claude", "-h"], false],
+    [["restart", "--clients", "codex"], false, true],
+  ]) {
+    await t.test(args.join(" "), async () => {
+      const home = await mkdtemp(join(fixture.root, "state-"));
+      const result = runCli(fixture, args, {
+        backendExitCode: 23,
+        extraEnv: {
+          MEMORAX_CODE_HOME: home,
+          MEMORAX_CODE_PENDING_CLIENT_HOOK_RUNTIME_V1: "",
+          MEMORAX_CODE_DEFER_CLIENT_HOOK_RUNTIME_ACTIVATION: defer ? "1" : "0",
+          MEMORAX_CODE_CODEBUDDY_COMMAND: process.execPath,
+          MEMORAX_CODE_WORKBUDDY_COMMAND: process.execPath,
+        },
+      });
+      assert.equal(result.status, 23, result.stderr);
+      const root = join(home, "runtime", "client-hooks");
+      const pending = JSON.parse(result.stdout);
+      if (stage) {
+        assert.equal(pending.memoraxCodeHome, home);
+        const record = await readFile(join(root, "generations", pending.generation.generationId, "generation.json"), "utf8");
+        assert.deepEqual(pending.generation, JSON.parse(record));
+        assert.equal(await pathExists(join(root, "current.json")), false);
+      } else {
+        assert.equal(pending, null);
+        assert.equal(await pathExists(root), false);
+      }
+    });
+  }
+
+  await t.test("repeated home options stage at the first split home or the first inline home", async () => {
+    const home = join(fixture.root, "Hook state = selected ");
+    const other = join(fixture.root, "unused Hook state");
+    for (const options of [
+      ["--home", home, `--home=${other}`], [`--home=${other}`, "--home", home],
+      ["--home", home, "--home", other], [`--home=${home}`, `--home=${other}`],
+    ]) {
+      const result = runCli(fixture, ["start", "--clients=codex", ...options]);
+      assert.equal(result.status, 0, result.stderr);
+      const pending = JSON.parse(result.stdout);
+      assert.equal(pending.memoraxCodeHome, home);
+      assert.equal(await pathExists(join(home, "runtime", "client-hooks", "generations", pending.generation.generationId)), true);
+      assert.equal(await pathExists(other), false);
+    }
+  });
+
+  await t.test("an invalid home rejects staging before a valid home is touched", async () => {
+    const home = join(fixture.root, "untouched");
+    for (const command of ["account", "setup"]) {
+      const result = runCli(fixture, [command, "--home", home, "--home", "--help"]);
+      assert.equal(result.status, 2);
+      assert.equal(result.stderr.trim(), `memorax-code ${command}: --home requires a directory`);
+    }
+    for (const options of [
+      ["--home"], ["--home="], ["--home", "--json"], ["--home", "  "],
+      ["--home", home, "--home"], [`--home=${home}`, "--home="],
+    ]) {
+      const result = runCli(fixture, ["restart", "--clients=claude", ...options], { cwd: fixture.root });
+      assert.equal(result.status, 1);
+      assert.equal(result.stderr.trim(), "memorax-code: failed to stage client Hook runtime: --home requires a directory");
+      assert.equal(result.stdout, "");
+      assert.equal(await pathExists(home), false);
+    }
+  });
 });
 
 async function readSetupDiagnostics(fixture) {
@@ -525,28 +701,7 @@ async function createPackageFixture() {
     await cp(join(packageRoot, relativePath), target);
   }
 
-  const adapterCommonSource = join(
-    packageRoot,
-    "..",
-    "..",
-    "ts",
-    "memorax-code-adapter-common",
-    "src",
-  );
-  for (const relativePath of [
-    "clients/codebuddy-command.mjs",
-    "config-utils.mjs",
-    "diagnostic-record.mjs", "deployment-failure.mjs",
-    "automatic-update-state.mjs",
-    "runtime-record.mjs",
-    "windows-directory-retry.mjs",
-    "package-recovery.mjs",
-    "setup-completion.mjs",
-  ]) {
-    const target = join(root, "lib", "memorax-code-adapter-common", "src", relativePath);
-    await mkdir(dirname(target), { recursive: true });
-    await cp(join(adapterCommonSource, relativePath), target);
-  }
+  await stageAdapterCommon(root);
 
   await writeFile(join(root, "package.json"), `${JSON.stringify({
     name: "@memorax/memorax-code-entrypoint-test",
@@ -627,6 +782,8 @@ async function createPackageFixture() {
 function runCli(fixture, args = [], {
   assumeInteractive = false,
   backendExitCode = 0,
+  bin = "memorax-code",
+  cwd,
   extraEnv = {},
   setupExitCode = 0,
   input,
@@ -655,8 +812,9 @@ function runCli(fixture, args = [], {
   Object.assign(env, extraEnv);
   if (assumeInteractive) env.MEMORAX_CODE_SETUP_ASSUME_INTERACTIVE = "1";
   else delete env.MEMORAX_CODE_SETUP_ASSUME_INTERACTIVE;
-  const cliArgs = [stdinIsTTY ? join(fixture.root, "entrypoint-tty.mjs") : join(fixture.root, "bin", "memorax-code.mjs"), ...args];
+  const cliArgs = [stdinIsTTY ? join(fixture.root, "entrypoint-tty.mjs") : join(fixture.root, "bin", `${bin}.mjs`), ...args];
   const options = {
+    cwd,
     env,
     stdio: [input === undefined && !inputChunks ? "ignore" : "pipe", "pipe", "pipe"],
     timeout,

@@ -9,6 +9,18 @@ import { collectLocalTraceOnlyFailures } from "./check-local-trace-only.mjs";
 
 const checker = fileURLToPath(new URL("./check-local-trace-only.mjs", import.meta.url));
 
+test("local-only trace gate reports reviewed network sources missing from the checkout", async (t) => {
+  const repoRoot = await mkdtemp(join(tmpdir(), "memorax-code-local-trace-reviewed-"));
+  t.after(() => rm(repoRoot, { recursive: true, force: true }));
+  const initialized = spawnSync("git", ["init", "--quiet"], { cwd: repoRoot, encoding: "utf8" });
+  assert.equal(initialized.status, 0, initialized.stderr);
+  const entry = "packages/npm/memorax-code/lib/trial-provision-client.mjs";
+  await mkdir(join(repoRoot, entry), { recursive: true });
+  const failures = await collectLocalTraceOnlyFailures({ repoRoot });
+  assert.ok(failures.includes(`${entry}: reviewed network source is missing or is not a file`));
+  assert.ok(failures.includes("packages/ts/memorax-code-adapter-common/src/backend-command.mjs: reviewed network source is missing or is not a file"));
+});
+
 test("local-only trace gate accepts a clean artifact", async () => {
   const root = await mkdtemp(join(tmpdir(), "memorax-code-local-trace-clean-"));
   try {
@@ -373,6 +385,8 @@ test("local-only trace gate rejects direct network capability in trace core", as
     });
     assert.equal(initialized.status, 0, initialized.stderr);
     for (const file of [
+      join(sourceDir, "trace", "cache.ts"),
+      join(sourceDir, "trace", "project.ts"),
       join(sourceDir, "trace", "store.ts"),
       join(sourceDir, "memory", "background-diagnostics.ts"),
       join(sourceDir, "lifecycle", "diagnostic-history.ts"),
@@ -384,6 +398,8 @@ test("local-only trace gate rejects direct network capability in trace core", as
 
     const result = await runChecker(undefined, copiedChecker);
     assert.equal(result.code, 1);
+    assert.match(result.stderr, /trace\/cache\.ts: local trace core depends on network capability/);
+    assert.match(result.stderr, /trace\/project\.ts: local trace core depends on network capability/);
     assert.match(result.stderr, /trace\/store\.ts: local trace core depends on network capability/);
     assert.match(result.stderr, /memory\/background-diagnostics\.ts: local trace core depends on network capability/);
     assert.match(result.stderr, /lifecycle\/diagnostic-history\.ts: local trace core depends on network capability/);

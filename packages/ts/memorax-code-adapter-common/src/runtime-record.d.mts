@@ -43,6 +43,7 @@ export class RuntimeRecordError extends Error {
   readonly version?: number;
 }
 
+export function nonBlankPath(value: unknown): string | undefined;
 export function readJsonRuntimeRecord(path: string): JsonRuntimeRecordState;
 export function ensurePrivateDirectory(
   path: string,
