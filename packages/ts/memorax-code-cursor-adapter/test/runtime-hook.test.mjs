@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createServer } from "node:http";
-import { realpathSync } from "node:fs";
+import { lstatSync, realpathSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, posix, win32 } from "node:path";
@@ -657,14 +657,17 @@ async function createFixture({ recordDatabasePath = false } = {}) {
     async close() {
       await new Promise(resolve => server.close(resolve));
       const jobs = join(home, "repo-memory-jobs");
-      const entries = await readdir(jobs).catch(error => { if (error.code === "ENOENT") return []; throw error; });
+      const entries = await readdir(jobs, { withFileTypes: true }).catch(error => { if (error.code === "ENOENT") return []; throw error; });
+      const jobFiles = entries.filter(entry => entry.isDirectory() && entry.name !== "in-progress")
+        .map(entry => join(jobs, entry.name, "job.json"))
+        .filter(file => lstatSync(file, { throwIfNoEntry: false })?.isFile());
       const pids = [];
-      for (const name of entries.filter(name => name !== "in-progress")) {
-        const state = JSON.parse(await readFile(join(jobs, name, "job.json"), "utf8"));
-        if (Number.isSafeInteger(state.leasePid) && state.leasePid > 0) pids.push(state.leasePid);
+      for (const file of jobFiles) {
+        const { leasePid } = JSON.parse(await readFile(file, "utf8"));
+        if (Number.isSafeInteger(leasePid) && leasePid > 0 && leasePid !== process.pid) pids.push(leasePid);
       }
-      // Guards must release their Windows working-directory handles before root removal.
-      await rm(jobs, { recursive: true, force: true });
+      // An in-flight guard can still release a lock after its job file disappears.
+      for (const file of jobFiles) await rm(file, { force: true });
       await Promise.all(pids.map(waitForFixtureLeaseExit));
       await rm(root, { recursive: true, force: true });
     },

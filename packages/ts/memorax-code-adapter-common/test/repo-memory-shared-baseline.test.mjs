@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import childProcess, { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
@@ -440,8 +440,9 @@ test("concurrent worktrees dispatch only one mainline build", async t => {
 
 function fixture(t, defaultBranch = true) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "repo-memory-mainline-")));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
-  const repo = join(root, "repo"), home = join(root, "home"); mkdirSync(repo); mkdirSync(home);
+  const repo = join(root, "repo"), home = join(root, "home");
+  t.after(() => cleanupFixture(root, home));
+  mkdirSync(repo); mkdirSync(home);
   git(repo, ["init", "-b", "trunk"]); git(repo, ["config", "user.name", "Fixture"]); git(repo, ["config", "user.email", "fixture@example.invalid"]);
   const head = commit(repo, "source.txt", "mainline source\n");
   if (defaultBranch) {
@@ -450,6 +451,44 @@ function fixture(t, defaultBranch = true) {
   }
   return { root, repo, home, head };
 }
+async function cleanupFixture(root, home) {
+  const jobs = join(home, "repo-memory-jobs");
+  const entries = lstatSync(jobs, { throwIfNoEntry: false })?.isDirectory() ? readdirSync(jobs, { withFileTypes: true }) : [];
+  await Promise.all(entries.map(async entry => {
+    if (entry.name === "in-progress" || !entry.isDirectory()) return;
+    const jobPath = join(jobs, entry.name, "job.json");
+    if (!lstatSync(jobPath, { throwIfNoEntry: false })?.isFile()) return;
+    const state = JSON.parse(readFileSync(jobPath, "utf8"));
+    const workerPid = state.workerPid ?? state.pid;
+    if (!Number.isSafeInteger(workerPid) || workerPid <= 0 || workerPid === process.pid || workerHasExited(workerPid)) return;
+    if (state.status !== "succeeded" && state.status !== "failed") {
+      if (process.platform === "win32") {
+        const result = spawnSync("taskkill.exe", ["/PID", String(workerPid), "/T", "/F"], {
+          encoding: "utf8", windowsHide: true, timeout: 5000,
+        });
+        if (result.error) throw result.error;
+        if (result.status !== 0 && !workerHasExited(workerPid)) {
+          throw new Error(`taskkill failed for worker ${workerPid} (${jobPath}): ${result.stderr || result.stdout || result.status}`);
+        }
+      } else {
+        try { process.kill(workerPid, "SIGTERM"); }
+        catch (error) { if (error.code !== "ESRCH") throw error; }
+      }
+    }
+    const deadline = Date.now() + 10_000;
+    while (!workerHasExited(workerPid)) {
+      if (Date.now() >= deadline) throw new Error(`timed out waiting for worker ${workerPid} to exit (${jobPath})`);
+      await new Promise(resolveWait => setTimeout(resolveWait, 25));
+    }
+  }));
+  rmSync(root, { recursive: true, force: true });
+}
+
+function workerHasExited(pid) {
+  try { process.kill(pid, 0); return false; }
+  catch (error) { if (error.code === "ESRCH") return true; throw error; }
+}
+
 function git(repo, args) {
   const result = spawnSync("git", args, { cwd: repo, encoding: "utf8" }); assert.equal(result.status, 0, result.stderr); return result.stdout.trim();
 }
