@@ -2,21 +2,20 @@ import { writeFileSync } from "node:fs";
 import {
   assertRange,
   canonicalPath,
-  commandAvailable,
   commandOutput,
-  delay,
   failedOutput,
   mapConcurrent,
   parseInteger,
   RepoMemoryError,
   requiredValue,
-  runCommand,
-  runCommandAsync,
   type CommandOutput,
 } from "./shared.js";
 import {
   bodyText,
   boundedSummary,
+  createProviderCli,
+  DEFAULT_PROVIDER_RETRIES,
+  DEFAULT_PROVIDER_RETRY_DELAY_MS,
   commitHeadline,
   commitSha,
   extractSymbols,
@@ -35,9 +34,12 @@ const PR_LIST_FIELDS = "number,title,state,url,updatedAt,baseRefName,headRefName
 const PR_VIEW_FIELDS = "number,title,body,state,url,updatedAt,createdAt,closedAt,mergedAt,author,comments,reviews,latestReviews,reviewDecision,files,commits,closingIssuesReferences,mergeCommit,baseRefName,headRefName,headRepository,headRepositoryOwner,isDraft,additions,deletions,changedFiles";
 const ISSUE_LIST_FIELDS = "number,title,state,url,updatedAt,labels";
 const ISSUE_VIEW_FIELDS = "number,title,body,state,url,updatedAt,labels,comments";
-const DEFAULT_GH_RETRIES = 3;
-const DEFAULT_GH_RETRY_DELAY_MS = 1000;
-const TRANSIENT_GH_ERROR = /EOF|timeout|timed out|connection reset|connection refused|temporarily unavailable|TLS handshake timeout|502|503|504|rate limit|secondary rate limit|abuse detection/i;
+const gh = createProviderCli({
+  command: "gh",
+  name: "GitHub",
+  defaultHostname: "github.com",
+  transientError: /EOF|timeout|timed out|connection reset|connection refused|temporarily unavailable|TLS handshake timeout|502|503|504|rate limit|secondary rate limit|abuse detection/i,
+});
 
 export interface GithubFacetOptions {
   repo: string;
@@ -58,7 +60,7 @@ export async function fetchGithubFacets(
   options: GithubFacetOptions,
   writeStderr: (message: string) => void = (message) => process.stderr.write(message),
 ): Promise<JsonObject[]> {
-  await assertGhReady(options.hostname, writeStderr);
+  await gh.assertReady(options.hostname, writeStderr);
   const selectedRepo = repoSelector(options.repo, options.hostname);
   const repoPath = canonicalPath(options.repoPath);
   const snapshotSha = options.snapshotRef && options.include.has("prs")
@@ -130,8 +132,8 @@ function parseGithubArgs(args: string[]): {
     include: new Set(["prs", "issues"]),
     concurrency: 3,
     summaryChars: 4000,
-    retries: DEFAULT_GH_RETRIES,
-    retryDelayMs: DEFAULT_GH_RETRY_DELAY_MS,
+    retries: DEFAULT_PROVIDER_RETRIES,
+    retryDelayMs: DEFAULT_PROVIDER_RETRY_DELAY_MS,
   };
   let pretty = false;
   let out: string | undefined;
@@ -172,68 +174,6 @@ function parseGithubArgs(args: string[]): {
   return { options, pretty, ...(out ? { out } : {}) };
 }
 
-async function runGh(
-  args: string[],
-  retries: number,
-  retryDelayMs: number,
-  writeStderr: (message: string) => void,
-): Promise<unknown> {
-  if (!commandAvailable("gh")) throw new RepoMemoryError("GitHub CLI 'gh' is required. Install it and run: gh auth login");
-  const attempts = Math.max(1, retries + 1);
-  let last;
-  for (let attempt = 1; attempt <= attempts; attempt += 1) {
-    const result = await runCommandAsync("gh", args, { cwd: process.cwd() });
-    last = result;
-    if (result.status === 0) {
-      const text = result.stdout.trim();
-      if (!text) return null;
-      try {
-        return JSON.parse(text);
-      } catch (error) {
-        throw new RepoMemoryError(`gh ${args.join(" ")} returned invalid JSON: ${error instanceof Error ? error.message : String(error)}`);
-      }
-    }
-    if (attempt < attempts && TRANSIENT_GH_ERROR.test(`${result.stderr}\n${result.stdout}`)) {
-      const delayMs = Math.max(0, retryDelayMs) * (2 ** (attempt - 1));
-      writeStderr(`gh ${args.join(" ")} failed with transient error; retrying ${attempt}/${retries} after ${(delayMs / 1000).toFixed(1)}s: ${result.stderr.trim()}\n`);
-      await delay(delayMs);
-      continue;
-    }
-    break;
-  }
-  throw new RepoMemoryError(`gh ${args.join(" ")} failed:\n${last?.stderr.trim() ?? ""}`);
-}
-
-async function assertGhReady(hostname: string, writeStderr: (message: string) => void): Promise<void> {
-  if (!commandAvailable("gh")) throw new RepoMemoryError("GitHub CLI 'gh' is required. Install it and run: gh auth login");
-  const args = ["auth", "status", ...(hostname ? ["--hostname", hostname] : [])];
-  const attempts = DEFAULT_GH_RETRIES + 1;
-  let last;
-  for (let attempt = 1; attempt <= attempts; attempt += 1) {
-    const result = runCommand("gh", args, { cwd: process.cwd() });
-    last = result;
-    if (result.status === 0) return;
-    if (attempt < attempts && TRANSIENT_GH_ERROR.test(`${result.stderr}\n${result.stdout}`)) {
-      const delayMs = DEFAULT_GH_RETRY_DELAY_MS * (2 ** (attempt - 1));
-      writeStderr(`gh auth status failed with transient error; retrying ${attempt}/${DEFAULT_GH_RETRIES} after ${(delayMs / 1000).toFixed(1)}s: ${result.stderr.trim()}\n`);
-      await delay(delayMs);
-      continue;
-    }
-    break;
-  }
-  if (!last) throw new RepoMemoryError("gh auth check failed");
-  const details = [
-    ...(last.stderr.trim() ? [`stderr: ${last.stderr.trim()}`] : []),
-    ...(last.stdout.trim() ? [`stdout: ${last.stdout.trim()}`] : []),
-  ];
-  const detail = details.join("\n") || "gh auth status returned no diagnostic output";
-  throw new RepoMemoryError(`gh auth check failed with exit code ${last.status}. Run: ${loginHint(hostname)}\n${detail}`);
-}
-
-function loginHint(hostname: string): string {
-  return hostname && hostname !== "github.com" ? `gh auth login --hostname ${hostname}` : "gh auth login";
-}
-
 function repoSelector(repo: string, hostname: string): string {
   return hostname && hostname !== "github.com" && !repo.startsWith(`${hostname}/`) ? `${hostname}/${repo}` : repo;
 }
@@ -248,7 +188,7 @@ function ghList(
   writeStderr: (message: string) => void,
 ): Promise<unknown> {
   const fields = kind === "pr" ? PR_LIST_FIELDS : ISSUE_LIST_FIELDS;
-  return runGh([kind, "list", "--repo", repo, "--limit", String(limit), "--state", state, "--json", fields], retries, retryDelayMs, writeStderr);
+  return gh.json([kind, "list", "--repo", repo, "--limit", String(limit), "--state", state, "--json", fields], retries, retryDelayMs, writeStderr);
 }
 
 async function ghView(
@@ -260,7 +200,7 @@ async function ghView(
   writeStderr: (message: string) => void,
 ): Promise<JsonObject> {
   const fields = kind === "pr" ? PR_VIEW_FIELDS : ISSUE_VIEW_FIELDS;
-  const value = await runGh([kind, "view", String(number), "--repo", repo, "--json", fields], retries, retryDelayMs, writeStderr);
+  const value = await gh.json([kind, "view", String(number), "--repo", repo, "--json", fields], retries, retryDelayMs, writeStderr);
   if (!isObject(value)) throw new RepoMemoryError(`gh ${kind} view response was not a JSON object`);
   return value;
 }

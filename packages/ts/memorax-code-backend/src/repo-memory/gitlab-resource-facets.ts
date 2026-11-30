@@ -2,19 +2,18 @@ import { writeFileSync } from "node:fs";
 import {
   assertRange,
   canonicalPath,
-  commandAvailable,
   commandOutput,
-  delay,
   failedOutput,
   parseInteger,
   RepoMemoryError,
   requiredValue,
-  runCommand,
-  runCommandAsync,
   type CommandOutput,
 } from "./shared.js";
 import {
   boundedSummary,
+  createProviderCli,
+  DEFAULT_PROVIDER_RETRIES,
+  DEFAULT_PROVIDER_RETRY_DELAY_MS,
   extractSymbols,
   integerField,
   isGitAncestor,
@@ -27,9 +26,12 @@ import {
   type JsonObject,
 } from "./provider-shared.js";
 
-const DEFAULT_GLAB_RETRIES = 3;
-const DEFAULT_GLAB_RETRY_DELAY_MS = 1000;
-const TRANSIENT_GLAB_ERROR = /EOF|timeout|timed out|connection reset|connection refused|temporarily unavailable|TLS handshake timeout|502|503|504|rate limit|too many requests/i;
+const glab = createProviderCli({
+  command: "glab",
+  name: "GitLab",
+  defaultHostname: "gitlab.com",
+  transientError: /EOF|timeout|timed out|connection reset|connection refused|temporarily unavailable|TLS handshake timeout|502|503|504|rate limit|too many requests/i,
+});
 
 export interface GitlabFacetOptions {
   repo: string;
@@ -49,7 +51,7 @@ export async function fetchGitlabFacets(
   options: GitlabFacetOptions,
   writeStderr: (message: string) => void = (message) => process.stderr.write(message),
 ): Promise<JsonObject[]> {
-  await assertGlabReady(options.hostname, writeStderr);
+  await glab.assertReady(options.hostname, writeStderr);
   const repoPath = canonicalPath(options.repoPath);
   const apiState = stateParam(options.state);
   const snapshotSha = options.snapshotRef && options.include.has("prs")
@@ -120,8 +122,8 @@ function parseGitlabArgs(args: string[]): {
     state: "all",
     include: new Set(["prs", "issues"]),
     summaryChars: 4000,
-    retries: DEFAULT_GLAB_RETRIES,
-    retryDelayMs: DEFAULT_GLAB_RETRY_DELAY_MS,
+    retries: DEFAULT_PROVIDER_RETRIES,
+    retryDelayMs: DEFAULT_PROVIDER_RETRY_DELAY_MS,
   };
   let pretty = false;
   let out: string | undefined;
@@ -167,61 +169,8 @@ async function runGlabApi(
   retryDelayMs: number,
   writeStderr: (message: string) => void,
 ): Promise<unknown> {
-  if (!commandAvailable("glab")) throw new RepoMemoryError("GitLab CLI 'glab' is required. Install it and run: glab auth login");
   const args = ["api", ...(hostname ? ["--hostname", hostname] : []), path];
-  const attempts = Math.max(1, retries + 1);
-  let last;
-  for (let attempt = 1; attempt <= attempts; attempt += 1) {
-    const result = await runCommandAsync("glab", args, { cwd: process.cwd() });
-    last = result;
-    if (result.status === 0) {
-      const text = result.stdout.trim();
-      if (!text) return null;
-      try {
-        return JSON.parse(text);
-      } catch (error) {
-        throw new RepoMemoryError(`glab api ${path} returned invalid JSON: ${error instanceof Error ? error.message : String(error)}`);
-      }
-    }
-    if (attempt < attempts && TRANSIENT_GLAB_ERROR.test(`${result.stderr}\n${result.stdout}`)) {
-      const delayMs = Math.max(0, retryDelayMs) * (2 ** (attempt - 1));
-      writeStderr(`glab api ${path} failed with transient error; retrying ${attempt}/${retries} after ${(delayMs / 1000).toFixed(1)}s: ${result.stderr.trim()}\n`);
-      await delay(delayMs);
-      continue;
-    }
-    break;
-  }
-  throw new RepoMemoryError(`glab api ${path} failed:\n${last?.stderr.trim() ?? ""}`);
-}
-
-async function assertGlabReady(hostname: string, writeStderr: (message: string) => void): Promise<void> {
-  if (!commandAvailable("glab")) throw new RepoMemoryError("GitLab CLI 'glab' is required. Install it and run: glab auth login");
-  const args = ["auth", "status", ...(hostname ? ["--hostname", hostname] : [])];
-  const attempts = DEFAULT_GLAB_RETRIES + 1;
-  let last;
-  for (let attempt = 1; attempt <= attempts; attempt += 1) {
-    const result = runCommand("glab", args, { cwd: process.cwd() });
-    last = result;
-    if (result.status === 0) return;
-    if (attempt < attempts && TRANSIENT_GLAB_ERROR.test(`${result.stderr}\n${result.stdout}`)) {
-      const delayMs = DEFAULT_GLAB_RETRY_DELAY_MS * (2 ** (attempt - 1));
-      writeStderr(`glab auth status failed with transient error; retrying ${attempt}/${DEFAULT_GLAB_RETRIES} after ${(delayMs / 1000).toFixed(1)}s: ${result.stderr.trim()}\n`);
-      await delay(delayMs);
-      continue;
-    }
-    break;
-  }
-  if (!last) throw new RepoMemoryError("glab auth check failed");
-  const details = [
-    ...(last.stderr.trim() ? [`stderr: ${last.stderr.trim()}`] : []),
-    ...(last.stdout.trim() ? [`stdout: ${last.stdout.trim()}`] : []),
-  ];
-  const detail = details.join("\n") || "glab auth status returned no diagnostic output";
-  throw new RepoMemoryError(`glab auth check failed with exit code ${last.status}. Run: ${loginHint(hostname)}\n${detail}`);
-}
-
-function loginHint(hostname: string): string {
-  return hostname && hostname !== "gitlab.com" ? `glab auth login --hostname ${hostname}` : "glab auth login";
+  return glab.json(args, retries, retryDelayMs, writeStderr, "glab api " + path);
 }
 
 function apiPath(repo: string, endpoint: string, parameters?: Record<string, string | number>): string {
