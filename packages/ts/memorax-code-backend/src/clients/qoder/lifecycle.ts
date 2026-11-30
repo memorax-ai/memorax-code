@@ -1,5 +1,6 @@
 import { createAdapterLifecycleParticipant, recordedRemovalHome } from "../../lifecycle/adapter-participant.js";
 import { argValue } from "../../lifecycle/cli-args.js";
+import { backendServiceHome } from "../../lifecycle/lock.js";
 
 export const qoderAdapterLifecycle = createAdapterLifecycleParticipant({
   id: "qoder",
@@ -14,7 +15,7 @@ export const qoderAdapterLifecycle = createAdapterLifecycleParticipant({
     };
   },
   options: ({ argv, serviceOptions }) => ({
-    memoraxCodeHome: serviceOptions.home,
+    memoraxCodeHome: backendServiceHome(serviceOptions),
     qoderHome: argValue(argv, "--qoder-home") || undefined,
   }),
   removalOptions: (options) => ({

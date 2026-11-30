@@ -3,6 +3,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { postBackendCommand } from "../../memorax-code-adapter-common/src/backend-command.mjs";
 import { requestMemorySearchGuidance } from "../../memorax-code-adapter-common/src/hooks/memory-search-guidance.mjs";
 import { resolveBackendConnection } from "../../memorax-code-adapter-common/src/backend-connection.mjs";
+import { nonBlankPath } from "../../memorax-code-adapter-common/src/runtime-record.mjs";
 import { readAdapterState } from "../../memorax-code-adapter-common/src/config-utils.mjs";
 import { isOpenCodeDefaultWorkspace } from "../../memorax-code-adapter-common/src/default-workspace.mjs";
 import { ensureBackendAvailable } from "../../memorax-code-adapter-common/src/hooks/ensure-backend-runner.mjs";
@@ -603,7 +604,7 @@ function urlString(value) {
 }
 
 function openCodeRepoMemoryEnv(options, serverUrl, sessionId) {
-  const memoraxCodeHome = stringValue(options.memoraxCodeHome);
+  const memoraxCodeHome = nonBlankPath(options.memoraxCodeHome);
   if (!memoraxCodeHome || !serverUrl) return undefined;
   return {
     ...process.env,
@@ -659,7 +660,7 @@ function memorySkillReminderOptions(options) {
 }
 
 function backendEnsureOptions(options) {
-  const memoraxCodeHome = stringValue(options.memoraxCodeHome);
+  const memoraxCodeHome = nonBlankPath(options.memoraxCodeHome);
   const openCodeConfigDir = stringValue(options.openCodeConfigDir);
   const memoraxCodeCommand = stringValue(options.memoraxCodeCommand);
   if (!memoraxCodeHome || !openCodeConfigDir || !memoraxCodeCommand) return undefined;

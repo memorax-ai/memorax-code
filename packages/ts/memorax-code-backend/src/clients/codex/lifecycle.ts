@@ -7,6 +7,7 @@ import type {
 } from "./plugin-install.js";
 import { recordedRemovalHome, resolveRemovalOptions } from "../../lifecycle/adapter-participant.js";
 import { argValue, hasFlag } from "../../lifecycle/cli-args.js";
+import { backendServiceHome } from "../../lifecycle/lock.js";
 import type {
   AdapterLifecycleParticipant,
   AdapterReport,
@@ -27,7 +28,7 @@ export async function enableCodexAdapterForStart(
     let options = codexAdapterOptions(argv, serviceOptions, backendUrl);
     const codexHome = typeof options.codexHome === "string" ? options.codexHome : undefined;
     if (!isCodexPluginActive({ codexHome }) && !isCodexPluginStaged({ codexHome })) {
-      const installed = await maybeInstallCodexPluginForStart(argv, serviceOptions.home, installCodexPlugin);
+      const installed = await maybeInstallCodexPluginForStart(argv, backendServiceHome(serviceOptions), installCodexPlugin);
       if (installed) {
         backendLog(green("Codex plugin source registered. Activate the MemoraX Code Codex Adapter plugin, then restart or refresh Codex."));
       } else if (installed === false) {
@@ -104,7 +105,7 @@ function codexAdapterOptions(
   const codexHome = argValue(argv, "--codex-home");
   return {
     ...(codexHome ? { codexHome } : {}),
-    memoraxCodeHome: serviceOptions.home,
+    memoraxCodeHome: backendServiceHome(serviceOptions),
     ...(backendUrl ? { backendUrl } : {}),
   };
 }
@@ -130,7 +131,7 @@ function codexPluginActivationRequired(): AdapterReport {
 }
 
 async function maybeInstallCodexPluginForStart(
-  argv: string[], memoraxCodeHome: string | undefined, install: typeof installCodexPlugin,
+  argv: string[], memoraxCodeHome: string, install: typeof installCodexPlugin,
 ): Promise<boolean | undefined> {
   if (hasFlag(argv, "--json")) return undefined;
   if (hasFlag(argv, "--yes")) {

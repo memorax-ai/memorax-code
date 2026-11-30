@@ -1,6 +1,7 @@
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { withJsonFileLockAsync } from "../../../memorax-code-adapter-common/src/config-utils.mjs";
+import { nonBlankPath } from "../../../memorax-code-adapter-common/src/runtime-record.mjs";
 import type { BackendServiceOptions } from "./contracts.js";
 
 const BACKEND_LIFECYCLE_LOCK_TIMEOUT_MS = 25000;
@@ -23,7 +24,7 @@ export class BackendLifecycleLockError extends Error {
 
 export function backendServiceHome(options: BackendServiceOptions = {}): string {
   // The detached Backend changes cwd; resolve once in the caller's directory.
-  return resolve(options.home ?? process.env.MEMORAX_CODE_HOME ?? join(homedir(), ".memorax-code"));
+  return resolve(nonBlankPath(options.home) ?? nonBlankPath(process.env.MEMORAX_CODE_HOME) ?? join(homedir(), ".memorax-code"));
 }
 
 export function backendLifecycleLockTarget(options: BackendServiceOptions = {}): string {

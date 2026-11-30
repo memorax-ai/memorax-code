@@ -13,6 +13,7 @@ import {
 import { atomicWriteJson } from "../../../../memorax-code-adapter-common/src/config-utils.mjs";
 import { attachDeploymentFailure, deploymentFailure, type DeploymentFailure } from "../../../../memorax-code-adapter-common/src/deployment-failure.mjs";
 import { fileTreeMatches } from "../../../../memorax-code-adapter-common/src/file-tree-match.mjs";
+import { nonBlankPath } from "../../../../memorax-code-adapter-common/src/runtime-record.mjs";
 import {
   confirmHookTrust,
   listMemoraxCodeHooks,
@@ -134,7 +135,7 @@ export type BackendRemovalCleanupReport = {
 
 export async function installCodexPlugin(options: CodexPluginInstallOptions = {}): Promise<CodexPluginInstallReport> {
   const home = resolveHome(options.homeDir);
-  const memoraxCodeHome = resolve(nonEmpty(options.memoraxCodeHome) ?? nonEmpty(process.env.MEMORAX_CODE_HOME) ?? join(home, ".memorax-code"));
+  const memoraxCodeHome = resolve(nonBlankPath(options.memoraxCodeHome) ?? nonBlankPath(process.env.MEMORAX_CODE_HOME) ?? join(home, ".memorax-code"));
   const codexHome = resolveCodexHome(options.codexHome, home);
   const marketplacePath = resolve(options.marketplacePath ?? join(home, ".agents", "plugins", "marketplace.json"));
   const pluginSourcePath = resolve(options.pluginSourcePath ?? defaultPluginSourcePath(codexHome));

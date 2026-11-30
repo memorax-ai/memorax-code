@@ -1,6 +1,7 @@
 import { attachDeploymentFailure } from "../../../../memorax-code-adapter-common/src/deployment-failure.mjs";
 import { createAdapterLifecycleParticipant } from "../../lifecycle/adapter-participant.js";
 import { argValue, hasOption } from "../../lifecycle/cli-args.js";
+import { backendServiceHome } from "../../lifecycle/lock.js";
 import { resolveManagedClients, type ManagedClients } from "../../lifecycle/client-selection.js";
 import type { AdapterRemovalReport, AdapterReport } from "../../lifecycle/participant.js";
 
@@ -40,7 +41,7 @@ function createCodeBuddyAdapterLifecycle(client: CodeBuddyClient) {
         readTarget: native.readManagedCodeBuddyTarget,
       };
     },
-    options: ({ argv, serviceOptions }, native) => lifecycleOptions(argv, serviceOptions.home, client, native.readTarget),
+    options: ({ argv, serviceOptions }, native) => lifecycleOptions(argv, backendServiceHome(serviceOptions), client, native.readTarget),
     async removalOptions(options, native) {
       const memoraxCodeHome = options.memoraxCodeHome;
       const explicitHome = client === "workbuddy" ? options.workBuddyHome : options.codeBuddyHome;
@@ -57,7 +58,7 @@ async function loadCodeBuddyConfig(): Promise<CodeBuddyConfig> {
 
 async function lifecycleOptions(
   argv: string[],
-  memoraxCodeHome: string | undefined,
+  memoraxCodeHome: string,
   client: CodeBuddyClient,
   readTarget: CodeBuddyConfig["readManagedCodeBuddyTarget"],
 ): Promise<Record<string, unknown>> {

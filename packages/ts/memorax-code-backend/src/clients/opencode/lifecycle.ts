@@ -1,5 +1,6 @@
 import { createAdapterLifecycleParticipant, recordedRemovalHome } from "../../lifecycle/adapter-participant.js";
 import { argValue } from "../../lifecycle/cli-args.js";
+import { backendServiceHome } from "../../lifecycle/lock.js";
 
 export const openCodeAdapterLifecycle = createAdapterLifecycleParticipant({
   id: "opencode",
@@ -15,7 +16,7 @@ export const openCodeAdapterLifecycle = createAdapterLifecycleParticipant({
     };
   },
   options: ({ argv, serviceOptions, backendUrl }) => ({
-    memoraxCodeHome: serviceOptions.home,
+    memoraxCodeHome: backendServiceHome(serviceOptions),
     openCodeConfigDir: argValue(argv, "--opencode-config-dir") || undefined,
     ...(backendUrl ? { backendUrl } : {}),
   }),

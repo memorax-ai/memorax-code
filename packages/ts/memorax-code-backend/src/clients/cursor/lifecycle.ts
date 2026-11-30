@@ -1,5 +1,6 @@
 import { createAdapterLifecycleParticipant, recordedRemovalHome } from "../../lifecycle/adapter-participant.js";
 import { argValue } from "../../lifecycle/cli-args.js";
+import { backendServiceHome } from "../../lifecycle/lock.js";
 
 export const cursorAdapterLifecycle = createAdapterLifecycleParticipant({
   id: "cursor",
@@ -14,7 +15,7 @@ export const cursorAdapterLifecycle = createAdapterLifecycleParticipant({
     };
   },
   options: ({ argv, serviceOptions }) => ({
-    memoraxCodeHome: serviceOptions.home,
+    memoraxCodeHome: backendServiceHome(serviceOptions),
     cursorHome: argValue(argv, "--cursor-home") || undefined,
   }),
   removalOptions: (options) => ({

@@ -209,7 +209,7 @@ test("chat.message starts missing Repo Memory for the Backend-authorized worktre
   const nodePath = process.execPath;
   const backendRepo = join(root, "backend-repo");
   const pluginWorktree = join(root, "plugin-worktree");
-  const memoraxCodeHome = join(root, "memorax-code-home");
+  const memoraxCodeHome = join(root, "memorax-code-home") + (process.platform === "win32" ? "\u00a0" : " ");
   const openCodeConfigDir = join(root, "opencode-config");
   const jobLog = join(root, "repo-memory-job.json");
   let hooks;
@@ -266,7 +266,7 @@ test("chat.message starts missing Repo Memory for the Backend-authorized worktre
 test("managed plugin starts the Backend once and bounds prompt waiting", async () => {
   const root = await mkdtemp(join(tmpdir(), "memorax-code-opencode-backend-start-"));
   const nodePath = process.execPath;
-  const memoraxCodeHome = join(root, "memorax-code-home");
+  const memoraxCodeHome = join(root, "memorax-code-home") + (process.platform === "win32" ? "\u00a0" : " ");
   const openCodeConfigDir = join(root, "opencode-config");
   const statePath = join(root, "state.json");
   const callsPath = join(root, "lifecycle-calls.jsonl");

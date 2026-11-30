@@ -1,6 +1,7 @@
 import { attachDeploymentFailure, deploymentFailure } from "../../../../memorax-code-adapter-common/src/deployment-failure.mjs";
 import { recordedRemovalHome, resolveRemovalOptions } from "../../lifecycle/adapter-participant.js";
 import { argValue } from "../../lifecycle/cli-args.js";
+import { backendServiceHome } from "../../lifecycle/lock.js";
 import type {
   AdapterLifecycleBackendContext,
   AdapterLifecycleContext,
@@ -111,7 +112,7 @@ function normalizeDshReport(report: AdapterReport): AdapterReport {
 function dshAdapterOptions(context: AdapterLifecycleContext): Record<string, unknown> {
   const { argv, serviceOptions } = context;
   return {
-    memoraxCodeHome: serviceOptions.home,
+    memoraxCodeHome: backendServiceHome(serviceOptions),
     ...(argValue(argv, "--dsh-home") ? { dshHome: argValue(argv, "--dsh-home") } : {}),
     ...(argValue(argv, "--dsh-command") ? { dshCommand: argValue(argv, "--dsh-command") } : {}),
     ...(argValue(argv, "--dsh-desktop-command")

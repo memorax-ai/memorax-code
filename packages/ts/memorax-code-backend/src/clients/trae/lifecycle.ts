@@ -1,5 +1,6 @@
 import { createAdapterLifecycleParticipant, recordedRemovalHome } from "../../lifecycle/adapter-participant.js";
 import { argValue } from "../../lifecycle/cli-args.js";
+import { backendServiceHome } from "../../lifecycle/lock.js";
 
 export const traeAdapterLifecycle = createAdapterLifecycleParticipant({
   id: "trae",
@@ -14,7 +15,7 @@ export const traeAdapterLifecycle = createAdapterLifecycleParticipant({
     };
   },
   options: ({ argv, serviceOptions }) => ({
-    memoraxCodeHome: serviceOptions.home,
+    memoraxCodeHome: backendServiceHome(serviceOptions),
     traeHome: argValue(argv, "--trae-home") || undefined,
   }),
   removalOptions: (options) => ({

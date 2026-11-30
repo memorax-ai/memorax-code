@@ -2,21 +2,32 @@ import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { promisify } from "node:util";
 import { writeBackendConnectionAuthority } from "../../../memorax-code-adapter-common/src/backend-connection.mjs";
-import { codeBuddyInstallPath, enableCodeBuddyAdapter } from "../../../memorax-code-codebuddy-adapter/src/config.mjs";
-import { enableCursorAdapter } from "../../../memorax-code-cursor-adapter/src/config.mjs";
-import { enableTraeAdapter } from "../../../memorax-code-trae-adapter/src/config.mjs";
+import { codeBuddyAdapterLifecycle, workBuddyAdapterLifecycle } from "../../dist/clients/codebuddy/lifecycle.js";
+import { cursorAdapterLifecycle } from "../../dist/clients/cursor/lifecycle.js";
+import { traeAdapterLifecycle } from "../../dist/clients/trae/lifecycle.js";
+import { backendServiceHome } from "../../dist/lifecycle/lock.js";
 import { listen } from "../support/helpers.mjs";
 
 const execFileAsync = promisify(execFile);
 
-test("installed CodeBuddy, Trae and Cursor Hooks send only to the selected home", async (t) => {
+test("blank Backend home values fall back to the configured directory or user home", (t) => {
+  t.mock.property(process, "env", { ...process.env });
+  for (const blank of ["", " \t "]) {
+    process.env.MEMORAX_CODE_HOME = blank;
+    assert.equal(backendServiceHome(), join(homedir(), ".memorax-code"));
+    process.env.MEMORAX_CODE_HOME = join(tmpdir(), "selected") + (process.platform === "win32" ? "\u00a0" : " ");
+    assert.equal(backendServiceHome({ home: blank }), process.env.MEMORAX_CODE_HOME);
+  }
+});
+
+test("lifecycle participants and deployed prompt Hooks share the environment home for requests and reminders", { timeout: 20_000 }, async (t) => {
   const root = await mkdtemp(join(tmpdir(), "memorax-code-hook-homes-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const neighbor = join(root, "selected = env");
@@ -26,7 +37,8 @@ test("installed CodeBuddy, Trae and Cursor Hooks send only to the selected home"
     const server = createServer(async (request, response) => {
       let text = "";
       for await (const chunk of request) text += chunk;
-      requests.push({ path: request.url, client: text ? JSON.parse(text).client : undefined });
+      const { client, turnId, triggers } = text ? JSON.parse(text) : {};
+      requests.push({ path: request.url, client, turnId, triggers });
       response.setHeader("Content-Type", "application/json");
       response.end(JSON.stringify({ ok: true, recorded: true }));
     });
@@ -41,39 +53,78 @@ test("installed CodeBuddy, Trae and Cursor Hooks send only to the selected home"
     }
     t.after(() => new Promise((resolve) => server.close(resolve)));
     writeBackendConnectionAuthority({ memoraxCodeHome: home, url });
-    return requests;
+    return { url, requests };
   }
-  const selectedRequests = await receiver(selected);
-  const neighborRequests = await receiver(neighbor);
+  const selectedReceiver = await receiver(selected);
+  const neighborReceiver = await receiver(neighbor);
+  await writeFile(join(selected, "config.toml"), "[memory.skill_reminder]\ninterval_turns = 1\n");
+  await writeFile(join(neighbor, "config.toml"), "[memory.skill_reminder]\ninterval_turns = 99\n");
+
+  const env = {
+    PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, HOME: root, USERPROFILE: root,
+    APPDATA: join(root, "appdata"), LOCALAPPDATA: join(root, "localappdata"), MEMORAX_CODE_HOME: selected,
+    CODEBUDDY_HOME: join(root, "codebuddy"), WORKBUDDY_HOME: join(root, "workbuddy"),
+    TRAE_CN_HOME: join(root, "trae"), CURSOR_HOME: join(root, "cursor"),
+    MEMORAX_CODE_CODEBUDDY_COMMAND: process.execPath, MEMORAX_CODE_WORKBUDDY_COMMAND: process.execPath,
+    MEMORAX_CODE_CODEBUDDY_ENSURE_BACKEND: "false", MEMORAX_CODE_TRAE_ENSURE_BACKEND: "false",
+    MEMORAX_CODE_CURSOR_ENSURE_BACKEND: "false",
+  };
+  t.mock.property(process, "env", env);
   const transcript = join(root, "fixture.jsonl");
   await writeFile(transcript, "");
-  const codeBuddyHome = join(root, "codebuddy");
-  const traeHome = join(root, "trae");
-  const cursorHome = join(root, "cursor");
-  const options = { memoraxCodeHome: selected, memoraxCodeCommand: process.execPath };
-  const codebuddy = await enableCodeBuddyAdapter({ ...options, client: "codebuddy", codeBuddyHome, codeBuddyCommand: "fixture-codebuddy" });
-  const trae = await enableTraeAdapter({ ...options, traeHome });
-  const cursor = await enableCursorAdapter({ ...options, cursorHome });
-  for (const result of [codebuddy, trae, cursor]) assert.equal(result.ok, true, result.error);
-  const runtimePath = async (report) => JSON.parse(await readFile(report.statePath, "utf8")).runtimePath;
   const sessionId = randomUUID();
   const prompt = { hook_event_name: "UserPromptSubmit", session_id: sessionId, prompt: "fixture", cwd: root };
-  const env = { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, HOME: root, USERPROFILE: root,
-    APPDATA: join(root, "appdata"), LOCALAPPDATA: join(root, "localappdata"),
-    MEMORAX_CODE_HOME: selected, CODEBUDDY_HOME: codeBuddyHome, TRAE_CN_HOME: traeHome, CURSOR_HOME: cursorHome,
-    MEMORAX_CODE_CODEBUDDY_ENSURE_BACKEND: "false", MEMORAX_CODE_TRAE_ENSURE_BACKEND: "false", MEMORAX_CODE_CURSOR_ENSURE_BACKEND: "false",
-  };
-  for (const [client, hook, mode, input] of [
-    ["codebuddy", join(codeBuddyInstallPath(codeBuddyHome), "hooks", "runtime-hook.mjs"), "managed-user-prompt", { ...prompt, transcript_path: transcript }],
-    ["trae", await runtimePath(trae), "--memorax-code-trae-hook-v1", prompt],
-    ["cursor", await runtimePath(cursor), "--memorax-code-cursor-hook-v1", {
+  for (const [client, lifecycle, mode, input] of [
+    ["codebuddy", codeBuddyAdapterLifecycle, "managed-user-prompt", { ...prompt, transcript_path: transcript }],
+    ["workbuddy", workBuddyAdapterLifecycle, "managed-user-prompt", { ...prompt, transcript_path: transcript }],
+    ["trae", traeAdapterLifecycle, "--memorax-code-trae-hook-v1", prompt],
+    ["cursor", cursorAdapterLifecycle, "--memorax-code-cursor-hook-v1", {
       hook_event_name: "beforeSubmitPrompt", conversation_id: sessionId, generation_id: randomUUID(), workspace_roots: [root], prompt: "fixture",
     }],
   ]) {
-    const child = execFileAsync(process.execPath, [hook, mode], { env, cwd: root, timeout: 5_000 });
+    const clientHome = join(root, client);
+    const selectedDir = join(selected, "adapters", client);
+    const neighborDir = join(neighbor, "adapters", client);
+    const reminderFile = "memory-skill-reminders.json";
+    const priorState = { version: 1, runtime: client, sessions: { [sessionId]: { turnCount: 1 } } };
+    const neighborBytes = Buffer.from(JSON.stringify(priorState, null, 2) + "\n");
+    await mkdir(selectedDir, { recursive: true });
+    await mkdir(neighborDir, { recursive: true });
+    await writeFile(join(selectedDir, reminderFile), JSON.stringify(priorState));
+    await writeFile(join(neighborDir, reminderFile), neighborBytes);
+
+    const report = await lifecycle.prepareEnable({
+      argv: ["--clients", client, `--${client}-home`, clientHome], serviceOptions: {}, backendUrl: selectedReceiver.url,
+    });
+    assert.equal(report.enabled, true, report.error);
+    let hook;
+    if (client === "codebuddy" || client === "workbuddy") {
+      const installation = JSON.parse(await readFile(join(selectedDir, "installation.json"), "utf8"));
+      assert.equal(installation.client, client);
+      assert.equal(installation.codeBuddyHome, clientHome);
+      const metadata = JSON.parse(await readFile(join(report.marketplacePath, ".memorax-code-package.json"), "utf8"));
+      assert.equal(metadata.memoraxCodeHome, selected);
+      hook = join(report.marketplacePath, "hooks", "runtime-hook.mjs");
+    } else {
+      assert.equal(report.statePath, join(selectedDir, "state.json"));
+      const state = JSON.parse(await readFile(report.statePath, "utf8"));
+      assert.equal(state.runtimePath, join(selectedDir, "runtime", "generations", state.runtimeDigest, "hooks", "runtime-hook.mjs"));
+      hook = state.runtimePath;
+    }
+
+    const child = execFileAsync(process.execPath, [hook, mode], { env, cwd: root, signal: t.signal });
     child.child.stdin.end(JSON.stringify(input));
     await child;
-    assert.equal(selectedRequests.filter((request) => request.path === "/memory/turn-start" && request.client === client).length, 1, client);
-    assert.deepEqual(neighborRequests, [], client);
+    const requests = selectedReceiver.requests.filter((request) => request.client === client);
+    const starts = requests.filter((request) => request.path === "/memory/turn-start");
+    assert.equal(starts.length, 1, client);
+    assert.deepEqual(await readFile(join(neighborDir, reminderFile)), neighborBytes, client);
+    const reminders = requests.filter((request) => request.path === "/memory/skill-reminder");
+    assert.deepEqual(reminders.map((request) => request.triggers), [["cadence"]], client);
+    const session = JSON.parse(await readFile(join(selectedDir, reminderFile), "utf8")).sessions[sessionId];
+    assert.equal(session.turnCount, 2, client);
+    assert.equal(session.lastTurnId, starts[0].turnId, client);
+    assert.deepEqual(await readdir(neighborDir), [reminderFile], client);
+    assert.deepEqual(neighborReceiver.requests, [], client);
   }
 });

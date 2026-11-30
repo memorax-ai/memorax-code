@@ -2,6 +2,7 @@ import { attachDeploymentFailure, deploymentFailure } from "../../../../memorax-
 import { join } from "node:path";
 import { recordedRemovalHome, resolveRemovalOptions } from "../../lifecycle/adapter-participant.js";
 import { argValue } from "../../lifecycle/cli-args.js";
+import { backendServiceHome } from "../../lifecycle/lock.js";
 import type {
   AdapterLifecycleBackendContext,
   AdapterLifecycleContext,
@@ -151,7 +152,7 @@ function claudeAdapterOptions(
   return {
     ...(argValue(argv, "--claude-home") ? { claudeHome: argValue(argv, "--claude-home") } : {}),
     ...(argValue(argv, "--claude-command") ? { claudeCommand: argValue(argv, "--claude-command") } : {}),
-    memoraxCodeHome: serviceOptions.home,
+    memoraxCodeHome: backendServiceHome(serviceOptions),
     ...(backendUrl ? { backendUrl } : {}),
   };
 }
