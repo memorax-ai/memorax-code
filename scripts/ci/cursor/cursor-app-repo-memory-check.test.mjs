@@ -242,7 +242,7 @@ async function diskFixture(run) {
   const temporary = await mkdtemp(join(tmpdir(), "cursor-repo-memory-check-")), root = await realpath(temporary);
   try {
     const f = fixturePaths(root), commonRoot = join(root, "generation/memorax-code-adapter-common/src");
-    for (const file of ["runtime-record.mjs", "config-utils.mjs", "config-utils.d.mts", "windows-directory-retry.mjs",
+    for (const file of ["runtime-record.mjs", "config-utils.mjs", "windows-directory-retry.mjs",
       "repo-memory/repo-memory-job-marker.mjs", "repo-memory/repo-memory-repository.mjs",
       "repo-memory/repo-memory-job-artifacts.mjs", "repo-memory/repo-memory-shared-bundle.mjs"]) {
       await mkdir(dirname(join(commonRoot, file)), { recursive: true });

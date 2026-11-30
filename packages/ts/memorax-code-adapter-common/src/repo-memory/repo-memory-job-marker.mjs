@@ -142,9 +142,9 @@ export function removeRepoMemoryJobMarkerIfOwned(input) {
   const expectedLock = join(info.inProgressDir, `${info.repoKey}.lockdir`);
   const expectedLegacy = join(info.inProgressDir, `${repoKeyForPath(input.repoRealpath)}.lockdir`);
   if (input.lock.lockDir !== expectedLock || (expectedLegacy !== expectedLock && input.lock.legacyLock?.lockDir !== expectedLegacy)) return false;
-  if (!removeMatchingMarker(info.markerPath, input)) return false;
-  if (legacyPath !== info.markerPath) removeMatchingMarker(legacyPath, input);
-  return true;
+  const removed = removeMatchingMarker(info.markerPath, input);
+  const removedLegacy = legacyPath !== info.markerPath && removeMatchingMarker(legacyPath, input);
+  return removed || removedLegacy;
 }
 
 function removeMatchingMarker(path, input) {

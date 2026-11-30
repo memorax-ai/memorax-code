@@ -243,6 +243,34 @@ test("marker removal uses its own repository lock and the callback always releas
   assert.equal(markerApi.removeRepoMemoryJobMarkerIfOwned(action), true);
 });
 
+test("cleanup retries remove a matching legacy marker independently of the shared marker", (t) => {
+  const fixture = createFixture(t);
+  const { memoraxCodeHome, repoRealpath } = fixture;
+  const gitDir = join(repoRealpath, ".git");
+  mkdirSync(join(gitDir, "objects"), { recursive: true });
+  mkdirSync(join(gitDir, "refs"));
+  writeFileSync(join(gitDir, "HEAD"), "ref: refs/heads/main\n");
+  const { markerPath, inProgressDir } = markerPathForRepo(memoraxCodeHome, repoRealpath);
+  const legacyPath = join(inProgressDir, `${markerApi.repoKeyForPath(repoRealpath)}.json`);
+  assert.notEqual(markerPath, legacyPath);
+
+  writeMarker(fixture, {});
+  const previous = readActiveRepoMemoryJobMarker(fixture).marker;
+  const action = { ...fixture, jobId: previous.jobId, runId: previous.runId };
+  markerApi.writeRepoMemoryJobMarker({ memoraxCodeHome, marker: previous });
+  rmSync(markerPath);
+  assert.equal(markerApi.removeRepoMemoryJobMarkerIfOwned(action), true);
+  assert.equal(existsSync(legacyPath), false);
+  assert.equal(markerApi.removeRepoMemoryJobMarkerIfOwned(action), false);
+
+  markerApi.writeRepoMemoryJobMarker({ memoraxCodeHome, marker: previous });
+  writeMarker(fixture, { jobId: "next-job", runId: "next-run" });
+  const successor = readFileSync(markerPath);
+  assert.equal(markerApi.removeRepoMemoryJobMarkerIfOwned(action), true);
+  assert.deepEqual(readFileSync(markerPath), successor);
+  assert.equal(existsSync(legacyPath), false);
+});
+
 test("replacing lock.json with a copy of its token invalidates the old file handle", (t) => {
   const fixture = createFixture(t);
   const { lock } = tryAcquireRepoMemoryStartupLock(fixture);

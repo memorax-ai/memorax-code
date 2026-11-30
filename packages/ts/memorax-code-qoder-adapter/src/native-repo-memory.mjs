@@ -19,6 +19,7 @@ const { writePrivateJsonRecord } = await loadCommon("runtime-record.mjs");
 const SCHEMA = "qoder_native_repo_memory_job.v1";
 const LEASE_MS = 6 * 60 * 60 * 1000;
 const REQUEST_MS = 5 * 60 * 1000;
+const ACTIVE_LEASE_STATUSES = ["requested", "claimed", "validating"];
 const GIT_READ_OPTIONS = { timeoutMs: 2000 };
 const JOB_ID = /^\d{17}-(?:build|update)-[a-zA-Z0-9_.-]+-[0-9a-f]{8}$/;
 const TOKEN = /^[a-f0-9]{64}$/;
@@ -276,7 +277,10 @@ export async function holdQoderRepoMemoryLease(args) {
   // Report readiness before taking the lock: prepare holds it while waiting.
   writePrivateJsonRecord(join(dirname(path), "lease-ready.json"), { pid: process.pid, jobId, runId }, { durableBoundary: runtime.home });
   while (Date.now() < hardDeadline) {
-    if (!existsSync(path)) return;
+    try {
+      const state = JSON.parse(readFileSync(path, "utf8"));
+      if (!ACTIVE_LEASE_STATUSES.includes(state?.status)) return;
+    } catch { return; }
     const acquired = tryAcquireRepoMemoryStartupLock({ memoraxCodeHome: runtime.home, repoRealpath: repo });
     if (acquired.acquired) {
       try {
@@ -284,7 +288,7 @@ export async function holdQoderRepoMemoryLease(args) {
         const marker = JSON.parse(readFileSync(markerPathForRepo(runtime.home, repo).markerPath, "utf8"));
         const start = Date.parse(state.claimedAt || state.startedAt), expiry = Date.parse(state.expiresAt);
         if (state.schema !== SCHEMA || state.repo !== repo || state.jobId !== jobId || state.runId !== runId || state.leasePid !== process.pid
-          || !["requested", "claimed", "validating"].includes(state.status)
+          || !ACTIVE_LEASE_STATUSES.includes(state.status)
           || !Number.isFinite(start) || !Number.isFinite(expiry) || expiry <= start || expiry - start > LEASE_MS || expiry > hardDeadline || Date.now() >= expiry
           || marker.jobId !== jobId || marker.runId !== runId || marker.pid !== process.pid || marker.leaseExpiresAt !== state.expiresAt) return;
       } catch { return; }
