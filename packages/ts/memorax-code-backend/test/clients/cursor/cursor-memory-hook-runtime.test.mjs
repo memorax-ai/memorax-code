@@ -119,7 +119,7 @@ test("Cursor closes the CLI turn when the terminal trace event cannot be appende
       assert.deepEqual(writes, []);
       assert.deepEqual(diagnostics.filter(({ name }) => name === "cursor_trace.write_failed")
         .map(({ fields }) => fields.label), ["turn_end"]);
-      assert.deepEqual(await readOpenTraceTurn(reader), { ok: false, reason: "closed", outcome });
+      assert.deepEqual(await readOpenTraceTurn(reader), { ok: false, reason: "closed", outcome, source: "session" });
     } finally { instance.close(); await f.cleanup(); }
   });
 });

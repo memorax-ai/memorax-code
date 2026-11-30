@@ -12,6 +12,7 @@ import {
   openSync,
   readFileSync,
   renameSync,
+  rmSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -60,7 +61,7 @@ export function createConfigFileIfMissingWithLock(path, text) {
       }
       return true;
     } finally {
-      unlinkSync(tempPath);
+      rmSync(tempPath, { force: true });
     }
   });
 }
@@ -311,14 +312,6 @@ export function updateConfigFileAtomically({
     });
   }
   return existingText === undefined ? "created" : "updated";
-}
-
-export function ensurePrivateConfigDirectory(
-  path,
-  { operations = {}, platform = process.platform } = {},
-) {
-  const fs = { ...defaultOperations, ...operations };
-  ensurePrivateConfigDirectoryWithOperations(fs, path, platform);
 }
 
 export function setTomlField(text, section, key, renderedValue) {

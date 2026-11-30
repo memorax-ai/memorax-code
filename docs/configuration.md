@@ -795,8 +795,10 @@ Claude Code, DSH, and Trae retain their existing scope rules. Claude Cowork is
 not included in this integration.
 
 Automatic writeback and Skill Add/Search use the same resolved scope. The CLI
-uses the matching current-Turn context when invoked by an integrated client;
-standalone CLI commands resolve their working directory. Local client/session
+uses the matching current-Turn context when invoked by an integrated client.
+A damaged, unreadable, or conflicting record for that session stops the
+operation with a workspace scope error. An expired record allows the CLI to
+resolve its working directory, as standalone commands do. Local client/session
 identity and physical workspace identity remain separate even when remote
 memory is shared. Resolution never falls back to the bare base user ID.
 

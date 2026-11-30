@@ -746,8 +746,11 @@ In an integrated client, the CLI validates the exact current-Turn context to
 reuse its workspace kind, including `projectless`, so explicit Add/Search and
 automatic writeback resolve the same General scope. WorkBuddy/CodeBuddy tools
 can supply native `CODEBUDDY_SESSION_ID` when the SessionStart environment-file
-bridge is unavailable. Without that context,
-standalone commands resolve their working directory. General changes the
+bridge is unavailable. The trace Store checks the global current-Turn record
+only when the session file is missing. An unreadable, malformed, or conflicting
+session record stops the command before a provider request. An expired session
+record or the absence of a matching current Turn allows the CLI to resolve its
+working directory, as it does for standalone commands. General changes the
 remote namespace for subsequent operations; it neither migrates old memory nor
 searches both the old and new namespaces.
 Even when the current Turn has a projectless hint without cwd, the CLI validates
@@ -972,11 +975,13 @@ helper stores the global file at
 `~/.memorax-code/personal-memory/user-profile/preferences.md`) and accepts
 `--home` instead of a repository argument. Its schema is
 `user_profile_memory.v0.1`, with `scope: user` and
-`owner: user-profile-memory`; mutations use a cross-process lock and atomic
-replacement. Existing personal-memory files under `.repo_memory/` are ignored
-and are not migrated. Procedure Memory remains global topic Markdown under
-`$MEMORAX_CODE_HOME/personal-memory/procedure-memory/`, managed through the
-shared Skill.
+`owner: user-profile-memory`. The helper and Hook readers share adapter-common's
+byte decoder and schema parser. The Backend owns mutation, duplicate detection,
+locking, and atomic replacement. Hooks skip invalid files and render active
+preferences within the prompt budget. Existing personal-memory files under
+`.repo_memory/` are ignored and are not migrated. Procedure Memory remains
+global topic Markdown under `$MEMORAX_CODE_HOME/personal-memory/procedure-memory/`,
+managed through the shared Skill.
 
 Standalone Skill metadata carries the installation's `memoraxCodeHome` so its
 reader and writer use the same store as the client runtime. An explicit Profile

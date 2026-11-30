@@ -301,6 +301,7 @@ async function runSetup({ existingCache = false, explicitCache = false, codexReg
     "repo-memory/repo-memory-job-context.mjs",
     "personal-memory/procedure-memory-context.mjs",
     "personal-memory/user-profile-context.mjs",
+    "personal-memory/user-profile-parser.mjs",
     "runtime-record.mjs",
     "setup-completion.mjs",
   ]) {

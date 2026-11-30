@@ -390,6 +390,7 @@ test("Claude Hooks persist the same immediate trace lifecycle as Codex Hooks", a
     }), {
       ok: false,
       reason: "closed",
+      source: "session",
       outcome: "completed",
     });
     assert.equal(writebacks[0].assistantText, "Trace transcript answer.");
@@ -573,6 +574,7 @@ test("Claude Stop closes trace even when exact transcript validation blocks writ
     }), {
       ok: false,
       reason: "closed",
+      source: "session",
       outcome: "completed",
     });
     assert.equal(writebacks.length, 0);
