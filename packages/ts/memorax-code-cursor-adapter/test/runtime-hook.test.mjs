@@ -3,12 +3,12 @@ import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createServer } from "node:http";
 import { lstatSync, realpathSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, readdir, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, posix, win32 } from "node:path";
 import test from "node:test";
 import { runInNewContext } from "node:vm";
-import { enableCursorAdapter } from "../src/config.mjs";
+import { disableCursorAdapter, enableCursorAdapter } from "../src/config.mjs";
 import { cursorDatabasePath } from "../src/native-database-path.mjs";
 import { DEFAULT_ENSURE_BACKEND_START_TIMEOUT_MS } from "../../memorax-code-adapter-common/src/hooks/ensure-backend-runner.mjs";
 
@@ -467,6 +467,17 @@ test("Cursor missing-bundle initialization delegates once using only the accepte
     execFileSync("git", ["update-ref", "refs/remotes/origin/main", "HEAD"], { cwd: repo });
     execFileSync("git", ["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"], { cwd: repo });
     fixture.control.body.repoMemoryWorktree = repo;
+    const installedAgent = join(fixture.cursorHome, "agents", "memorax-repo-memory.md");
+    const originalAgent = await readFile(installedAgent);
+    await writeFile(installedAgent, "Changed native Agent template\n");
+    const changedAgent = await runHook(fixture, {
+      hook_event_name: "beforeSubmitPrompt", prompt: "inspect this repo",
+      conversation_id: "33333333-3333-4333-8333-333333333333",
+    });
+    assert.equal(changedAgent.status, 0, changedAgent.stderr);
+    assert.doesNotMatch(changedAgent.stdout, /missing Repo Memory build/);
+    await assert.rejects(readdir(join(fixture.home, "repo-memory-jobs")), { code: "ENOENT" });
+    await writeFile(installedAgent, originalAgent);
     const result = await runHook(fixture, { hook_event_name: "beforeSubmitPrompt", prompt: "inspect this repo" }, { MEMORAX_CODE_CURSOR_HOOK_DEBUG: "1" });
     assert.equal(result.status, 0, result.stderr);
     const context = JSON.parse(result.stdout).additional_context;
@@ -479,8 +490,9 @@ test("Cursor missing-bundle initialization delegates once using only the accepte
       "Delegation must retain the Backend-authorized repository");
     const repeat = await runHook(fixture, { hook_event_name: "beforeSubmitPrompt", prompt: "inspect this repo" });
     assert.doesNotMatch(repeat.stdout, /missing Repo Memory build/);
-    assert.equal(fixture.requests.filter(({ path }) => path === "/memory/skill-reminder").length, 1);
-    assert.doesNotMatch(fixture.requests.find(({ path }) => path === "/memory/skill-reminder").body.content,
+    const reminders = fixture.requests.filter(({ path, body }) => path === "/memory/skill-reminder" && body.sessionId === sessionId);
+    assert.equal(reminders.length, 1);
+    assert.doesNotMatch(reminders[0].body.content,
       /--ticket/, "Private delegation tickets must not be copied into reminder trace records");
   } finally { await fixture.close(); }
 });
@@ -544,6 +556,104 @@ test("Cursor reminder trace failure does not hold the prompt Hook until its nati
   } finally { await fixture.close(); }
 });
 
+
+test("Cursor requires the installed script, metadata and enabled generation record", async (t) => {
+  const fixture = await createFixture();
+  t.after(() => fixture.close());
+  const statePath = join(fixture.home, "adapters", "cursor", "state.json");
+  const original = await readFile(statePath, "utf8");
+  const state = JSON.parse(original);
+  const prompt = { hook_event_name: "beforeSubmitPrompt", prompt: "resume" };
+  async function assertQuiet(source = fixture) {
+    const result = await runHook(source, prompt);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stderr, "");
+    assert.equal(result.stdout, "");
+    assert.deepEqual(fixture.control.paths, []);
+    await assert.rejects(readFile(join(dirname(statePath), "runtime-observed.json")), { code: "ENOENT" });
+  }
+  for (const invalid of [
+    { version: 2 }, { runtime: "trae" }, { integration: "plugin" }, { installPending: true },
+    { enabled: "true" }, { cursorHome: fixture.root }, { runtimeDigest: "0".repeat(64) },
+    { runtimePath: join(fixture.root, "runtime-hook.mjs") },
+  ]) {
+    await writeFile(statePath, JSON.stringify({ ...state, ...invalid }));
+    await assertQuiet();
+  }
+  await writeFile(statePath, original);
+  const generation = dirname(dirname(fixture.runtimePath));
+  const copy = join(fixture.root, "retained-generation");
+  await cp(generation, copy, { recursive: true });
+  await assertQuiet({ ...fixture, runtimePath: join(copy, "hooks", "runtime-hook.mjs") });
+  const metadataPath = join(generation, ".memorax-code-package.json");
+  await writeFile(metadataPath, "{");
+  await assertQuiet();
+  await rm(metadataPath);
+  await assertQuiet();
+});
+
+for (const mode of ["full stop", "backend-only stop", "stop during observation", "stop during health check"]) {
+  test(`Cursor cached Hook respects ${mode}`, async (t) => {
+    const fixture = await createFixture();
+    t.after(() => fixture.close());
+    const { cursorHome } = fixture;
+    const memoraxCodeHome = fixture.home;
+    const observation = join(memoraxCodeHome, "adapters", "cursor", "runtime-observed.json");
+    const recoveryLog = join(fixture.root, "recovery.json");
+    const command = join(fixture.root, "recover.mjs");
+    await writeFile(command, `import { writeFileSync } from "node:fs";\nwriteFileSync(${JSON.stringify(recoveryLog)}, JSON.stringify(process.argv.slice(2)));\n`);
+    const disable = async () => {
+      const result = await disableCursorAdapter({ memoraxCodeHome, cursorHome });
+      assert.equal(result.ok, true, result.error);
+    };
+    fixture.control.healthy = false;
+    if (mode === "full stop") await disable();
+    if (mode === "stop during observation") {
+      const module = join(dirname(dirname(fixture.runtimePath)), "src", "runtime-observation.mjs");
+      await rename(module, join(dirname(module), "original-observation.mjs"));
+      const config = new URL("../src/config.mjs", import.meta.url).href;
+      await writeFile(module, `
+        import { appendFileSync } from "node:fs";
+        import { writeCursorRuntimeObservation as observe } from "./original-observation.mjs";
+        import { disableCursorAdapter } from ${JSON.stringify(config)};
+        export async function writeCursorRuntimeObservation(homes) {
+          await observe(homes);
+          const result = await disableCursorAdapter(homes);
+          if (!result.ok) throw new Error(result.error);
+          globalThis.fetch = async url => {
+            appendFileSync(${JSON.stringify(recoveryLog)}, String(url));
+            return Response.json({ ok: true, service: "memorax-code-backend" });
+          };
+        }
+      `);
+    }
+    if (mode === "stop during health check") fixture.control.onHealth = disable;
+    const result = await runHook(fixture, { hook_event_name: "beforeSubmitPrompt", prompt: "resume" }, {
+      MEMORAX_CODE_CURSOR_ENSURE_BACKEND: "true",
+      MEMORAX_CODE_CURSOR_LIFECYCLE_COMMAND: command,
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stderr, "");
+    const paths = fixture.control.paths;
+    if (mode === "backend-only stop") {
+      const args = JSON.parse(await readFile(recoveryLog, "utf8"));
+      assert.equal(args[0], "start");
+      assert.ok(args.includes("--preserve-clients"));
+      assert.equal(JSON.parse(await readFile(observation, "utf8")).runtimeDigest, fixture.runtimeDigest);
+      assert.equal(paths.filter(path => path === "/memory/turn-start").length, 1);
+    } else {
+      assert.equal(result.stdout, "");
+      await assert.rejects(readFile(recoveryLog), { code: "ENOENT" });
+      if (mode === "full stop") {
+        await assert.rejects(readFile(observation), { code: "ENOENT" });
+        assert.deepEqual(paths, []);
+      } else if (mode === "stop during observation") {
+        assert.equal(JSON.parse(await readFile(observation, "utf8")).runtimeDigest, fixture.runtimeDigest);
+        assert.deepEqual(paths, []);
+      } else assert.deepEqual(paths, ["/health", "/health"]);
+    }
+  });
+}
 
 test("installed Cursor Hook budget covers cold recovery before delivering the event", async () => {
   const fixture = await createFixture();
@@ -612,9 +722,15 @@ async function createFixture({ recordDatabasePath = false } = {}) {
   const cursorHome = join(root, "cursor");
   const requests = [];
   const guidanceRequests = [];
-  const control = { status: 200, body: { ok: true, recorded: true }, stallReminder: false };
+  const control = { status: 200, body: { ok: true, recorded: true }, stallReminder: false, paths: [] };
   const server = createServer(async (request, response) => {
+    control.paths.push(request.url);
     if (request.url === "/health") {
+      if (control.onHealth) {
+        const onHealth = control.onHealth;
+        delete control.onHealth;
+        await onHealth();
+      }
       response.writeHead(200, { "content-type": "application/json" });
       response.end(JSON.stringify({ ok: control.healthy !== false, service: "memorax-code-backend" }));
       return;

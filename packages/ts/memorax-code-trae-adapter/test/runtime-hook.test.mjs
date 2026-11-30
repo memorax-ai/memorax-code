@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import test from "node:test";
-import { enableTraeAdapter } from "../src/config.mjs";
+import { disableTraeAdapter, enableTraeAdapter } from "../src/config.mjs";
 
 test("Trae UserPromptSubmit records one Turn and injects local memory reminders", async () => {
   const fixture = await createFixture("prompt", { withProcedureMemory: true });
@@ -306,6 +306,69 @@ test("Trae restores global Profile after compact and keeps procedures on turns 1
   }
 });
 
+for (const mode of ["full stop", "backend-only stop", "stop during observation", "stop during health check"]) {
+  test(`Trae cached Hook respects ${mode}`, async (t) => {
+    const fixture = await createFixture("cached-hook");
+    t.after(() => fixture.close());
+    const { traeHome } = fixture;
+    const memoraxCodeHome = fixture.root;
+    const observation = join(memoraxCodeHome, "adapters", "trae", "runtime-observed.json");
+    const recoveryLog = join(fixture.root, "recovery.json");
+    const command = join(fixture.root, "recover.mjs");
+    await writeFile(command, `import { writeFileSync } from "node:fs";\nwriteFileSync(${JSON.stringify(recoveryLog)}, JSON.stringify(process.argv.slice(2)));\n`);
+    const disable = async () => {
+      const result = await disableTraeAdapter({ memoraxCodeHome, traeHome });
+      assert.equal(result.ok, true, result.error);
+    };
+    fixture.control.healthy = false;
+    if (mode === "full stop") await disable();
+    if (mode === "stop during observation") {
+      const module = join(dirname(dirname(fixture.runtimePath)), "src", "runtime-observation.mjs");
+      await rename(module, join(dirname(module), "original-observation.mjs"));
+      const config = new URL("../src/config.mjs", import.meta.url).href;
+      await writeFile(module, `
+        import { appendFileSync } from "node:fs";
+        import { writeTraeRuntimeObservation as observe } from "./original-observation.mjs";
+        import { disableTraeAdapter } from ${JSON.stringify(config)};
+        export async function writeTraeRuntimeObservation(homes) {
+          await observe(homes);
+          const result = await disableTraeAdapter(homes);
+          if (!result.ok) throw new Error(result.error);
+          globalThis.fetch = async url => {
+            appendFileSync(${JSON.stringify(recoveryLog)}, String(url));
+            return Response.json({ ok: true, service: "memorax-code-backend" });
+          };
+        }
+      `);
+    }
+    if (mode === "stop during health check") fixture.control.onHealth = disable;
+    const result = await runHook(fixture, { hook_event_name: "UserPromptSubmit", session_id: "resume-session", prompt: "resume", cwd: fixture.root }, {
+      MEMORAX_CODE_TRAE_ENSURE_BACKEND: "true",
+      MEMORAX_CODE_TRAE_LIFECYCLE_COMMAND: command,
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stderr, "");
+    const paths = fixture.requests.map(request => request.path);
+    if (mode === "backend-only stop") {
+      const args = JSON.parse(await readFile(recoveryLog, "utf8"));
+      assert.equal(args[0], "start");
+      assert.ok(args.includes("--preserve-clients"));
+      assert.equal(JSON.parse(await readFile(observation, "utf8")).runtimeDigest, fixture.runtimeDigest);
+      assert.equal(paths.filter(path => path === "/memory/turn-start").length, 1);
+    } else {
+      assert.equal(result.stdout, "");
+      await assert.rejects(readFile(recoveryLog), { code: "ENOENT" });
+      if (mode === "full stop") {
+        await assert.rejects(readFile(observation), { code: "ENOENT" });
+        assert.deepEqual(paths, []);
+      } else if (mode === "stop during observation") {
+        assert.equal(JSON.parse(await readFile(observation, "utf8")).runtimeDigest, fixture.runtimeDigest);
+        assert.deepEqual(paths, []);
+      } else assert.deepEqual(paths, ["/health", "/health"]);
+    }
+  });
+}
+
 async function createFixture(name, options = {}) {
   const root = await mkdtemp(join(tmpdir(), `memorax-code-trae-hook-${name}-`));
   const traeHome = join(root, "trae-home");
@@ -320,6 +383,11 @@ async function createFixture(name, options = {}) {
     for await (const chunk of request) text += chunk;
     const received = { path: request.url, body: text ? JSON.parse(text) : undefined };
     requests.push(received);
+    if (request.url === "/health" && control.onHealth) {
+      const onHealth = control.onHealth;
+      delete control.onHealth;
+      await onHealth();
+    }
     if (request.url === "/memory/writeback") {
       const reply = await control.writebackReply(received.body);
       response.writeHead(reply.status, { "content-type": "application/json" });
@@ -331,7 +399,7 @@ async function createFixture(name, options = {}) {
     const body = rejectedTurnStart
       ? { ok: false }
       : request.url === "/health"
-      ? { ok: true, service: "memorax-code-backend" }
+      ? { ok: control.healthy !== false, service: "memorax-code-backend" }
       : request.url === "/memory/turn-start"
         ? {
             ok: true,
@@ -373,7 +441,7 @@ async function createProcedureMemory(home) {
   );
 }
 
-function runHook(fixture, input) {
+function runHook(fixture, input, env = {}) {
   const address = fixture.server.address();
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [fixture.runtimePath], {
@@ -384,6 +452,7 @@ function runHook(fixture, input) {
         MEMORAX_CODE_BACKEND_URL: `http://127.0.0.1:${address.port}`,
         MEMORAX_CODE_MEMORY_SKILL_REMINDER_INTERVAL_TURNS: String(fixture.intervalTurns),
         TRAE_CN_HOME: fixture.traeHome,
+        ...env,
       },
       stdio: ["pipe", "pipe", "pipe"],
       timeout: 15_000,

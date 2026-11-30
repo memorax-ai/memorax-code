@@ -415,6 +415,23 @@ test("Cursor lifecycle waits for its cross-process lock before changing user con
   }
 });
 
+test("Cursor revokes the generation even when its Hook manifest cannot be cleaned", async (t) => {
+  const fixture = await createFixture();
+  t.after(() => rm(fixture.root, { recursive: true, force: true }));
+  const installed = await enableCursorAdapter(fixture.options);
+  assert.equal(installed.enabled, true);
+  const hooksPath = join(fixture.options.cursorHome, "hooks.json");
+  await writeFile(hooksPath, "{");
+  const result = await disableCursorAdapter(fixture.options);
+  assert.equal(result.ok, false);
+  assert.equal(result.action, "disable");
+  assert.equal(result.failure.stage, "config-parse");
+  const state = JSON.parse(await readFile(installed.statePath, "utf8"));
+  assert.equal(state.enabled, false);
+  assert.equal(Object.hasOwn(state, "installPending"), false);
+  assert.equal(await readFile(hooksPath, "utf8"), "{");
+});
+
 async function createFixture() {
   const root = await mkdtemp(join(tmpdir(), "memorax-code-cursor-config-"));
   const cursorHome = join(root, "Cursor Home");

@@ -285,6 +285,7 @@ async function runSetup({ existingCache = false, explicitCache = false, codexReg
     "diagnostic-record.mjs",
     "deployment-failure.mjs",
     "hooks/ensure-backend-runner.mjs",
+    "hooks/runtime-observation.mjs",
     "hooks/hook-diagnostics.mjs",
     "memorax-code-config-file.mjs",
     "memorax-code-config-defaults.mjs",

@@ -11,7 +11,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, isAbsolute, join, relative, resolve, sep, win32 } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   atomicWriteJson,
@@ -21,6 +21,7 @@ import {
   withJsonFileLock,
   withJsonFileLockAsync,
 } from "../../memorax-code-adapter-common/src/config-utils.mjs";
+import { defaultWindowsPowerShellPath, managedHookCommand, shellHookCommand } from "../../memorax-code-adapter-common/src/hooks/shell-hook-command.mjs";
 import { withWindowsDirectoryRetry } from "../../memorax-code-adapter-common/src/windows-directory-retry.mjs";
 import { attachDeploymentFailure, deploymentFailure } from "../../memorax-code-adapter-common/src/deployment-failure.mjs";
 import {
@@ -65,6 +66,13 @@ async function enableTraeAdapterUnlocked(paths, options) {
     return failure("hooks_invalid", paths, error, "status", "hooks-read");
   }
 
+  const previousGeneration = previousState?.runtimePath && dirname(dirname(previousState.runtimePath));
+  if (previousGeneration && lstatSync(previousGeneration, { throwIfNoEntry: false })
+    && !runtimeGenerationCurrent(previousGeneration, previousState.runtimeDigest)) {
+    return failure("install_failed", paths,
+      attachDeploymentFailure(new Error("Trae runtime generation is invalid"), "runtime-stage", { failureReason: "invalid_record" }),
+      "enable", "runtime-stage");
+  }
   const memoraxCodeCommand = stringOption(options.memoraxCodeCommand) ?? defaultMemoraxCodeCommand();
   const previousMetadata = previousState?.runtimePath
     ? readJsonFile(join(dirname(dirname(previousState.runtimePath)), ".memorax-code-package.json"))?.value
@@ -101,7 +109,7 @@ async function enableTraeAdapterUnlocked(paths, options) {
   const current = previousState?.runtimeDigest === runtimeDigest
     && previousState?.skillDigest === skillDigest
     && previousState?.enabled === true
-    && existsSync(runtimePath)
+    && runtimeGenerationCurrent(generationPath, runtimeDigest)
     && skillCurrent
     && hooksConfigured(hookManifest, hookCommand);
   const now = new Date().toISOString();
@@ -168,19 +176,19 @@ function disableTraeAdapterUnlocked(paths) {
       statePath: paths.statePath,
     };
   }
-  let stage = "hooks-write";
+  let stage = "state-write";
   try {
-    updateManagedHooks(paths.hooksPath, undefined, false);
     const disabledState = {
       ...state,
       enabled: false,
       disabledAt: new Date().toISOString(),
     };
     delete disabledState.installPending;
-    stage = "state-write";
     atomicWriteJson(paths.statePath, disabledState);
+    stage = "hooks-write";
+    updateManagedHooks(paths.hooksPath, undefined, false);
   } catch (error) {
-    return failure("disable_failed", paths, error, "status", stage);
+    return failure("disable_failed", paths, error, "disable", stage);
   }
   return {
     ok: true,
@@ -228,8 +236,9 @@ async function readTraeAdapterStatusUnlocked(paths, options) {
   } catch {
     manifest = undefined;
   }
-  const runtimeCurrent = existsSync(state.runtimePath)
-    && state.runtimePath === join(state.runtimeRoot, state.runtimeDigest, "hooks", "runtime-hook.mjs");
+  const generationPath = join(state.runtimeRoot, state.runtimeDigest);
+  const runtimeCurrent = state.runtimePath === join(generationPath, "hooks", "runtime-hook.mjs")
+    && runtimeGenerationCurrent(generationPath, state.runtimeDigest);
   const memoraxCodeCommand = stringOption(options.memoraxCodeCommand) ?? defaultMemoraxCodeCommand();
   const skillCurrent = existsSync(join(state.skillPath, "SKILL.md"))
     && directoryDigestIfPresent(state.skillPath, SKILL_PACKAGE_METADATA) === state.skillDigest
@@ -322,50 +331,10 @@ export function traeHookCommand(
   nodePath = process.execPath,
   powershellPath = defaultWindowsPowerShellPath(),
 ) {
-  if (platform !== "win32") {
-    return `${posixShellLiteral(nodePath)} ${posixShellLiteral(runtimePath)} ${HOOK_MARKER}`;
-  }
-  // Encoding keeps quoted paths out of Trae's outer command-line wrapper.
-  // Forward the Hook payload through stdin without embedding it in the command.
-  const script = [
-    "$ErrorActionPreference='Stop'",
-    "$utf8=[Text.UTF8Encoding]::new($false)",
-    "[Console]::InputEncoding=$utf8",
-    "[Console]::OutputEncoding=$utf8",
-    "$payload=[Console]::In.ReadToEnd()",
-    "$start=[Diagnostics.ProcessStartInfo]::new()",
-    `$start.FileName=${powershellLiteral(nodePath)}`,
-    `$start.Arguments=${powershellLiteral(`"${runtimePath}" "${HOOK_MARKER}"`)}`,
-    "$start.UseShellExecute=$false",
-    "$start.CreateNoWindow=$true",
-    "$start.RedirectStandardInput=$true",
-    "$start.RedirectStandardOutput=$true",
-    "$start.RedirectStandardError=$true",
-    "$start.StandardOutputEncoding=$utf8",
-    "$start.StandardErrorEncoding=$utf8",
-    "$process=[Diagnostics.Process]::new()",
-    "$process.StartInfo=$start",
-    "[void]$process.Start()",
-    "$stdout=$process.StandardOutput.ReadToEndAsync()",
-    "$stderr=$process.StandardError.ReadToEndAsync()",
-    "$process.StandardInput.Write($payload)",
-    "$process.StandardInput.Close()",
-    "$process.WaitForExit()",
-    "[Console]::Out.Write($stdout.GetAwaiter().GetResult())",
-    "[Console]::Error.Write($stderr.GetAwaiter().GetResult())",
-    "exit $process.ExitCode",
-  ].join(";");
-  const encoded = Buffer.from(script, "utf16le").toString("base64");
-  return `${windowsExecutableToken(powershellPath)} -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand ${encoded}`;
+  return shellHookCommand(HOOK_MARKER, runtimePath, platform, nodePath, powershellPath);
 }
 
-export function defaultWindowsPowerShellPath(env = process.env) {
-  const systemRoot = stringOption(env.SystemRoot)
-    ?? stringOption(env.SYSTEMROOT)
-    ?? stringOption(env.WINDIR)
-    ?? "C:\\Windows";
-  return win32.join(systemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
-}
+export { defaultWindowsPowerShellPath };
 
 export function defaultTraeSkillSourcePath(adapterRoot = ADAPTER_ROOT) {
   const packaged = join(adapterRoot, "skills", "memorax-code");
@@ -434,7 +403,7 @@ function validateState(state, paths) {
     || !/^[a-f0-9]{64}$/.test(String(state.runtimeDigest ?? ""))
     || !/^[a-f0-9]{64}$/.test(String(state.skillDigest ?? ""))
     || typeof state.hookCommand !== "string"
-    || !managedHookCommand(state.hookCommand)) {
+    || !managedHookCommand(state.hookCommand, HOOK_MARKER)) {
     return { ok: false, reason: "state_paths_invalid", statePath: paths.statePath, failure: deploymentFailure(undefined, "state-read", { failureReason: "invalid_record" }) };
   }
   return undefined;
@@ -457,10 +426,8 @@ function validateSources(paths) {
 }
 
 function materializeRuntimeGeneration(paths, generationPath, runtimeDigest, runtimeMetadata) {
-  if (existsSync(generationPath)) {
-    const record = readJsonFile(join(generationPath, "generation.json"));
-    if (record?.unreadable || record?.value?.runtimeDigest !== runtimeDigest
-      || !regularFile(join(generationPath, "hooks", "runtime-hook.mjs"))) {
+  if (lstatSync(generationPath, { throwIfNoEntry: false })) {
+    if (!runtimeGenerationCurrent(generationPath, runtimeDigest)) {
       throw attachDeploymentFailure(new Error("Trae runtime generation is invalid"), "runtime-stage", { failureReason: "invalid_record" });
     }
     return;
@@ -479,6 +446,9 @@ function materializeRuntimeGeneration(paths, generationPath, runtimeDigest, runt
       ...runtimeMetadata,
       runtimeDigest,
     });
+    if (!runtimeGenerationCurrent(temporaryPath, runtimeDigest)) {
+      throw attachDeploymentFailure(new Error("Trae runtime generation is invalid"), "runtime-stage", { failureReason: "invalid_record" });
+    }
     stage = "runtime-publish";
     withWindowsDirectoryRetry(() => renameSync(temporaryPath, generationPath));
   } catch (error) {
@@ -489,7 +459,7 @@ function materializeRuntimeGeneration(paths, generationPath, runtimeDigest, runt
       cleanupError = failure;
       // Preserve the publication failure if Windows also blocks stage cleanup.
     }
-    if (!existsSync(generationPath)) {
+    if (!runtimeGenerationCurrent(generationPath, runtimeDigest)) {
       error.stage = stage;
       throw attachDeploymentFailure(error, stage, { cleanupError });
     }
@@ -549,31 +519,7 @@ function hooksConfigured(manifest, expectedCommand) {
 
 function isManagedHook(hook) {
   return isRecord(hook) && hook.type === "command"
-    && typeof hook.command === "string" && managedHookCommand(hook.command);
-}
-
-function managedHookCommand(command) {
-  if (command.includes(HOOK_MARKER)) return true;
-  const encoded = /(?:^|\s)-EncodedCommand\s+([A-Za-z0-9+/]+={0,2})\s*$/.exec(command)?.[1];
-  if (!encoded || encoded.length % 4 !== 0) return false;
-  try {
-    return Buffer.from(encoded, "base64").toString("utf16le").includes(HOOK_MARKER);
-  } catch {
-    return false;
-  }
-}
-
-function powershellLiteral(value) {
-  return `'${String(value).replaceAll("'", "''")}'`;
-}
-
-function posixShellLiteral(value) {
-  return `'${String(value).replaceAll("'", "'\\''")}'`;
-}
-
-function windowsExecutableToken(path) {
-  const normalized = String(path).replaceAll("\\", "/");
-  return /^[A-Za-z]:\/[^\s"]+$/.test(normalized) ? normalized : "powershell.exe";
+    && typeof hook.command === "string" && managedHookCommand(hook.command, HOOK_MARKER);
 }
 
 function materializeDirectory(source, destination, memoraxCodeCommand, memoraxCodeHome) {
@@ -601,6 +547,29 @@ function materializeDirectory(source, destination, memoraxCodeCommand, memoraxCo
     }
     error.stage = stage;
     throw attachDeploymentFailure(error, stage, { cleanupError });
+  }
+}
+
+function runtimeGenerationCurrent(generationPath, runtimeDigest) {
+  try {
+    if (!regularDirectory(generationPath) || !regularDirectory(dirname(generationPath))) return false;
+    const generationRecord = join(generationPath, "generation.json");
+    const metadataPath = join(generationPath, ".memorax-code-package.json");
+    const paths = {
+      runtimeHookSourcePath: join(generationPath, "hooks", "runtime-hook.mjs"),
+      runtimeObservationSourcePath: join(generationPath, "src", "runtime-observation.mjs"),
+      commonSourcePath: join(generationPath, "memorax-code-adapter-common", "src"),
+    };
+    const fixed = new Set([paths.runtimeHookSourcePath, paths.runtimeObservationSourcePath, generationRecord, metadataPath]);
+    if (regularFiles(generationPath).some(path => !fixed.has(path) && !containedPath(paths.commonSourcePath, path))) return false;
+    const generation = readJsonFile(generationRecord)?.value;
+    const metadata = readJsonFile(metadataPath)?.value;
+    if (generation?.version !== 1 || generation.runtimeDigest !== runtimeDigest || Object.keys(generation).length !== 2
+      || metadata?.version !== 1 || metadata.runtimeDigest !== runtimeDigest) return false;
+    const { runtimeDigest: _digest, ...runtimeMetadata } = metadata;
+    return runtimeSourceDigest(paths, runtimeMetadata) === runtimeDigest;
+  } catch {
+    return false;
   }
 }
 

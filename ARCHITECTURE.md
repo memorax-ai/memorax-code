@@ -218,6 +218,8 @@ selection is recognized from owned installation metadata, and explicit new
 client choices take precedence. Lifecycle cleanup never treats the other
 client's directory as stale installation data. Hook recovery preserves the
 active client selection and each installation's recorded root and command.
+Cursor, Trae, and Qoder Hooks check the enabled generation at entry and again
+under the recovery lock, so cached Hooks cannot restart the Backend after a full stop.
 The Trae adapter merges only marker-owned Global Hooks and
 materializes the shared Skill without changing provider settings. The Cursor
 adapter independently owns its native Hooks, Skill, and Repo Memory background
