@@ -44,8 +44,8 @@ const FILES = {
   "Makefile": "check:\n\tnode scripts/ci/opencode/opencode-check.mjs\n",
   "package.json": "{}\n",
   "packages/core/index.mjs": "",
-  "packages/ts/memorax-code-backend/src/lifecycle/client-plugin-removal.ts":
-    "import('../../../memorax-code-opencode-adapter/src/plugin-install.mjs');\n",
+  "packages/ts/memorax-code-backend/src/clients/opencode/lifecycle.ts":
+    "import(new URL('../../../../memorax-code-opencode-adapter/src/plugin-install.mjs', import.meta.url).href);\n",
   "packages/ts/memorax-code-claude-adapter/src/plugin-install.mjs": "",
   "packages/ts/memorax-code-codebuddy-adapter/src/cli.mjs": "",
   "packages/ts/memorax-code-codex-adapter/hooks/runtime-hook.mjs": "",
@@ -95,7 +95,7 @@ test("each changed file selects the clients whose native steps can run it", () =
     ["packages/ts/memorax-code-codex-adapter/skills/memorax-code/SKILL.md", CLIENTS, "shared or unclassified"],
     ["packages/ts/memorax-code-claude-adapter/src/plugin-install.mjs", CLIENTS, "shared or unclassified"],
     ["packages/ts/memorax-code-opencode-adapter/src/plugin-install.mjs", CLIENTS,
-      "named by shared or unclassified packages/ts/memorax-code-backend/src/lifecycle/client-plugin-removal.ts"],
+      "named by shared or unclassified packages/ts/memorax-code-backend/src/clients/opencode/lifecycle.ts"],
     // A name inside a longer file name is not a reference.
     ["scripts/ci/codex/check.mjs", ["codex"], "its own native step or client file"],
     // Reuse across directories selects every client that runs the file, not only the directory's owner.
@@ -111,6 +111,25 @@ test("each changed file selects the clients whose native steps can run it", () =
   ];
   const { files } = synthetic(expected.map(([file]) => file));
   assert.deepEqual(files, expected.map(([file, clients, reason]) => ({ file, clients, reason })));
+});
+
+test("same-named files are selected only through their resolved runner paths", () => {
+  const codex = "scripts/ci/codex/helper.mjs";
+  const cursor = "scripts/ci/cursor/helper.mjs";
+  const files = {
+    ...FILES,
+    [codex]: "",
+    [cursor]: "",
+    "scripts/ci/codex/codex-check.mjs": "import './helper.mjs';",
+    "scripts/ci/claude/claude-check.sh": "node ./scripts/ci/codex/helper.mjs",
+    "scripts/ci/opencode/opencode-check.mjs": "await import('../cursor/./helper.mjs');",
+    "scripts/ci/cursor/cursor-app-check.mjs": "new URL('helper.mjs', import.meta.url);",
+    "scripts/ci/codebuddy-workbuddy/workbuddy-check.mjs": "node other/helper.mjs; node helper.mjs.bak",
+    "scripts/ci/codebuddy-workbuddy/codebuddy-check.mjs": "new URL('../cursor/helper.mjs', import.meta.url);",
+  };
+  const options = { files: Object.keys(files), read: (name) => files[name], workflow: WORKFLOW_TEXT };
+  assert.deepEqual(selectClients({ ...options, changed: [codex] }).clients, ["codex", "claude"]);
+  assert.deepEqual(selectClients({ ...options, changed: [cursor] }).clients, ["opencode", "codebuddy", "cursor"]);
 });
 
 test("a pull request selects the union of its files' clients, and documentation alone selects none", () => {
@@ -163,6 +182,8 @@ test("this repository's changes select the clients that can be affected", () => 
     // clean up every client's plugins, and the setup imports the Cursor adapter's paths. The canonical Skill and the client
     // Hook runtime are shared. An adapter's tests run in Tests.
     ["packages/ts/memorax-code-opencode-adapter/src/plugin-install.mjs", CLIENTS],
+    ["packages/ts/memorax-code-codex-adapter/hooks/hook-launcher.mjs", ["codex"]],
+    ["packages/ts/memorax-code-claude-adapter/hooks/hook-launcher.mjs", ["claude"]],
     ["packages/ts/memorax-code-cursor-adapter/src/adapter-paths.mjs", CLIENTS],
     ["packages/ts/memorax-code-codex-adapter/skills/memorax-code/SKILL.md", CLIENTS],
     ["packages/ts/memorax-code-claude-adapter/runtime-hooks/memory-turn.mjs", CLIENTS],
