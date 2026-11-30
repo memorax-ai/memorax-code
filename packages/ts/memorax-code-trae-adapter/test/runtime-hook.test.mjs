@@ -344,6 +344,7 @@ for (const mode of ["full stop", "backend-only stop", "stop during observation",
     if (mode === "stop during health check") fixture.control.onHealth = disable;
     const result = await runHook(fixture, { hook_event_name: "UserPromptSubmit", session_id: "resume-session", prompt: "resume", cwd: fixture.root }, {
       MEMORAX_CODE_TRAE_ENSURE_BACKEND: "true",
+      MEMORAX_CODE_TRAE_ENSURE_TIMEOUT_MS: "5000",
       MEMORAX_CODE_TRAE_LIFECYCLE_COMMAND: command,
     });
     assert.equal(result.status, 0, result.stderr);
@@ -384,9 +385,8 @@ async function createFixture(name, options = {}) {
     const received = { path: request.url, body: text ? JSON.parse(text) : undefined };
     requests.push(received);
     if (request.url === "/health" && control.onHealth) {
-      const onHealth = control.onHealth;
-      delete control.onHealth;
-      await onHealth();
+      control.onHealthPromise ??= Promise.resolve(control.onHealth());
+      await control.onHealthPromise;
     }
     if (request.url === "/memory/writeback") {
       const reply = await control.writebackReply(received.body);

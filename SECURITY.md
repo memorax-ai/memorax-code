@@ -180,10 +180,11 @@ environment. Worker timeouts and repository validation bound lifecycle and
 identity; they do not restrict filesystem or tool access to that repository.
 
 Cursor and Qoder require the subagent to claim a single-use delegation ticket
-before authoring. For Qoder, the helper also checks that the SHA-256 digests of
-the installed agent definition and its runtime-generation copy match the
-digest in the enabled adapter's state before granting a claim. To finish,
-the subagent must present its claim token while
+before authoring. Before starting a job or granting a claim, both deployed
+helpers verify that the installed agent definition and its runtime-generation
+copy have the same SHA-256 digest. They also verify the enabled adapter's
+recorded digest, which is required for Qoder and optional in legacy Cursor
+state. To finish, the subagent must present its claim token while
 the lease is valid. The coordinator checks job ownership, the snapshot commit,
 the generated bundle, and the commit recorded in its profile. A model summary
 cannot mark the job complete. Lease expiry blocks completion. The native

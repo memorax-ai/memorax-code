@@ -630,6 +630,7 @@ for (const mode of ["full stop", "backend-only stop", "stop during observation",
     if (mode === "stop during health check") fixture.control.onHealth = disable;
     const result = await runHook(fixture, { hook_event_name: "beforeSubmitPrompt", prompt: "resume" }, {
       MEMORAX_CODE_CURSOR_ENSURE_BACKEND: "true",
+      MEMORAX_CODE_CURSOR_ENSURE_TIMEOUT_MS: "5000",
       MEMORAX_CODE_CURSOR_LIFECYCLE_COMMAND: command,
     });
     assert.equal(result.status, 0, result.stderr);
@@ -727,9 +728,8 @@ async function createFixture({ recordDatabasePath = false } = {}) {
     control.paths.push(request.url);
     if (request.url === "/health") {
       if (control.onHealth) {
-        const onHealth = control.onHealth;
-        delete control.onHealth;
-        await onHealth();
+        control.onHealthPromise ??= Promise.resolve(control.onHealth());
+        await control.onHealthPromise;
       }
       response.writeHead(200, { "content-type": "application/json" });
       response.end(JSON.stringify({ ok: control.healthy !== false, service: "memorax-code-backend" }));
