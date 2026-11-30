@@ -1,7 +1,7 @@
 import { existsSync, lstatSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import { stringOption } from "../config-utils.mjs";
+import { nonBlankPath } from "../runtime-record.mjs";
 import { MAX_PREFERENCES_BYTES, parseUserProfilePreferencesBytes } from "./user-profile-parser.mjs";
 
 const MAX_CONTEXT_CHARS = 4000;
@@ -68,8 +68,8 @@ function renderContext(preferences) {
 }
 
 function resolvePersonalMemoryHome(options) {
-  return stringOption(options?.memoraxCodeHome)
-    ?? stringOption(process.env.MEMORAX_CODE_HOME)
+  return nonBlankPath(options?.memoraxCodeHome)
+    ?? nonBlankPath(process.env.MEMORAX_CODE_HOME)
     ?? join(homedir(), ".memorax-code");
 }
 

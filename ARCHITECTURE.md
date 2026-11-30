@@ -463,8 +463,9 @@ owns subsequent changes to `[clients]`.
 
 The npm wrapper and Backend use the first `--home DIR` in the argument list,
 or the first `--home=DIR` when all occurrences are inline. Each occurrence
-must supply a directory. Hook staging, Backend connection records and package
-replacement use that same directory, including spaces in its name.
+must supply a directory. Hook staging, Backend configuration, memory requests and
+package replacement use the same home, preserving spaces in its name. Trial
+credential storage derives its namespace from that home's resolved path.
 
 Codex and Claude Code consume the shared Hook generation. With an explicit
 client subset, npm start and restart stage it when either client is selected.
@@ -476,8 +477,11 @@ lifecycle decisions use versioned durable records and bounded locks.
 
 Shared Hooks serialize recovery per Backend home. For clients other than DSH,
 the recovery command acquires the lifecycle lock and rechecks the initiating
-client's selection and persisted enabled state. It checks Backend health against the managed service URL,
-instance ID and session home. A revoked client or an already healthy matching
+client's selection and adapter readiness. It compares the requested URL with
+the current connection and PID records after URL normalization. A changed
+address or an invalid connection record ends recovery before any service stop.
+For a matching address, the probe uses the current connection credentials and
+checks the instance ID and session home. A revoked client or a healthy matching
 instance ends recovery before adapter preparation or Hook generation activation.
 An authorized recovery restores the full active selection, using the configured
 clients when the active marker is absent. The recovery client ID is consumed
@@ -486,8 +490,10 @@ or enabled adapter on a healthy Backend and rechecks its state inside the lock.
 
 If adapter preparation fails during start, the Backend disables newly enabled
 adapters in reverse order. It identifies them from each participant's status
-before preparation. The managed-client record retains the scope for a later
-cleanup. DSH retains its separate quiesce and activation sequence.
+before preparation. A completed installation's persisted enabled state keeps
+Trae, Cursor and Qoder enabled when their managed files need a refresh. A pending
+installation can still be rolled back. The managed-client record retains the
+scope for a later cleanup. DSH retains its separate quiesce and activation sequence.
 Saved child diagnostics are reused for every recognized
 lifecycle client; the accepted report bound follows the client map.
 

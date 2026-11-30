@@ -1,7 +1,6 @@
 import { createHash } from "node:crypto";
-import { homedir } from "node:os";
 import { join } from "node:path";
-import { loadMemoraxCodeConfig, type MemoraxCodeConfig } from "../config/memorax-code.js";
+import { defaultMemoraxCodeHome, loadMemoraxCodeConfig, type MemoraxCodeConfig } from "../config/memorax-code.js";
 import { CLIENT_DESCRIPTORS } from "../../../memorax-code-adapter-common/src/clients/client-descriptors.mjs";
 import { isTraceClient, type TraceClient } from "./context.js";
 
@@ -149,7 +148,7 @@ export function clientTraceConfigFromEnv(
 }
 
 export function memoraxCodeHomeForTrace(env: Record<string, string | undefined> = process.env): string {
-  return env.MEMORAX_CODE_HOME?.trim() || join(homedir(), ".memorax-code");
+  return defaultMemoraxCodeHome(env);
 }
 
 export function tracePaths(memoraxCodeHome = memoraxCodeHomeForTrace(process.env)): ClientTracePaths {

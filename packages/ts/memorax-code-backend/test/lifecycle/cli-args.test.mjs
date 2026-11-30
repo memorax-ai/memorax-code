@@ -145,7 +145,7 @@ test("Backend commands reject every explicit home without a directory", async (t
   for (const args of [
     ["logs", "--home"], ["logs", "--home="], ["logs", "--home", "--json"], ["logs", "--home", "--help"],
     ["logs", "--home", home, "--home"], ["logs", `--home=${home}`, "--home= "],
-    ["logs", "--home", "  ", `--home=${home}`], ["logs", "--diagnostics", "--home", "--json"],
+    ["logs", "--home", "  ", `--home=${home}`],
     ["codex-plugin", "install", "--home", home, "--home", "--json"],
     ["codex-plugin", "activate", `--home=${home}`, "--home="],
   ]) {
@@ -157,6 +157,24 @@ test("Backend commands reject every explicit home without a directory", async (t
       },
     });
     assert.equal(result.code, 1, result.stdout);
+    assert.equal(result.stdout, "");
     assert.equal(result.stderr.trim(), "memorax-code: --home requires a directory", args.join(" "));
   }
+});
+
+test("diagnostic logs report a missing home in their requested format", async () => {
+  for (const selector of [["--diagnostics"], ["--limit", "1"]]) {
+    const text = await runCli(cli, ["logs", ...selector, "--home"]);
+    assert.equal(text.code, 2);
+    assert.equal(text.stdout, "");
+    assert.match(text.stderr, /^DIAGNOSTIC_ARGUMENT_INVALID:/);
+    const json = await runCli(cli, ["logs", ...selector, "--home", "--json"]);
+    assert.equal(json.code, 2);
+    assert.equal(json.stderr, "");
+    assert.equal(JSON.parse(json.stdout).errorCode, "DIAGNOSTIC_ARGUMENT_INVALID");
+  }
+  const help = await runCli(cli, ["logs", "--diagnostics", "--help"]);
+  assert.equal(help.code, 0);
+  assert.match(help.stdout, /^Usage: memorax-code /);
+  assert.equal(help.stderr, "");
 });

@@ -74,7 +74,7 @@ test("a recovery marker uses persisted intent and only an empty marker permits a
 for (const [scenario, client] of [
   ["full stop", "codex"], ["Backend-only stop", "claude"],
   ["configured clients", "codebuddy"], ["configured clients", "trae"],
-  ["partial stop", "codex"], ["explicit start", "codex"],
+  ["partial stop", "codex"], ["explicit start", "codex"], ["port change", "codex"],
 ]) {
   test("queued " + client + " Hook recovery follows a completed user " + scenario, { timeout: 60_000 }, async (t) => {
     const root = await mkdtemp(join(tmpdir(), "memorax-queued-hook-"));
@@ -88,6 +88,7 @@ for (const [scenario, client] of [
     const active = join(home, "runtime", "backend", "managed-clients.json");
     const port = await freePort();
     const url = "http://127.0.0.1:" + port;
+    let userPort = port;
     const command = await prepareRecoveryPackage(root, home);
     const claude = await prepareClaudePluginCli(home);
     const native = id => join(root, id);
@@ -106,7 +107,9 @@ for (const [scenario, client] of [
       MEMORAX_CODE_INSTALL_WATCHDOG: "0",
     };
     const user = async (action, ...args) => {
-      const result = await runCli(cli, [action, "--home", home, "--port", String(port), "--json", ...args], { env });
+      const result = await runCli(cli, [action, "--home", home, "--port", String(userPort), "--json", ...args], {
+        env: { ...env, MEMORAX_CODE_BACKEND_URL: "http://127.0.0.1:" + userPort },
+      });
       const report = JSON.parse(result.stdout);
       if (action !== "status") assert.equal(result.code, 0, result.stdout + result.stderr);
       return report;
@@ -153,14 +156,20 @@ for (const [scenario, client] of [
       const candidate = await read(ready);
       assert.equal(candidate.client, client);
       assert.notEqual(candidate.generation, (await read(current)).generationId);
+      const userStarts = scenario === "explicit start" || scenario === "port change";
       let expectedInstance;
       if (scenario === "full stop") {
         await user("stop");
       } else if (scenario === "partial stop") {
         await user("stop", "--clients", client);
         expectedInstance = initial.backend.state.instanceId;
-      } else if (scenario === "explicit start") {
+      } else if (userStarts) {
+        if (scenario === "port change") {
+          userPort = await freePort();
+          assert.notEqual(userPort, port);
+        }
         const started = await user("start", "--clients", selection);
+        assert.equal(started.backend.state.port, userPort);
         expectedInstance = started.backend.state.instanceId;
         assert.notEqual(expectedInstance, initial.backend.state.instanceId);
       } else {
@@ -168,6 +177,8 @@ for (const [scenario, client] of [
         if (scenario === "configured clients") await rm(active);
       }
       const pointer = await readFile(current, "utf8");
+      const connectionPath = join(home, "runtime", "backend", "backend-connection.json");
+      const connection = await readFile(connectionPath, "utf8");
       await writeFile(join(root, "release"), "");
       const completed = await hook;
       assert.equal(completed.code, 0, completed.stderr);
@@ -181,12 +192,16 @@ for (const [scenario, client] of [
         assert.equal(healthyHook.code, 0, healthyHook.stderr);
       }
       const status = await user("status", "--clients", selection);
-      if (scenario === "full stop" || scenario === "partial stop" || scenario === "explicit start") {
+      if (scenario === "full stop" || scenario === "partial stop" || userStarts) {
         assert.equal(recovered.skipped, true);
-        assert.equal(recovered.reason, scenario === "explicit start" ? "backend_already_healthy" : "hook_recovery_not_authorized");
+        const expectedReason = scenario === "port change" ? "hook_recovery_endpoint_changed"
+          : userStarts ? "backend_already_healthy" : "hook_recovery_not_authorized";
+        assert.equal(recovered.reason, expectedReason);
         assert.equal(recovered.hasBackend, false);
         assert.equal(await readFile(current, "utf8"), pointer);
-        assert.equal(status[client + "Adapter"].enabled, scenario === "explicit start");
+        assert.equal(await readFile(connectionPath, "utf8"), connection);
+        assert.equal(JSON.parse(connection).url, "http://127.0.0.1:" + userPort);
+        assert.equal(status[client + "Adapter"].enabled, userStarts);
         assert.equal(status[other + "Adapter"].enabled, scenario !== "full stop");
         if (scenario === "full stop") {
           assert.equal(await pathExists(active), false);
@@ -194,8 +209,9 @@ for (const [scenario, client] of [
           assert.equal(status.backend.ok, false);
         } else {
           assert.equal(status.backend.ok, true);
+          assert.equal(status.backend.url, "http://127.0.0.1:" + userPort);
           assert.equal(status.backend.instanceId, expectedInstance);
-          assert.equal((await read(active))[client], scenario === "explicit start");
+          assert.equal((await read(active))[client], userStarts);
         }
       } else {
         assert.equal(recovered.hasBackend, true);

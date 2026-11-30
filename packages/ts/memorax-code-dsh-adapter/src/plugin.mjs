@@ -4,6 +4,7 @@ import {
   createWritebackCommand,
 } from "./protocol.mjs";
 import { loadDshPersonalContext } from "./personal-context.mjs";
+import { configuredMemoraxCodeHome } from "./runtime-state.mjs";
 
 export const PLUGIN_NAME = "memorax-code";
 export const CONTEXT_SOURCE_PLUGIN = "memorax-code-dsh";
@@ -20,7 +21,7 @@ export function registerMemoraxCodePlugin(ctx, dependencies) {
   const backendClient = dependencies?.backendClient;
   const createUserMessage = dependencies?.createUserMessage;
   const loadPersonalContext = dependencies?.loadPersonalContext ?? loadDshPersonalContext;
-  const memoraxCodeHome = nonEmptyString(dependencies?.memoraxCodeHome);
+  const memoraxCodeHome = configuredMemoraxCodeHome(dependencies?.memoraxCodeHome);
   const scheduleRepoMemoryBuild = dependencies?.scheduleRepoMemoryBuild;
   const intervalTurns = dependencies?.intervalTurns;
   const isReminderDue = dependencies?.isReminderDue;

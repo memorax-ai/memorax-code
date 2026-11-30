@@ -40,6 +40,7 @@ export type AdapterReport = {
   state?: {
     version?: number;
     enabled?: boolean;
+    installPending?: boolean;
     unreadable?: boolean;
     integration?: string;
     backendUrl?: string;

@@ -13,6 +13,7 @@ import { stopBackendService } from "../../dist/lifecycle/backend/service.js";
 import { collectMemoraxCodeStatus, startMemoraxCodeService, uninstallMemoraxCodeService } from "../../dist/lifecycle/orchestrator.js";
 import { codeBuddyAdapterLifecycle, workBuddyAdapterLifecycle } from "../../dist/clients/codebuddy/lifecycle.js";
 import { qoderAdapterLifecycle } from "../../dist/clients/qoder/lifecycle.js";
+import { defaultMemoraxCodeCommand, enableTraeAdapter, readTraeAdapterStatus } from "../../../memorax-code-trae-adapter/src/config.mjs";
 import { freePort } from "../support/helpers.mjs";
 
 const participants = {
@@ -87,7 +88,7 @@ test("consecutive preparation failures roll back only integrations enabled by ea
         return { ok: false, enabled: false };
       }
       if (id === "workbuddy") return { ok: true, enabled: false, state: { unreadable: true } };
-      if (id === "qoder") return { ok: true, enabled: false, state: { enabled: true } };
+      if (id === "qoder") return { ok: true, enabled: false, state: { enabled: true, installPending: false } };
       return { ok: true, enabled: enabled.has(id) };
     });
     t.mock.method(participant, "prepareEnable", async () => {
@@ -121,6 +122,43 @@ test("consecutive preparation failures roll back only integrations enabled by ea
     ]);
     for (const id of ids) assert.equal(marker[id], true);
   }
+});
+
+test("a later preparation failure preserves a refreshed Trae installation and reverses newly enabled clients", async (t) => {
+  const options = await serviceFixture(t);
+  const native = { memoraxCodeHome: options.home, traeHome: join(options.home, "trae") };
+  const oldCommand = join(options.home, "previous-memorax-code.mjs");
+  await writeFile(oldCommand, "// previous installation\n");
+  const installed = await enableTraeAdapter({ ...native, memoraxCodeCommand: oldCommand });
+  assert.equal(installed.enabled, true, installed.error);
+  await rm(oldCommand);
+  const stale = await readTraeAdapterStatus(native);
+  assert.equal(stale.enabled, false);
+  assert.equal(stale.traeHooks.configured, true);
+  assert.equal(stale.traeSkills.ok, false);
+
+  const rolledBack = [];
+  for (const [id, participant] of [["codex", codexAdapterLifecycle], ["codebuddy", codeBuddyAdapterLifecycle], ["qoder", qoderAdapterLifecycle]]) {
+    const before = id === "qoder" ? { enabled: true, installPending: true } : undefined;
+    t.mock.method(participant, "status", async () => ({ ok: true, enabled: false, state: before }));
+    t.mock.method(participant, "prepareEnable", async () => ({ ok: true, enabled: true }));
+    t.mock.method(participant, "disable", async () => {
+      rolledBack.push(id);
+      return { ok: true, enabled: false };
+    });
+  }
+  t.mock.method(cursorAdapterLifecycle, "status", async () => ({ ok: true, enabled: false }));
+  t.mock.method(cursorAdapterLifecycle, "prepareEnable", async () => ({ ok: false }));
+  const result = await startMemoraxCodeService(options, ["--clients=codex,codebuddy,trae,cursor,qoder", "--trae-home", native.traeHome]);
+  assert.equal(result.backend.reason, "cursor_adapter_enable_failed_backend_recovered");
+  const refreshed = await readTraeAdapterStatus(native);
+  assert.equal(refreshed.enabled, true);
+  assert.deepEqual(refreshed.state, { enabled: true, installPending: false });
+  assert.equal(refreshed.traeSkills.ok, true);
+  assert.equal(refreshed.traeHooks.configured, true);
+  const metadata = JSON.parse(await readFile(join(refreshed.skillPath, ".memorax-code-package.json"), "utf8"));
+  assert.equal(metadata.memoraxCodeCommand, defaultMemoraxCodeCommand());
+  assert.deepEqual(rolledBack, ["qoder", "codebuddy", "codex"]);
 });
 
 test("Backend start failure disables Claude with the other prepared integrations", async (t) => {

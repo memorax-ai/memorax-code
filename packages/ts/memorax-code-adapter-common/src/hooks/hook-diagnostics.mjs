@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { nonBlankPath } from "../runtime-record.mjs";
 import { isWireClientId } from "../clients/client-descriptors.mjs";
 import { writeDiagnosticRecord } from "../diagnostic-record.mjs";
 
@@ -27,7 +28,8 @@ export function recordHookFailure({ memoraxCodeHome, client, input, operation, e
     const systemCode = [error?.code, error?.cause?.code].find((code) => SYSTEM_CODES.has(code));
     const sessionHash = identityHash(input?.sessionId ?? input?.session_id);
     const turnHash = identityHash(input?.turnId ?? input?.turn_id ?? input?.promptId ?? input?.prompt_id ?? input?.userMessageId);
-    return writeDiagnosticRecord(memoraxCodeHome ?? (process.env.MEMORAX_CODE_HOME?.trim() || join(homedir(), ".memorax-code")), {
+    const home = nonBlankPath(memoraxCodeHome) ?? nonBlankPath(process.env.MEMORAX_CODE_HOME) ?? join(homedir(), ".memorax-code");
+    return writeDiagnosticRecord(home, {
       source: "client-hook",
       operation,
       stage: errorCode === "HOOK_RUNTIME_FAILED" && ["input", "runtime-selection", "runtime-import"].includes(runtimeStage) ? runtimeStage : stage,

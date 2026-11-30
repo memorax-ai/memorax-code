@@ -22,6 +22,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseDshVersion } from "./dsh-version.mjs";
 import {
   buildDshCommand,
+  configuredMemoraxCodeHome,
   dshCommandEnvironment,
   inspectDshDesktopCommand,
   requireDshRuntimeAuthority,
@@ -1044,7 +1045,7 @@ function resolvePaths(options) {
   const env = options.env ?? process.env;
   const homeDir = options.homeDir ?? nonEmpty(env.HOME) ?? nonEmpty(env.USERPROFILE) ?? homedir();
   const memoraxCodeHome = resolveHomePath(
-    options.memoraxCodeHome ?? nonEmpty(env.MEMORAX_CODE_HOME) ?? join(homeDir, ".memorax-code"),
+    configuredMemoraxCodeHome(options.memoraxCodeHome, env.MEMORAX_CODE_HOME) ?? join(homeDir, ".memorax-code"),
     homeDir,
   );
   const adapterRoot = resolve(options.adapterRoot ?? ADAPTER_ROOT);

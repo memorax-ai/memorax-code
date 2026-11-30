@@ -186,6 +186,7 @@ async function status(paths, extra = {}) {
   const enabled = state.enabled === true && !state.installPending && installed && configured;
   return {
     ...base(paths, "status"), ok: true, installed, enabled, managed: true,
+    state: { enabled: state.enabled === true, installPending: state.installPending === true },
     current: installed && configured, ...extra,
     runtimePath: state.runtimePath, runtimeDigest: state.runtimeDigest,
     qoderHooks: { ok: configured, configured, runtimeObserved, status: configured ? (runtimeObserved ? "observed" : "unverified") : "invalid", observationPath: qoderRuntimeObservationPath(paths.memoraxCodeHome) },

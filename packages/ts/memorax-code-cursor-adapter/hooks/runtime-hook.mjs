@@ -16,6 +16,7 @@ const commonRoot = join(runtimeRoot, "memorax-code-adapter-common", "src");
 if (!existsSync(metadataPath) || !existsSync(commonRoot)) process.exit(0);
 const { readEnabledHookGeneration } = await import(pathToFileURL(join(commonRoot, "hooks", "managed-hook-generation.mjs")).href);
 const { readStdinJson } = await import(pathToFileURL(join(commonRoot, "config-utils.mjs")).href);
+const { nonBlankPath } = await import(pathToFileURL(join(commonRoot, "runtime-record.mjs")).href);
 const { resolveBackendConnection } = await import(pathToFileURL(join(commonRoot, "backend-connection.mjs")).href);
 const { postBackendCommand } = await import(pathToFileURL(join(commonRoot, "backend-command.mjs")).href);
 const { ensureBackendAvailable, DEFAULT_ENSURE_BACKEND_START_TIMEOUT_MS } = await import(pathToFileURL(join(commonRoot, "hooks", "ensure-backend-runner.mjs")).href);
@@ -53,8 +54,8 @@ if (!["sessionStart", "beforeSubmitPrompt", "preCompact", "afterAgentResponse", 
 const transcriptPath = absolutePath(input.transcript_path);
 
 const packageMetadata = await readRecord(metadataPath);
-const home = stringValue(process.env.MEMORAX_CODE_HOME)
-  ?? stringValue(packageMetadata.memoraxCodeHome) ?? join(homedir(), ".memorax-code");
+const home = nonBlankPath(process.env.MEMORAX_CODE_HOME)
+  ?? nonBlankPath(packageMetadata.memoraxCodeHome) ?? join(homedir(), ".memorax-code");
 const cursorHome = stringValue(process.env.CURSOR_HOME)
   ?? stringValue(packageMetadata.cursorHome) ?? join(homedir(), ".cursor");
 const repoMemoryMaintenanceContext = [

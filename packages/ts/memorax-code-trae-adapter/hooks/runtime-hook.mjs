@@ -16,6 +16,7 @@ if (!existsSync(metadataPath) || !existsSync(commonRoot)) process.exit(0);
 const { readEnabledHookGeneration } = await import(pathToFileURL(join(commonRoot, "hooks", "managed-hook-generation.mjs")).href);
 const { buildProcedureMemoryContext } = await import(pathToFileURL(join(commonRoot, "personal-memory", "procedure-memory-context.mjs")).href);
 const { buildUserProfilePreferencesContext } = await import(pathToFileURL(join(commonRoot, "personal-memory", "user-profile-context.mjs")).href);
+const { nonBlankPath } = await import(pathToFileURL(join(commonRoot, "runtime-record.mjs")).href);
 const { resolveBackendConnection } = await import(pathToFileURL(join(commonRoot, "backend-connection.mjs")).href);
 const { requestMemorySearchGuidance } = await import(pathToFileURL(join(commonRoot, "hooks", "memory-search-guidance.mjs")).href);
 const { postBackendCommand } = await import(pathToFileURL(join(commonRoot, "backend-command.mjs")).href);
@@ -45,8 +46,8 @@ const sessionId = stringValue(input.session_id) ?? stringValue(input.sessionId);
 if (!event || !sessionId || !["SessionStart", "UserPromptSubmit", "Stop"].includes(event)) process.exit(0);
 
 const packageMetadata = await readRecord(metadataPath);
-const home = commonStringValue(process.env.MEMORAX_CODE_HOME)
-  ?? commonStringValue(packageMetadata.memoraxCodeHome)
+const home = nonBlankPath(process.env.MEMORAX_CODE_HOME)
+  ?? nonBlankPath(packageMetadata.memoraxCodeHome)
   ?? join(homedir(), ".memorax-code");
 const traeHome = commonStringValue(process.env.TRAE_CN_HOME)
   ?? commonStringValue(process.env.TRAE_HOME)

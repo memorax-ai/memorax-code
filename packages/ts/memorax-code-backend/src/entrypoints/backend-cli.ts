@@ -77,6 +77,11 @@ export function runBackendCli(argv = process.argv): void {
   const program = basename(argv[1] ?? "memorax-code-backend");
   const usageName = program === "memorax-code" || program === "memorax-code.js" ? "memorax-code" : "memorax-code-backend";
   const command = argv[2];
+  const helpRequested = argv.some((arg, index) => (arg === "--help" || arg === "-h") && argv[index - 1] !== "--home");
+  if (command === "logs" && !helpRequested && ["--diagnostics", "--id", "--limit"].some((name) => hasOption(argv, name))) {
+    runDiagnosticLogs(argv);
+    return;
+  }
   let serviceOptions: BackendServiceOptions;
   try {
     serviceOptions = parseServiceOptions(argv);
@@ -84,7 +89,7 @@ export function runBackendCli(argv = process.argv): void {
     console.error(error instanceof Error ? error.message : String(error));
     process.exit(1);
   }
-  if (argv.some((arg, index) => (arg === "--help" || arg === "-h") && argv[index - 1] !== "--home")) {
+  if (helpRequested) {
     const commands = usageName === "memorax-code"
       ? "start|stop|restart|uninstall|logs|token|status"
       : "status|logs";
@@ -119,10 +124,6 @@ export function runBackendCli(argv = process.argv): void {
     && command !== "logs") {
     console.error(`${usageName}: unknown command '${command}'. Run '${usageName} --help' for usage.`);
     process.exit(1);
-  }
-  if (command === "logs" && ["--diagnostics", "--id", "--limit"].some((name) => hasOption(argv, name))) {
-    runDiagnosticLogs(argv, serviceOptions);
-    return;
   }
   let pendingClientHookRuntime: PendingClientHookRuntime | undefined;
   try {
@@ -626,12 +627,12 @@ function printStatusWithDiagnostics(report: MemoraxCodeStatusReport, options: Ba
   }
 }
 
-function runDiagnosticLogs(argv: string[], serviceOptions: BackendServiceOptions): void {
+function runDiagnosticLogs(argv: string[]): void {
   let query: { limit?: number; id?: string };
   let home: string;
   try {
     query = parseDiagnosticQuery(argv);
-    home = backendServiceHome(serviceOptions);
+    home = backendServiceHome(parseServiceOptions(argv));
   }
   catch {
     const failure = { ok: false, action: "diagnostics", errorCode: "DIAGNOSTIC_ARGUMENT_INVALID", error: "Use logs --diagnostics [--limit 1..1000] [--id ID] [--json] [--home DIR]." };

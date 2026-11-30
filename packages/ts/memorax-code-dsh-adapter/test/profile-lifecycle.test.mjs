@@ -1457,11 +1457,52 @@ test("uses the DSH runtime already linked by Profiles and refreshes it on reconc
   );
 });
 
-async function createReconciliationFixture(t) {
+test("an installed DSH plugin reads the selected environment home's personal context", async (t) => {
+  const homeName = "selected = env";
+  const suffix = process.platform === "win32" ? "\u00a0" : " ";
+  const { root, memoraxCodeHome, profilesRoot, statePath, priorState } =
+    await createReconciliationFixture(t, homeName + suffix);
+  const neighbor = join(root, homeName);
+  for (const [home, marker] of [[memoraxCodeHome, "selected procedure"], [neighbor, "neighbor procedure"]]) {
+    const directory = join(home, "personal-memory", "procedure-memory");
+    mkdirSync(directory, { recursive: true });
+    writeFileSync(join(directory, "fixture.md"), marker);
+  }
+
+  t.mock.method(globalThis, "fetch", async () => Response.json({ ok: true, service: "memorax-code-backend" }));
+  const installedRoot = join(profilesRoot, "web", "node_modules", "@memorax-code", "dsh-memorax-code");
+  const plugin = await import(pathToFileURL(join(installedRoot, "src", "index.mjs")).href);
+  const listeners = new Map();
+  const context = {
+    sessions: { flush: async () => true },
+    sessionPersistence: { readFrom: async () => ({ events: [] }) },
+    on: (name, listener) => listeners.set(name, listener),
+  };
+  plugin.apply(context);
+  assert.ok(listeners.has("agent/pre-step"), "the installed generation must accept the selected home");
+  const session = { id: "fixture", events: [], header: { version: 0, id: "fixture", createdAt: 1, cwd: root } };
+  listeners.get("session/event")(session, { type: "turn/start", seq: 1, data: { turn: 1 } });
+  const decision = await listeners.get("agent/pre-step")(
+    { agent: { id: session.id, session }, turn: 1, step: 1, signal: new AbortController().signal },
+    async () => ({ kind: "enter", messages: [
+      { id: "prompt", role: "user", source: { kind: "user" }, content: [{ type: "text", text: "fixture" }] },
+    ] }),
+  );
+  const injected = decision.messages.at(-1).content[0].text;
+  assert.match(injected, /selected procedure/);
+  assert.doesNotMatch(injected, /neighbor procedure/);
+
+  writeJson(statePath, { ...priorState, memoraxCodeHome: neighbor });
+  listeners.clear();
+  plugin.apply(context);
+  assert.equal(listeners.size, 0, "state naming the neighboring home must disable the generation");
+});
+
+async function createReconciliationFixture(t, envHomeName) {
   const root = mkdtempSync(join(tmpdir(), "memorax-code-dsh-reconciliation-rollback-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const adapterRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-  const memoraxCodeHome = join(root, "memorax-code-home");
+  const memoraxCodeHome = join(root, envHomeName ?? "memorax-code-home");
   const dshHome = join(root, "dsh-home");
   const profilesRoot = join(dshHome, "profiles");
   const statePath = join(memoraxCodeHome, "adapters", "dsh", "state.json");
@@ -1498,9 +1539,9 @@ async function createReconciliationFixture(t) {
   const initialOptions = {
     adapterRoot,
     dshHome,
-    memoraxCodeHome,
+    ...(envHomeName ? {} : { memoraxCodeHome }),
     homeDir: root,
-    env: { HOME: root, PATH: "" },
+    env: { HOME: root, PATH: "", ...(envHomeName ? { MEMORAX_CODE_HOME: memoraxCodeHome } : {}) },
     memoraxCodeCommand: join(root, "memorax-code-v1.mjs"),
     windowsCliResolution: { resolvedCommand: "fixture-dsh.exe" },
     runDsh(invocation) {

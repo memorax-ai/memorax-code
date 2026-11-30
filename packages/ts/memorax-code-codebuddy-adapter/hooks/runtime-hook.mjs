@@ -17,6 +17,7 @@ const { scheduleMissingRepoMemoryBuild } = await import(pathToFileURL(join(commo
 const { isRepoMemoryJobWorker } = await import(pathToFileURL(join(commonRoot, "repo-memory", "repo-memory-job-context.mjs")).href);
 const { buildProcedureMemoryContext } = await import(pathToFileURL(join(commonRoot, "personal-memory", "procedure-memory-context.mjs")).href);
 const { buildUserProfilePreferencesContext } = await import(pathToFileURL(join(commonRoot, "personal-memory", "user-profile-context.mjs")).href);
+const { nonBlankPath } = await import(pathToFileURL(join(commonRoot, "runtime-record.mjs")).href);
 const { resolveBackendConnection } = await import(pathToFileURL(join(commonRoot, "backend-connection.mjs")).href);
 const { requestMemorySearchGuidance } = await import(pathToFileURL(join(commonRoot, "hooks", "memory-search-guidance.mjs")).href);
 const { postBackendCommand } = await import(pathToFileURL(join(commonRoot, "backend-command.mjs")).href);
@@ -40,7 +41,7 @@ const event = stringValue(input.hook_event_name) ?? stringValue(input.hookEventN
 const sessionId = stringValue(input.session_id) ?? stringValue(input.sessionId);
 const transcriptPath = stringValue(input.transcript_path) ?? stringValue(input.transcriptPath);
 if (!event || !sessionId || !transcriptPath) process.exit(0);
-const home = process.env.MEMORAX_CODE_HOME?.trim() || join(homedir(), ".memorax-code");
+const home = nonBlankPath(process.env.MEMORAX_CODE_HOME) ?? join(homedir(), ".memorax-code");
 const packageMetadata = readCodeBuddyPackageMetadata(pluginRoot);
 const client = codeBuddyMetadataClient(packageMetadata);
 // Shared Hook code needs installation authority before touching either client's state.

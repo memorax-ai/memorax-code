@@ -15,6 +15,7 @@ import {
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { homedir } from "node:os";
+import { nonBlankPath } from "../../../memorax-code-adapter-common/src/runtime-record.mjs";
 import { withJsonFileLock } from "../../../memorax-code-adapter-common/src/config-utils.mjs";
 import {
   MAX_PREFERENCES_BYTES,
@@ -64,7 +65,7 @@ function normalizeScopeKey(value: string): string {
 }
 
 export function defaultUserProfileHome(env: NodeJS.ProcessEnv = process.env): string {
-  return resolve(env.MEMORAX_CODE_HOME?.trim() || join(homedir(), ".memorax-code"));
+  return resolve(nonBlankPath(env.MEMORAX_CODE_HOME) ?? join(homedir(), ".memorax-code"));
 }
 
 function resolveHome(home: string): string {

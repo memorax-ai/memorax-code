@@ -1,5 +1,6 @@
 import { existsSync, realpathSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { nonBlankPath } from "../runtime-record.mjs";
 import {
   atomicWriteJson,
   readJsonFile,
@@ -60,8 +61,8 @@ function memoraxCodeSessionRegistryPath(options) {
 }
 
 function memoraxCodeHome(options) {
-  return stringOption(options.memoraxCodeHome)
-    ?? stringOption(process.env.MEMORAX_CODE_HOME)
+  return nonBlankPath(options.memoraxCodeHome)
+    ?? nonBlankPath(process.env.MEMORAX_CODE_HOME)
     ?? (process.env.HOME ? join(process.env.HOME, ".memorax-code") : undefined);
 }
 

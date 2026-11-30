@@ -1,3 +1,4 @@
+import { nonBlankPath } from "../../../memorax-code-adapter-common/src/runtime-record.mjs";
 import { traceClientForWireClient } from "../../../memorax-code-adapter-common/src/clients/client-descriptors.mjs";
 import { defaultMemoraxCodeHome } from "../config/memorax-code.js";
 import {
@@ -99,7 +100,7 @@ export function createHarnessMemoryRuntime(
 ) {
   const now = options.now ?? (() => Date.now());
   const env = options.env ?? process.env;
-  const effectiveHome = options.memoraxCodeHome?.trim() || defaultMemoraxCodeHome(env);
+  const effectiveHome = nonBlankPath(options.memoraxCodeHome) ?? defaultMemoraxCodeHome(env);
   // Pin the home, but read current credentials and switches for each operation.
   const effectiveEnv = () => ({ ...env, MEMORAX_CODE_HOME: effectiveHome });
   const pendingQuotaNotice = definition.quotaNotices === false ? undefined : options.pendingQuotaNotice ?? createPendingQuotaNoticeRuntime({

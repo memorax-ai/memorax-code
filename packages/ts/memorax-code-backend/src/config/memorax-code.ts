@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { nonBlankPath } from "../../../memorax-code-adapter-common/src/runtime-record.mjs";
 import { parse } from "smol-toml";
 import { CLIENT_DESCRIPTORS, type ClientDescriptor } from "../../../memorax-code-adapter-common/src/clients/client-descriptors.mjs";
 import { createConfigFileIfMissingWithLock } from "../../../memorax-code-adapter-common/src/memorax-code-config-file.mjs";
@@ -78,7 +79,7 @@ export type MemoraxCodeConfig = Readonly<{
 }>;
 
 export function defaultMemoraxCodeHome(env: Record<string, string | undefined> = process.env): string {
-  return env.MEMORAX_CODE_HOME?.trim() || join(homedir(), ".memorax-code");
+  return nonBlankPath(env.MEMORAX_CODE_HOME) ?? join(homedir(), ".memorax-code");
 }
 
 export function memoraxCodeConfigPath(memoraxCodeHome = defaultMemoraxCodeHome(process.env)): string {

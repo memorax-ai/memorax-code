@@ -4,7 +4,9 @@ import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { BackendConnectionAuthorityError } from "../../../memorax-code-adapter-common/src/backend-connection.mjs";
+import {
+  BackendConnectionAuthorityError, normalizedManagedBackendUrl, readBackendConnectionAuthority, resolveBackendConnection,
+} from "../../../memorax-code-adapter-common/src/backend-connection.mjs";
 import { RuntimeRecordError } from "../../../memorax-code-adapter-common/src/runtime-record.mjs";
 import {
   PACKAGE_TRANSITION_ID_ENV,
@@ -269,12 +271,31 @@ async function startMemoraxCodeServiceLocked(
     const status = client && client !== "dsh" && clients[client]
       ? await ADAPTER_PARTICIPANTS[client].status({ ...context, backendUrl }).catch(() => undefined)
       : undefined;
-    if (status?.ok !== true || status.enabled !== true) {
-      return { ok: true, action: "start", skipped: true, reason: "hook_recovery_not_authorized" };
-    }
+    if (status?.ok !== true || status.enabled !== true) return skippedHookRecovery("hook_recovery_not_authorized");
+    const authority = readBackendConnectionAuthority(memoraxCodeHome);
+    if (authority.status === "invalid" || authority.status === "unsupported") return skippedHookRecovery("hook_recovery_not_authorized");
     const state = readBackendServiceState(serviceOptions);
-    if (state?.instanceId && (await probeBackendService(backendUrl, endpoint.authToken, serviceOptions, state)).ok) {
-      return { ok: true, action: "start", skipped: true, reason: "backend_already_healthy" };
+    const requestedUrl = normalizedManagedBackendUrl(backendUrl);
+    // The authority reader already canonicalizes its URL with normalizedManagedBackendUrl.
+    if (!requestedUrl || (authority.status === "valid" && authority.authority.url !== requestedUrl)
+      || (state && normalizedManagedBackendUrl(state.url) !== requestedUrl)) {
+      return skippedHookRecovery("hook_recovery_endpoint_changed");
+    }
+    if (state?.instanceId) {
+      let token = endpoint.authToken;
+      if (authority.status === "valid") {
+        try {
+          const current = resolveBackendConnection({ memoraxCodeHome, env: {} });
+          if (current.source !== "authority" || current.url !== requestedUrl) return skippedHookRecovery("hook_recovery_endpoint_changed");
+          token = current.token;
+        } catch (error) {
+          if (error instanceof RuntimeRecordError || error instanceof BackendConnectionAuthorityError) {
+            return skippedHookRecovery("hook_recovery_not_authorized");
+          }
+          throw error;
+        }
+      }
+      if ((await probeBackendService(requestedUrl, token, serviceOptions, state)).ok) return skippedHookRecovery("backend_already_healthy");
     }
   }
   const previousClients = await activeClientsFor(memoraxCodeHome, argv);
@@ -305,6 +326,10 @@ async function startMemoraxCodeServiceLocked(
     clients,
     previousClients,
   );
+}
+
+function skippedHookRecovery(reason: string): MemoraxCodeLifecycleReport {
+  return { ok: true, action: "start", skipped: true, reason };
 }
 
 async function executeMemoraxCodeStart(
@@ -411,8 +436,9 @@ async function executeMemoraxCodeStart(
     let wasDisabled = false;
     try {
       const before = await participant.status(lifecycleBackendContext);
+      const previouslyEnabled = before.state?.enabled === true && before.state.installPending !== true;
       wasDisabled = before.ok !== false && before.enabled !== true
-        && before.state?.unreadable !== true && before.state?.enabled !== true;
+        && before.state?.unreadable !== true && !previouslyEnabled;
     } catch {
       // An unavailable status cannot authorize disabling the integration.
     }

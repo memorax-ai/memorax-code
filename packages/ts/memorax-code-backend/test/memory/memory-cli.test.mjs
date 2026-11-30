@@ -6,6 +6,8 @@ import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { test } from "node:test";
 import { promisify } from "node:util";
+import { homeArgValue } from "../../dist/lifecycle/cli-args.js";
+import { backendServiceHome } from "../../dist/lifecycle/lock.js";
 import { runMemoryCli } from "../../dist/memory/cli.js";
 import {
   traceContextFromClaudeHookBody,
@@ -97,6 +99,38 @@ test("memory CLI config-only status does not resolve or persist workspace scope"
   } finally {
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test("Search and Add use the account of the exact --home directory", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "memorax-cli-home-accounts-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const neighbor = join(root, "selected = env");
+  // A non-breaking space is significant to Win32 and is also stripped by String.trim().
+  const selected = neighbor + (process.platform === "win32" ? "\u00a0" : " ");
+  const workspace = join(root, "workspace");
+  await mkdir(workspace);
+  for (const [home, account] of [[neighbor, "neighbor"], [selected, "selected"]]) {
+    await mkdir(home);
+    await writeFile(join(home, "config.toml"), `[memorax]\nendpoint = "http://127.0.0.1:1"\nuser_id = "${account}"\napi_key = "fixture-${account}"\n`);
+  }
+  const home = backendServiceHome({ home: homeArgValue([`--home=${neighbor}`, "--home", selected]) });
+  assert.equal(home, selected);
+  const requests = [];
+  const options = {
+    cwd: workspace, env: { MEMORAX_CODE_HOME: home },
+    fetchImpl: async (url, init) => {
+      const action = new URL(url).pathname.split("/").at(-1);
+      requests.push([action, JSON.parse(init.body).user_id, new Headers(init.headers).get("authorization")]);
+      const data = action === "add" ? { task_id: "fixture-task", status: "queued" } : { data: [] };
+      return Response.json({ success: true, data });
+    },
+  };
+  for (const args of [["search", "--query", "fixture"], ["add", "--memory", "fixture", "--type", "procedural", "--reason", "fixture"]]) {
+    const result = await runMemoryCli(args, options);
+    assert.equal(result.ok, true, result.error);
+    assert.equal(result.effectiveUserId, "selected@workspace");
+  }
+  assert.deepEqual(requests, [["search", "selected@workspace", "Token fixture-selected"], ["add", "selected@workspace", "Token fixture-selected"]]);
 });
 
 test("memory CLI searches within a readable non-Git workspace scope", async () => {

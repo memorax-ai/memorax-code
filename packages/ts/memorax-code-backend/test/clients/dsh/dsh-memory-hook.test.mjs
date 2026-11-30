@@ -182,7 +182,7 @@ test("Backend runs DSH Turn tracking, normalized Trace, and Add from one native 
     new URL("../../../../memorax-code-dsh-adapter/src/http-client.mjs", import.meta.url),
     join(runtimeRoot, "src", "http-client.mjs"),
   );
-  for (const file of ["backend-command.mjs", "clients/client-descriptors.mjs", "diagnostic-record.mjs", "hooks/hook-diagnostics.mjs"]) {
+  for (const file of ["backend-command.mjs", "clients/client-descriptors.mjs", "diagnostic-record.mjs", "hooks/hook-diagnostics.mjs", "runtime-record.mjs"]) {
     const target = join(runtimeRoot, "memorax-code-adapter-common", "src", file);
     await mkdir(dirname(target), { recursive: true });
     await copyFile(new URL(`../../../../memorax-code-adapter-common/src/${file}`, import.meta.url), target);

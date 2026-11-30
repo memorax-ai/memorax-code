@@ -258,6 +258,7 @@ async function readTraeAdapterStatusUnlocked(paths, options) {
     integration: "hooks",
     installed,
     enabled,
+    state: { enabled: state.enabled === true, installPending },
     managed: true,
     current: installed && configured,
     changed: options.changed,

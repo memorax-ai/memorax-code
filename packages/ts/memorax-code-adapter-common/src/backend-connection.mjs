@@ -258,7 +258,7 @@ function normalizedHttpUrl(value) {
   }
 }
 
-function normalizedManagedBackendUrl(value) {
+export function normalizedManagedBackendUrl(value) {
   const url = normalizedHttpUrl(value);
   if (!url) return undefined;
   const parsed = new URL(url);
