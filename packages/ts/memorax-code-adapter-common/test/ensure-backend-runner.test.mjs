@@ -15,6 +15,29 @@ test("ensure-backend process ceiling leaves room for lifecycle lock wait and rec
   assert.equal(DEFAULT_ENSURE_BACKEND_START_TIMEOUT_MS, 90000);
 });
 
+test("Hook recovery keeps a removed managed command ineligible for the current attempt", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "memorax-managed-command-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const command = join(root, "managed.mjs");
+  await writeFile(join(root, ".memorax-code-package.json"), JSON.stringify({ version: 2, memoraxCodeCommand: command }));
+  t.mock.method(globalThis, "fetch", async () => {
+    await writeFile(command, "", { mode: 0o644 });
+    return new Response(null, { status: 503 });
+  });
+  let starts = 0;
+  const options = {
+    pluginRoot: `  ${root}  `,
+    platform: "win32",
+    backendConnection: { url: "http://127.0.0.1:9", source: "environment" },
+    resolveHomes: () => ({ memoraxCodeHome: root }),
+    buildStartArgs: () => { starts += 1; return ["start"]; },
+  };
+  await ensureBackendAvailable(options);
+  assert.equal(starts, 0);
+  await ensureBackendAvailable(options);
+  assert.equal(starts, 1);
+});
+
 test("shared Backend recovery passes caller-supplied internal environment", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "memorax-code-ensure-runner-"));
   t.after(() => rm(root, { recursive: true, force: true }));

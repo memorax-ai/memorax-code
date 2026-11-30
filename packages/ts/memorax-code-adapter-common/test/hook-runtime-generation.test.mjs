@@ -446,7 +446,7 @@ test("generation staging syncs copied files and nested directories before public
     const syncedDirectories = [];
     await writeRuntimePackage(packageRoot, "1.0.0", "durable");
 
-    stageClientHookRuntimeGeneration({
+    const options = {
       packageRoot,
       memoraxCodeHome,
       syncFile(path) {
@@ -455,7 +455,8 @@ test("generation staging syncs copied files and nested directories before public
       syncDirectory(path) {
         syncedDirectories.push(path);
       },
-    });
+    };
+    assert.equal(stageClientHookRuntimeGeneration(options).reused, false);
     assert.ok(syncedFiles.some((path) => path.endsWith("generation.json")));
     assert.ok(syncedFiles.some((path) => path.endsWith(join(
       "lib",
@@ -474,9 +475,100 @@ test("generation staging syncs copied files and nested directories before public
       "runtime-hooks",
     ))));
     assert.equal(syncedDirectories.at(-1), clientHookRuntimePaths(memoraxCodeHome).generationsRoot);
+    syncedFiles.length = 0;
+    syncedDirectories.length = 0;
+    assert.equal(stageClientHookRuntimeGeneration(options).reused, true);
+    assert.deepEqual(syncedFiles, []);
+    assert.deepEqual(syncedDirectories, []);
   } finally {
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test("generation reuse rejects missing records, mismatched identity and changed runtime content", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "memorax-code-hook-generation-reuse-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const options = { packageRoot: join(root, "package"), memoraxCodeHome: join(root, "home") };
+  await writeRuntimePackage(options.packageRoot, "1.0.0", "intact");
+  const first = stageClientHookRuntimeGeneration(options);
+  const manifest = join(first.generationPath, "generation.json");
+  const original = await readFile(manifest, "utf8");
+  await rm(manifest);
+  assert.throws(() => stageClientHookRuntimeGeneration(options), /manifest is missing/);
+  await writeFile(manifest, JSON.stringify({ ...JSON.parse(original), packageVersion: "2.0.0" }));
+  assert.throws(() => stageClientHookRuntimeGeneration(options), /packageVersion mismatch/);
+  await writeFile(manifest, original);
+  await writeFile(join(first.generationPath, "lib", "memorax-code-codex-adapter", "runtime-hooks", "capture-cwd.mjs"), "changed");
+  assert.throws(() => stageClientHookRuntimeGeneration(options), /content digest mismatch/);
+  assert.equal(readCurrentClientHookRuntime(options.memoraxCodeHome).status, "absent");
+});
+
+test("a rename collision syncs the verified generation before reporting reuse", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "memorax-code-hook-generation-collision-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const options = { packageRoot: join(root, "package"), memoraxCodeHome: join(root, "home") };
+  await writeRuntimePackage(options.packageRoot, "1.0.0", "concurrent");
+  const rename = fs.renameSync;
+  const collision = t.mock.method(fs, "renameSync", (source, destination) => {
+    if (!basename(source).startsWith(".staging-")) return rename(source, destination);
+    fs.cpSync(source, destination, { recursive: true });
+    throw Object.assign(new Error("generation already exists"), { code: "EEXIST" });
+  });
+  syncBuiltinESMExports();
+  try {
+    const files = [];
+    const directories = [];
+    const generation = stageClientHookRuntimeGeneration({
+      ...options, syncFile: (file) => files.push(file), syncDirectory: (dir) => directories.push(dir),
+    });
+    assert.equal(generation.reused, true);
+    assert.ok(files.includes(join(generation.generationPath, "generation.json")));
+    assert.equal(directories.at(-1), clientHookRuntimePaths(options.memoraxCodeHome).generationsRoot);
+  } finally {
+    collision.mock.restore();
+    syncBuiltinESMExports();
+  }
+});
+
+test("directory sync failure after publication is reported before the visible generation can be reused", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "memorax-code-hook-generation-publish-sync-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const options = { packageRoot: join(root, "package"), memoraxCodeHome: join(root, "home") };
+  const paths = clientHookRuntimePaths(options.memoraxCodeHome);
+  await writeRuntimePackage(options.packageRoot, "1.0.0", "published");
+  const failure = Object.assign(new Error("directory sync failed"), { code: "EIO" });
+  let fail = true;
+  assert.throws(() => stageClientHookRuntimeGeneration({
+    ...options,
+    syncDirectory(path) {
+      if (path === paths.generationsRoot && fail) {
+        fail = false;
+        throw failure;
+      }
+    },
+  }), (error) => error === failure);
+  const [visible] = fs.readdirSync(paths.generationsRoot);
+  assert.ok(visible);
+  assert.equal(readCurrentClientHookRuntime(options.memoraxCodeHome).status, "absent");
+  if (process.platform !== "win32") {
+    const publishedParent = fs.statSync(paths.generationsRoot);
+    const fsync = fs.fsyncSync;
+    const sync = t.mock.method(fs, "fsyncSync", (fd) => {
+      const file = fs.fstatSync(fd);
+      if (file.dev === publishedParent.dev && file.ino === publishedParent.ino) throw failure;
+      return fsync(fd);
+    });
+    syncBuiltinESMExports();
+    try {
+      assert.throws(() => stageClientHookRuntimeGeneration(options), (error) => error === failure);
+    } finally {
+      sync.mock.restore();
+      syncBuiltinESMExports();
+    }
+  }
+  const retried = stageClientHookRuntimeGeneration(options);
+  assert.equal(retried.generationId, visible);
+  assert.equal(retried.reused, true);
 });
 
 test("generation staging rejects a package missing a required Hook component", async () => {

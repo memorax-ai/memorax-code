@@ -9,7 +9,7 @@ import { stagePackagedClientHookRuntime } from "../lib/client-hook-runtime.mjs";
 import { unsupportedNodeVersionMessage } from "../lib/node-version.mjs";
 import { installPackageUpdate, withPackageUpdateLock } from "../lib/package-update.mjs";
 import { reportUpdateFailure } from "../lib/update-diagnostics.mjs";
-import { ensureNpmPackageRuntimeEnv, runBackendEntrypoint } from "../lib/run-entrypoint.mjs";
+import { ensureNpmPackageRuntimeEnv, explicitClientSelection, runBackendEntrypoint } from "../lib/run-entrypoint.mjs";
 import { readSetupApiKey } from "../lib/setup-api-key-input.mjs";
 import { ensureWindowsNpmGlobalPath } from "../lib/windows-user-path.mjs";
 
@@ -615,8 +615,11 @@ if (shouldStageClientHookRuntime(process.argv.slice(2))
 await runBackendEntrypoint(process.argv[2] === "user-profile" ? "user-profile.js" : "memorax-code.js");
 
 function shouldStageClientHookRuntime(args) {
+  if (args[0] !== "start" && args[0] !== "restart") return false;
   if (args.includes("--help") || args.includes("-h")) return false;
-  return args[0] === "start" || args[0] === "restart";
+  if (args.includes("--preserve-clients")) return true;
+  const clients = explicitClientSelection(args);
+  return clients === undefined || clients.has("codex") || clients.has("claude");
 }
 
 function requestedMemoraxCodeHome(args) {

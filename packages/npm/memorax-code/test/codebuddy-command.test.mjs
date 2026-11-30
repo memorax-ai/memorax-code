@@ -1,21 +1,20 @@
 import assert from "node:assert/strict";
-import { chmod, copyFile, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { chmod, copyFile, cp, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { join, win32 } from "node:path";
 import { tmpdir } from "node:os";
 import test, { after } from "node:test";
 import { pathToFileURL } from "node:url";
 
 const packageRoot = await mkdtemp(join(tmpdir(), "memorax-codebuddy-resolver-"));
 after(() => rm(packageRoot, { recursive: true, force: true }));
-const commonRoot = join(packageRoot, "memorax-code-adapter-common", "src", "clients");
-await mkdir(commonRoot, { recursive: true });
+const commonRoot = join(packageRoot, "memorax-code-adapter-common", "src");
+await mkdir(join(commonRoot, "clients"), { recursive: true });
 for (const name of ["resolve-codebuddy-command.mjs", "vscode-extension-command.mjs"]) {
   await copyFile(new URL(`../lib/${name}`, import.meta.url), join(packageRoot, name));
 }
-await copyFile(
-  new URL("../../../ts/memorax-code-adapter-common/src/clients/codebuddy-command.mjs", import.meta.url),
-  join(commonRoot, "codebuddy-command.mjs"),
-);
+for (const name of ["clients/codebuddy-command.mjs", "package-command.mjs"]) {
+  await copyFile(new URL(`../../../ts/memorax-code-adapter-common/src/${name}`, import.meta.url), join(commonRoot, name));
+}
 const {
   defaultCodeBuddyHome,
   defaultWorkBuddyHome,
@@ -26,7 +25,7 @@ const {
 } = await import(
   pathToFileURL(join(packageRoot, "resolve-codebuddy-command.mjs")).href
 );
-const common = await import(pathToFileURL(join(commonRoot, "codebuddy-command.mjs")).href);
+const common = await import(pathToFileURL(join(commonRoot, "clients", "codebuddy-command.mjs")).href);
 
 test("CodeBuddy resolver honors an explicit command", () => {
   assert.deepEqual(resolveCodeBuddyCommand({
@@ -96,4 +95,46 @@ test("WorkBuddy resolver finds the Windows bundled script under LocalAppData Pro
 test("CodeBuddy resolver shares home selection with the adapter runtime", () => {
   assert.equal(defaultCodeBuddyHome, common.defaultCodeBuddyHome);
   assert.equal(defaultWorkBuddyHome, common.defaultWorkBuddyHome);
+});
+
+test("CodeBuddy resolver loads checkout sources and requires a complete materialized package", async () => {
+  const packages = join(packageRoot, "checkout", "packages");
+  const lib = join(packages, "npm", "memorax-code", "lib");
+  const checkoutCommon = join(packages, "ts", "memorax-code-adapter-common");
+  await mkdir(lib, { recursive: true });
+  await cp(join(packageRoot, "memorax-code-adapter-common"), checkoutCommon, { recursive: true });
+  for (const name of ["resolve-codebuddy-command.mjs", "vscode-extension-command.mjs"]) {
+    await copyFile(join(packageRoot, name), join(lib, name));
+  }
+  const resolver = pathToFileURL(join(lib, "resolve-codebuddy-command.mjs"));
+  const source = await import(pathToFileURL(join(checkoutCommon, "src", "clients", "codebuddy-command.mjs")));
+  assert.equal((await import(resolver)).defaultWorkBuddyHome, source.defaultWorkBuddyHome);
+
+  await mkdir(join(lib, "memorax-code-adapter-common"));
+  resolver.search = "?incomplete";
+  await assert.rejects(import(resolver), { code: "ERR_MODULE_NOT_FOUND" });
+});
+
+test("WorkBuddy preserves Windows root and extension order for npm and Hook discovery", () => {
+  const local = "C:\\users\\fixture\\local";
+  const programs = "C:\\programs";
+  const env = { LOCALAPPDATA: local, ProgramFiles: programs, "ProgramFiles(x86)": programs };
+  const roots = [
+    win32.join(local, "Programs", "WorkBuddy"), win32.join(local, "Programs", "CodeBuddy"),
+    win32.join(local, "WorkBuddy"), win32.join(local, "CodeBuddy"),
+    win32.join(programs, "WorkBuddy"), win32.join(programs, "CodeBuddy"),
+  ];
+  const candidates = (roots) => roots.flatMap((root) => ["codebuddy", "codebuddy.exe"].map((name) =>
+    win32.join(root, "resources", "app.asar.unpacked", "cli", "bin", name)));
+  const seen = [];
+  const options = { env, homeDir: local, platform: "win32", pathExists(command, platform) {
+    assert.equal(platform, "win32");
+    seen.push(command);
+    return false;
+  } };
+  assert.deepEqual(resolveWorkBuddyCommand(options), { command: "codebuddy", source: "unavailable" });
+  assert.deepEqual(seen, candidates(roots));
+  seen.length = 0;
+  assert.throws(() => common.resolveHookCodeBuddyCommand({ ...options, client: "workbuddy" }), /unavailable/);
+  assert.deepEqual(seen, candidates([...roots, ...roots.slice(-2)]));
 });

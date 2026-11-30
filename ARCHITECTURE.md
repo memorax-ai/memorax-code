@@ -182,8 +182,12 @@ the owner of their behavior.
 - Backend lifecycle may load adapter configuration or installers through
   lifecycle participants. Request-time memory processing must not depend on
   plugin installation or install-watchdog behavior.
-- The npm layer locates staged entrypoints. Its Windows CLI and npm wrappers
-  and the Backend use the shim resolver in
+- The npm layer locates staged entrypoints and probes client commands for
+  lifecycle operations. Valid explicit client selections narrow the probe set.
+  Memory tools, log readers, and the managed service skip these npm probes.
+  Adapter-common owns shared WorkBuddy command candidates and package metadata
+  readers. Live Hooks resolve client commands in process. The Windows CLI and
+  npm wrappers and the Backend use the shim resolver in
   `adapter-common/src/windows-cli-invocation.mjs`. Hooks that receive JSON on
   stdin decode it with `adapter-common/src/config-utils.mjs` before dispatch.
   `scripts` owns how source is materialized into the staged layout.
@@ -448,10 +452,13 @@ absent, so a selection changed during the run is kept. Its failure cannot fail
 the update check. Per-client retry deadlines live in a private record; setup
 remains the only writer of `[clients]`.
 
-Hook generation staging and activation are separate decisions: failed Backend
-readiness must not replace the authoritative generation. Cross-process
-lifecycle decisions use versioned durable records and bounded locks, not only
-in-memory serialization.
+Codex and Claude Code consume the shared Hook generation. With an explicit
+client subset, npm start and restart stage it when either client is selected.
+Implicit or preserved selections keep staging available. Publication syncs the
+new tree before its atomic rename, then syncs the generations directory. A
+cache hit validates the manifest, identity, and full content digest without
+resyncing the published tree. Backend readiness gates activation. Cross-process
+lifecycle decisions use versioned durable records and bounded locks.
 
 Concurrent shared Hook recovery is serialized per Backend home and rechecks
 connection authority and health before starting another Backend. Recovery

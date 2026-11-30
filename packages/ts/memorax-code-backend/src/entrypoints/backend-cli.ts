@@ -80,6 +80,11 @@ export function runBackendCli(argv = process.argv): void {
   const program = basename(argv[1] ?? "memorax-code-backend");
   const usageName = program === "memorax-code" || program === "memorax-code.js" ? "memorax-code" : "memorax-code-backend";
   const command = argv[2];
+  // Lifecycle participants consume the split form. As with other CLI
+  // options, an existing split option takes precedence over an inline one.
+  if (command && ["start", "stop", "restart", "status", "uninstall"].includes(command) && !argv.includes("--clients")) {
+    argv = argv.flatMap((arg) => arg.startsWith("--clients=") ? ["--clients", arg.slice("--clients=".length)] : [arg]);
+  }
   if (argv.includes("--help") || argv.includes("-h")) {
     const commands = usageName === "memorax-code"
       ? "start|stop|restart|uninstall|logs|token|status"

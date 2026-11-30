@@ -103,6 +103,7 @@ const PROFILE_BUNDLE_FILES = Object.freeze([
   "memorax-code-adapter-common/src/clients/client-descriptors.mjs",
   "memorax-code-adapter-common/src/config-utils.mjs",
   "memorax-code-adapter-common/src/diagnostic-record.mjs",
+  "memorax-code-adapter-common/src/package-command.mjs",
   "memorax-code-adapter-common/src/setup-completion.mjs",
   "memorax-code-adapter-common/src/hooks/ensure-backend-runner.mjs",
   "memorax-code-adapter-common/src/hooks/hook-diagnostics.mjs",

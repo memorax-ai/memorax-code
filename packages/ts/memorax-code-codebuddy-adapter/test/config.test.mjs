@@ -162,6 +162,10 @@ test("derives the install cache version from the CodeBuddy plugin manifest", asy
   await cp(new URL("../src/runtime-observation.mjs", import.meta.url), runtimeObservationPath);
   await cp(new URL("../../memorax-code-adapter-common/src/clients/codebuddy-command.mjs", import.meta.url), commandPath);
   await cp(
+    new URL("../../memorax-code-adapter-common/src/package-command.mjs", import.meta.url),
+    join(root, "memorax-code-adapter-common", "src", "package-command.mjs"),
+  );
+  await cp(
     new URL("../../memorax-code-adapter-common/src/deployment-failure.mjs", import.meta.url),
     join(root, "memorax-code-adapter-common", "src", "deployment-failure.mjs"),
   );

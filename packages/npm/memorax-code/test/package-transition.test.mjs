@@ -697,7 +697,10 @@ async function createFixture({
     ]) {
       await cp(join(packageRoot, "lib", `${name}.mjs`), join(root, "lib", `${name}.mjs`));
     }
-    for (const name of ["automatic-update-state.mjs", "setup-completion.mjs", "clients/codebuddy-command.mjs", "windows-cli-invocation.mjs"]) {
+    for (const name of [
+      "automatic-update-state.mjs", "setup-completion.mjs",
+      "clients/client-descriptors.mjs", "clients/codebuddy-command.mjs", "package-command.mjs", "windows-cli-invocation.mjs",
+    ]) {
       const target = join(root, "lib", "memorax-code-adapter-common", "src", name);
       await mkdir(dirname(target), { recursive: true });
       await cp(join(adapterCommonRoot, name), target);

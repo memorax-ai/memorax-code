@@ -94,13 +94,12 @@ export function stageClientHookRuntimeGeneration({
       createdAt: now().toISOString(),
     };
 
+    // On POSIX this also confirms a visible rename whose directory sync failed earlier.
     ensurePrivateDirectory(paths.generationsRoot, { durableBoundary: paths.home });
     if (existsSync(generationPath)) {
       const existing = readGenerationRecord(generationPath);
       assertSameGeneration(existing, record);
       assertGenerationContent(generationPath, contentDigest);
-      syncRegularTree(generationPath, { syncFile, syncDirectory: syncDir });
-      syncDir(paths.generationsRoot);
       return { ...existing, generationPath, reused: true };
     }
 
@@ -123,8 +122,6 @@ export function stageClientHookRuntimeGeneration({
       });
       syncRegularTree(temporaryPath, { syncFile, syncDirectory: syncDir });
       withWindowsDirectoryRetry(() => renameSync(temporaryPath, generationPath));
-      syncDir(paths.generationsRoot);
-      return { ...record, generationPath, reused: false };
     } catch (error) {
       try {
         withWindowsDirectoryRetry(() => rmSync(temporaryPath, { recursive: true, force: true }));
@@ -141,6 +138,8 @@ export function stageClientHookRuntimeGeneration({
       }
       throw error;
     }
+    syncDir(paths.generationsRoot);
+    return { ...record, generationPath, reused: false };
   });
 }
 

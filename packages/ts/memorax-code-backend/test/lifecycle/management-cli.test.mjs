@@ -19,6 +19,23 @@ import {
   writeManagedClientsConfig,
 } from "./support/backend-service-fixtures.mjs";
 
+test("status uses explicit inline clients before persisted selection and rejects unknown clients", async (t) => {
+  const home = await mkdtemp(join(tmpdir(), "memorax-code-inline-selection-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  await writeFile(join(home, "config.toml"), "[clients]\nqoder = true\ndsh = false\n");
+  const cli = fileURLToPath(new URL("../../dist/memorax-code.js", import.meta.url));
+  const args = ["status", "--json", "--home", home, "--cursor-home", join(home, "cursor"),
+    "--qoder-home", join(home, "qoder"), "--backend-url", "http://127.0.0.1:1"];
+  for (const [value, expected] of [["cursor", ["cursorAdapter"]], ["none", []]]) {
+    const result = await runCli(cli, [...args, `--clients=${value}`]);
+    const report = JSON.parse(result.stdout);
+    assert.deepEqual(Object.keys(report).filter((key) => key.endsWith("Adapter")), expected);
+  }
+  const invalid = await runCli(cli, [...args, "--clients=unknown"]);
+  assert.equal(invalid.code, 1);
+  assert.match(invalid.stderr, /invalid --clients value: unknown/);
+});
+
 test("memorax-code status reports needs attention when Codex adapter is not enabled", async () => {
   const sessionHome = await mkdtemp(join(tmpdir(), "memorax-code-status-adapter-home-"));
   const codexHome = await mkdtemp(join(tmpdir(), "memorax-code-status-adapter-codex-"));

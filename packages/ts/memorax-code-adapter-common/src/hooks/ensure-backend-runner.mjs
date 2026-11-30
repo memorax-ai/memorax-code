@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { constants, existsSync, statSync } from "node:fs";
 import { basename, delimiter, isAbsolute, join } from "node:path";
 import {
   localBackendRecoveryArguments,
@@ -7,10 +7,12 @@ import {
 } from "../backend-connection.mjs";
 import { readStdinJson, withJsonFileLockAsync } from "../config-utils.mjs";
 import { CLIENT_DESCRIPTORS } from "../clients/client-descriptors.mjs";
+import { commandPathAccessible, isCommandPath, readPackageMetadata, stringValue } from "../package-command.mjs";
 import { isRepoMemoryJobWorker } from "../repo-memory/repo-memory-job-context.mjs";
 import { recordHookFailure } from "./hook-diagnostics.mjs";
 
 export const DEFAULT_ENSURE_BACKEND_START_TIMEOUT_MS = 90000;
+export { stringValue };
 const MAX_CHILD_STDOUT_BYTES = 64 * 1024;
 const REPORT_KEYS = new Map(CLIENT_DESCRIPTORS.map(({ id }) => [id, `${id}Adapter`]));
 
@@ -22,7 +24,7 @@ export async function runEnsureBackendHook(options) {
 export async function ensureBackendAvailable(options, input = {}) {
   if (isRepoMemoryJobWorker()) return;
   const homes = options.resolveHomes(input);
-  const metadata = packageMetadata(options.pluginRoot);
+  const metadata = readPackageMetadata(stringValue(options.pluginRoot));
   const command = memoraxCodeCommandInfo(
     options.memoraxCodeCommand,
     metadata,
@@ -104,10 +106,6 @@ function refreshedBackendConnection(supplied, memoraxCodeHome) {
   });
 }
 
-export function stringValue(value) {
-  return typeof value === "string" && value.trim() ? value.trim() : undefined;
-}
-
 function ensureDisabled(value) {
   return ["0", "false", "no", "off", "disabled"].includes(String(value ?? "").trim().toLowerCase());
 }
@@ -134,27 +132,10 @@ async function backendHealthy(connection, timeoutMs) {
 }
 
 function memoraxCodeCommandInfo(explicitCommand, metadata, platform = process.platform) {
-  const explicit = stringValue(explicitCommand);
-  if (explicit) return { value: explicit, removed: pathLooksRemoved(explicit) };
-  const command = stringValue(metadata?.memoraxCodeCommand);
-  if (command) return { value: command, removed: pathLooksRemoved(command) };
+  const command = stringValue(explicitCommand) ?? stringValue(metadata?.memoraxCodeCommand);
+  if (command) return { value: command, removed: !commandPathAccessible(command, constants.F_OK) };
   if (platform === "win32") return { value: undefined, removed: false };
   return { value: "memorax-code", removed: false };
-}
-
-function packageMetadata(pluginRoot) {
-  const root = stringValue(pluginRoot);
-  if (!root) return undefined;
-  const path = join(root, ".memorax-code-package.json");
-  if (!existsSync(path)) return undefined;
-  try {
-    const metadata = JSON.parse(readFileSync(path, "utf8"));
-    return metadata && typeof metadata === "object" && !Array.isArray(metadata)
-      ? metadata
-      : undefined;
-  } catch {
-    return undefined;
-  }
 }
 
 function recoveryEnvironment(recoveryEnv, metadata) {
@@ -180,13 +161,9 @@ function metadataNpmExecPath(metadata) {
   }
 }
 
-function pathLooksRemoved(command) {
-  return (command.includes("/") || command.includes("\\")) && !existsSync(command);
-}
-
 function memoraxCodeCommandAvailable(command) {
   if (!command) return false;
-  if (command.includes("/") || command.includes("\\")) return existsSync(command);
+  if (isCommandPath(command)) return existsSync(command);
   const path = process.env.PATH ?? "";
   return path.split(delimiter).some((dir) => dir && existsSync(join(dir, command)));
 }

@@ -24,7 +24,9 @@ async function createPackageFixture(version) {
   await cp(join(packageRoot, "lib", "node-version.mjs"), join(root, "lib", "node-version.mjs"));
   await cp(join(packageRoot, "lib", "npm-invocation.mjs"), join(root, "lib", "npm-invocation.mjs"));
   for (const name of [
+    "clients/client-descriptors.mjs",
     "clients/codebuddy-command.mjs",
+    "package-command.mjs",
     "windows-cli-invocation.mjs",
     "config-utils.mjs", "diagnostic-record.mjs", "deployment-failure.mjs",
     "automatic-update-state.mjs",

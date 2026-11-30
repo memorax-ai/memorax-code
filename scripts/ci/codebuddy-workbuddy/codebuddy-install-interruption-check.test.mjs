@@ -12,9 +12,11 @@ async function createFixture(t) {
   const root = await mkdtemp(join(tmpdir(), "native-interruption-prerequisites-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const packageRoot = join(root, "package"), dependencies = join(root, "dependencies");
-  const commonCommand = join(packageRoot, "lib/memorax-code-adapter-common/src/clients/codebuddy-command.mjs");
-  await mkdir(dirname(commonCommand), { recursive: true });
-  await copyFile(new URL("../../../packages/ts/memorax-code-adapter-common/src/clients/codebuddy-command.mjs", import.meta.url), commonCommand);
+  const commonRoot = join(packageRoot, "lib/memorax-code-adapter-common/src");
+  await mkdir(join(commonRoot, "clients"), { recursive: true });
+  for (const name of ["clients/codebuddy-command.mjs", "package-command.mjs"]) {
+    await copyFile(new URL(`../../../packages/ts/memorax-code-adapter-common/src/${name}`, import.meta.url), join(commonRoot, name));
+  }
   await mkdir(join(dependencies, "node_modules/node-pty"), { recursive: true });
   await writeFile(join(dependencies, "package.json"), "{}");
   // Accepted prerequisites stop before PTY loading, mutation, or native execution.

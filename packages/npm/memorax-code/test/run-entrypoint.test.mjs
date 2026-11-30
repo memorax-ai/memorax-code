@@ -18,7 +18,7 @@ for (const name of [
 ]) {
   await copyFile(new URL(`../lib/${name}.mjs`, import.meta.url), join(libRoot, `${name}.mjs`));
 }
-for (const name of ["clients/codebuddy-command.mjs", "windows-cli-invocation.mjs"]) {
+for (const name of ["clients/client-descriptors.mjs", "clients/codebuddy-command.mjs", "package-command.mjs", "windows-cli-invocation.mjs"]) {
   await copyFile(new URL(`../../../ts/memorax-code-adapter-common/src/${name}`, import.meta.url), join(commonRoot, name));
 }
 const {
