@@ -91,7 +91,7 @@ function prepare(request, runtime) {
       assertRepoMemoryStartupLockOwned(startupLock);
       writeMarker(runtime, state);
     } catch (error) {
-      finishState(runtime, state, failureReason);
+      finishState(runtime, state, startupLock, failureReason);
       throw error;
     }
     return {
@@ -109,10 +109,10 @@ function prepare(request, runtime) {
 function transition(request, runtime) {
   const repo = realpathRepo(resolve(request.repo));
   if (request.command === "finish") {
-    const acquired = withRepoLock(runtime, repo, () => {
+    const acquired = withRepoLock(runtime, repo, (startupLock) => {
       const state = loadOwnedState(request, runtime, repo);
       // Validation is read-only; retries still compete for one locked terminal transition.
-      const rejection = authorize(request, runtime, state, "claimed", "validating");
+      const rejection = authorize(request, runtime, state, startupLock, "claimed", "validating");
       if (rejection) return rejection;
       state.status = "validating";
       writeState(runtime, state);
@@ -138,9 +138,9 @@ function transition(request, runtime) {
     } catch {
       failureReason = "artifact_validation_failed";
     }
-    return withRepoLock(runtime, repo, () => {
+    return withRepoLock(runtime, repo, (startupLock) => {
       const state = loadOwnedState(request, runtime, repo);
-      const rejection = authorize(request, runtime, state, "validating");
+      const rejection = authorize(request, runtime, state, startupLock, "validating");
       if (rejection) return rejection;
       // Recheck after the validator; neither a concurrent commit nor lease
       // expiry may be converted into success by an earlier snapshot.
@@ -152,19 +152,19 @@ function transition(request, runtime) {
           root: sharedSnapshotRoot(jobPath(runtime, state.jobId)), validate: (path) => inspectRepoMemoryBundle(path, runtime.validatorPath).status === "usable" });
         if (!state.sharedBaselinePublished) failureReason = "shared_publication_rejected";
       }
-      return finishState(runtime, state, failureReason);
+      return finishState(runtime, state, startupLock, failureReason);
     });
   }
-  return withRepoLock(runtime, repo, () => {
+  return withRepoLock(runtime, repo, (startupLock) => {
     const state = loadOwnedState(request, runtime, repo);
     if (request.command === "status") {
-      if (!["succeeded", "failed"].includes(state.status) && runtime.now() >= Date.parse(state.expiresAt)) return finishState(runtime, state, "lease_expired");
+      if (!["succeeded", "failed"].includes(state.status) && runtime.now() >= Date.parse(state.expiresAt)) return finishState(runtime, state, startupLock, "lease_expired");
       return summary(runtime, state);
     }
     if (request.command === "claim") {
-      const rejection = authorize(request, runtime, state, "requested");
+      const rejection = authorize(request, runtime, state, startupLock, "requested");
       if (rejection) return rejection;
-      if (gitHead(state.sharedSnapshot ? sharedSnapshotRoot(jobPath(runtime, state.jobId)) : repo, GIT_READ_OPTIONS) !== state.snapshotHead) return finishState(runtime, state, "snapshot_changed");
+      if (gitHead(state.sharedSnapshot ? sharedSnapshotRoot(jobPath(runtime, state.jobId)) : repo, GIT_READ_OPTIONS) !== state.snapshotHead) return finishState(runtime, state, startupLock, "snapshot_changed");
       const claimToken = randomBytes(32).toString("hex");
       state.status = "claimed";
       const claimedAt = runtime.now();
@@ -182,18 +182,18 @@ function transition(request, runtime) {
         instructions: memoryPrompt + "\nThis is a Cursor native subagent. Do not call the Skill router, repo-read, maintain, start, any client CLI, or delegate again. Read the direct reference completely and perform its collect/detect/author/validate steps. The fixed authoring lease expires at " + state.expiresAt + ". Before every write confirm the lease has not expired. When authoring is complete, call finish below; only its validated succeeded result is success. If blocked, use abort instead.\n\n" + invocation(runtime, state, "finish", ["--claim-token", claimToken]) + "\n\n" + invocation(runtime, state, "abort", ["--claim-token", claimToken, "--reason", "child_failed"]),
       };
     }
-    const rejection = authorize(request, runtime, state, "claimed", "validating");
+    const rejection = authorize(request, runtime, state, startupLock, "claimed", "validating");
     if (rejection) return rejection;
-    return finishState(runtime, state, request.reason);
+    return finishState(runtime, state, startupLock, request.reason);
   });
 }
 
-function authorize(request, runtime, state, ...statuses) {
+function authorize(request, runtime, state, startupLock, ...statuses) {
   const credential = request.command === "claim" ? request.ticket : request.claimToken;
   const expected = request.command === "claim" ? state.ticketHash : state.claimHash;
   if (!matches(credential, expected)) return rejected("invalid_capability");
   if (!statuses.includes(state.status)) return rejected("invalid_job_status");
-  if (runtime.now() >= Date.parse(state.expiresAt)) return finishState(runtime, state, "lease_expired");
+  if (runtime.now() >= Date.parse(state.expiresAt)) return finishState(runtime, state, startupLock, "lease_expired");
   const marker = readActiveRepoMemoryJobMarker({ memoraxCodeHome: runtime.home, repoRealpath: state.repo });
   if (!Number.isSafeInteger(state.leasePid) || marker.marker?.pid !== state.leasePid || !marker.active || marker.reason === "invalid_lease" || marker.marker?.jobId !== state.jobId || marker.marker?.runId !== state.runId || marker.marker?.leaseExpiresAt !== state.expiresAt || marker.marker?.startedAt !== (state.claimedAt || state.startedAt)) return rejected("job_ownership_lost");
   return undefined;
@@ -207,13 +207,15 @@ function loadOwnedState(request, runtime, repo) {
   return state;
 }
 
-function finishState(runtime, state, failureReason) {
+function finishState(runtime, state, startupLock, failureReason) {
   if (state.sharedSnapshot) rmSync(sharedSnapshotRoot(jobPath(runtime, state.jobId)), { recursive: true, force: true });
   state.status = failureReason ? "failed" : "succeeded";
   state.finishedAt = new Date(runtime.now()).toISOString();
   if (failureReason) state.failureReason = failureReason;
   writeState(runtime, state);
-  removeRepoMemoryJobMarkerIfOwned({ memoraxCodeHome: runtime.home, repoRealpath: state.repo, jobId: state.jobId, runId: state.runId });
+  removeRepoMemoryJobMarkerIfOwned({
+    memoraxCodeHome: runtime.home, repoRealpath: state.repo, jobId: state.jobId, runId: state.runId, lock: startupLock,
+  });
   return summary(runtime, state);
 }
 

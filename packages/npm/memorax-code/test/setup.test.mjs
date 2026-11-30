@@ -282,6 +282,7 @@ async function runSetup({ existingCache = false, explicitCache = false, codexReg
     "clients/codex-plugin-artifact.mjs",
     "automatic-update-state.mjs",
     "config-utils.mjs",
+    "config-utils.d.mts",
     "diagnostic-record.mjs",
     "deployment-failure.mjs",
     "hooks/ensure-backend-runner.mjs",

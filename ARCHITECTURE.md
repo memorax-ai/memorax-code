@@ -916,6 +916,9 @@ runtimes, which do not implement cross-worktree sharing.
 The startup lock remains owned while its process is alive, including slow snapshot
 preparation; elapsed initialization time alone does not permit takeover. Launchers
 recheck ownership before starting a worker or publishing a native delegation.
+Reading the active marker classifies the job without removing the file.
+CLI workers hold the repository startup lock while verifying ownership, publishing
+the shared baseline, recording success, and removing their marker.
 
 One mainline baseline is published under `MEMORAX_CODE_HOME/repo-memory-bases`.
 Any authorized worktree may trigger maintenance. The target commit comes only

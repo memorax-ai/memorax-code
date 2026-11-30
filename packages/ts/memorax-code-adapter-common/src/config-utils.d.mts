@@ -20,6 +20,7 @@ export function sha256(value: string | NodeJS.ArrayBufferView): string;
 export function stringOption(value: unknown): string | undefined;
 export function atomicWriteJson(path: string, value: unknown): void;
 export function atomicWriteText(path: string, value: string): void;
+export function isProcessGenerationAlive(pid: number, expectedProcessStartedAtMs?: number): boolean;
 
 export function withJsonFileLock<T>(
   path: string,

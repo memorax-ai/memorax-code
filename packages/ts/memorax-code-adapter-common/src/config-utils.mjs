@@ -355,7 +355,7 @@ function removeAbandonedReapClaims(lockPath, observedProcessStarts) {
     if (!match) continue;
     const pid = Number(match[1]);
     const expectedProcessStartedAtMs = Number(match[2]);
-    if (reapClaimOwnerIsAlive(
+    if (Number.isSafeInteger(expectedProcessStartedAtMs) && expectedProcessStartedAtMs > 0 && isProcessGenerationAlive(
       pid,
       expectedProcessStartedAtMs,
       observedProcessStarts,
@@ -364,12 +364,11 @@ function removeAbandonedReapClaims(lockPath, observedProcessStarts) {
   }
 }
 
-function reapClaimOwnerIsAlive(pid, expectedProcessStartedAtMs, observedProcessStarts) {
-  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
-  if (!Number.isSafeInteger(expectedProcessStartedAtMs) || expectedProcessStartedAtMs <= 0) {
-    return false;
-  }
+export function isProcessGenerationAlive(pid, expectedProcessStartedAtMs, observedProcessStarts = new Map()) {
+  if (!Number.isInteger(pid) || pid <= 0 || pid > 0x7fffffff) return false;
   if (!pidIsAlive(pid)) return false;
+  // Old records have no process birth. A live PID with unknown identity stays protected.
+  if (!Number.isFinite(expectedProcessStartedAtMs)) return true;
   if (recentWindowsProcessStart(expectedProcessStartedAtMs)) return true;
   const actualProcessStartedAtMs = observedProcessStart(pid, observedProcessStarts);
   if (actualProcessStartedAtMs === undefined) return true;

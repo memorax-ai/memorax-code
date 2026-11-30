@@ -242,7 +242,7 @@ async function diskFixture(run) {
   const temporary = await mkdtemp(join(tmpdir(), "cursor-repo-memory-check-")), root = await realpath(temporary);
   try {
     const f = fixturePaths(root), commonRoot = join(root, "generation/memorax-code-adapter-common/src");
-    for (const file of ["runtime-record.mjs", "config-utils.mjs", "windows-directory-retry.mjs",
+    for (const file of ["runtime-record.mjs", "config-utils.mjs", "config-utils.d.mts", "windows-directory-retry.mjs",
       "repo-memory/repo-memory-job-marker.mjs", "repo-memory/repo-memory-repository.mjs",
       "repo-memory/repo-memory-job-artifacts.mjs", "repo-memory/repo-memory-shared-bundle.mjs"]) {
       await mkdir(dirname(join(commonRoot, file)), { recursive: true });
@@ -250,6 +250,7 @@ async function diskFixture(run) {
     }
     await mkdir(join(f.options.repo, ".git/objects"), { recursive: true });
     await mkdir(join(f.options.repo, ".git/refs"), { recursive: true });
+    await writeFile(join(f.options.repo, ".git/HEAD"), "ref: refs/heads/main\n");
     await mkdir(dirname(f.summary.jobPath), { recursive: true });
     const child = spawn(process.execPath, ["-e", ""], { stdio: "ignore" });
     await new Promise((resolve, reject) => { child.once("error", reject); child.once("close", resolve); });

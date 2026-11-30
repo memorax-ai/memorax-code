@@ -6,6 +6,7 @@ import {
   readActiveRepoMemoryJobMarker,
   realpathRepo,
   removeRepoMemoryJobMarkerIfOwned,
+  withRepoMemoryStartupLock,
 } from "./repo-memory-job-marker.mjs";
 import {
   readRepoMemoryJobWorkerContext,
@@ -96,6 +97,7 @@ async function main(args) {
     killGraceMs: clientKillGraceMs,
   });
   state = readJobState(request.jobPath);
+  assertJobIdentity(state, { repo, jobId: workerContext.jobId, runId: workerContext.runId });
 
   if (childResult.timedOut) {
     return finishFailed(request, state, workerContext, `${runner}_timeout`, {
@@ -159,7 +161,7 @@ async function main(args) {
   });
 }
 
-function recordUnhandledFailure(error) {
+function recordUnhandledFailure(error, lock) {
   if (!activeRequest || !activeWorkerContext) return false;
   try {
     const state = readJobState(activeRequest.jobPath);
@@ -169,7 +171,7 @@ function recordUnhandledFailure(error) {
       runId: activeWorkerContext.runId,
     });
     if (state.status === "succeeded" || state.status === "failed") {
-      removeOwnedMarker(activeRequest, state, activeWorkerContext);
+      cleanWorkerArtifacts(activeRequest, state, activeWorkerContext, lock);
       return true;
     }
     finishFailed(
@@ -178,6 +180,7 @@ function recordUnhandledFailure(error) {
       activeWorkerContext,
       requestedSignal ? "worker_interrupted" : "worker_internal_error",
       { error: errorMessage(error), signal: requestedSignal },
+      lock,
     );
     return true;
   } catch (recordError) {
@@ -214,17 +217,17 @@ async function waitForOwnedMarker(input) {
       memoraxCodeHome: input.memoraxCodeHome,
       repoRealpath: input.repo,
     });
-    if (
-      state.active
-      && state.marker.jobId === input.jobId
-      && state.marker.runId === input.runId
-      && state.marker.pid === process.pid
-    ) {
-      return;
-    }
+    if (workerOwnsMarker(state, input)) return;
     await delay(25);
   }
   throw new Error("timed out waiting for owned repo memory job marker");
+}
+
+function workerOwnsMarker(state, workerContext) {
+  return state.active && state.reason !== "invalid_lease"
+    && state.marker.jobId === workerContext.jobId
+    && state.marker.runId === workerContext.runId
+    && state.marker.pid === process.pid;
 }
 
 function runClient(command, options) {
@@ -368,59 +371,94 @@ function validateBundle(repo, validator) {
 }
 
 function finishSucceeded(request, state, workerContext, details) {
+  const input = { memoraxCodeHome: request.memoraxCodeHome, repoRealpath: state.repo };
+  let enteredLock = false;
+  let acquisitionError;
   try {
-    const ownership = readActiveRepoMemoryJobMarker({ memoraxCodeHome: request.memoraxCodeHome, repoRealpath: state.repo });
-    if (!ownership.active || ownership.marker.jobId !== state.jobId || ownership.marker.runId !== state.runId) {
-      return finishFailed(request, state, workerContext, "job_ownership_lost");
-    }
-    const sharedBaselinePublished = state.sharedSnapshot ? publishSharedRepoMemorySnapshot({
-      home: request.memoraxCodeHome, repo: state.repo, snapshot: state.sharedSnapshot,
-      root: sharedSnapshotRoot(request.jobPath), validate: (path) => validateBundle(path, request.validatorPath).ok,
-    }) : false;
-    if (state.sharedSnapshot && !sharedBaselinePublished) return finishFailed(request, state, workerContext, "shared_publication_rejected");
-    writeJobState(request.jobPath, {
-      ...state,
-      status: "succeeded",
-      finishedAt: new Date().toISOString(),
-      exitCode: details.exitCode,
-      sharedBaselinePublished,
-      validation: {
-        ok: true,
-        exitCode: details.validationExitCode,
-        profileHead: details.profileHead,
-      },
-    });
-    process.stdout.write("[repo-memory-worker] job succeeded\n");
-    return true;
-  } finally {
-    removeOwnedMarker(request, state, workerContext);
+    const status = withRepoMemoryStartupLock({ ...input, timeoutMs: 5000 }, commit);
+    if (status !== false) return status === "succeeded";
+  } catch (error) {
+    if (enteredLock) throw error;
+    acquisitionError = errorMessage(error);
   }
-}
-
-function finishFailed(request, state, workerContext, failureReason, details = {}) {
+  // No repository lock was acquired. Finish private state without waiting for the same lock again.
+  const current = readJobState(request.jobPath);
+  assertJobIdentity(current, { repo: state.repo, jobId: workerContext.jobId, runId: workerContext.runId });
   try {
-    writeJobState(request.jobPath, {
-      ...state,
-      status: "failed",
-      finishedAt: new Date().toISOString(),
-      failureReason,
-      ...definedEntries(details),
-    });
-    process.stderr.write(`[repo-memory-worker] job failed: ${failureReason}\n`);
+    if (current.status === "succeeded" || current.status === "failed") return current.status === "succeeded";
+    recordPrivateFailure(request, current, "job_ownership_lost", { error: acquisitionError });
     return false;
   } finally {
-    removeOwnedMarker(request, state, workerContext);
+    removePrivateSnapshot(request);
+  }
+
+  function commit(lock) {
+    enteredLock = true;
+    try {
+      const current = readJobState(request.jobPath);
+      assertJobIdentity(current, { repo: state.repo, jobId: workerContext.jobId, runId: workerContext.runId });
+      if (current.status === "succeeded" || current.status === "failed") {
+        cleanWorkerArtifacts(request, current, workerContext, lock);
+        return current.status;
+      }
+      const ownership = readActiveRepoMemoryJobMarker(input);
+      if (current.status !== "running" || current.workerPid !== process.pid || !workerOwnsMarker(ownership, workerContext)) {
+        finishFailed(request, current, workerContext, "job_ownership_lost", {}, lock);
+        return "failed";
+      }
+      const sharedBaselinePublished = current.sharedSnapshot ? publishSharedRepoMemorySnapshot({
+        home: request.memoraxCodeHome, repo: current.repo, snapshot: current.sharedSnapshot,
+        root: sharedSnapshotRoot(request.jobPath), validate: (path) => validateBundle(path, request.validatorPath).ok,
+      }) : false;
+      if (current.sharedSnapshot && !sharedBaselinePublished) {
+        finishFailed(request, current, workerContext, "shared_publication_rejected", {}, lock);
+        return "failed";
+      }
+      writeJobState(request.jobPath, {
+        ...current, status: "succeeded", finishedAt: new Date().toISOString(),
+        exitCode: details.exitCode, sharedBaselinePublished,
+        validation: { ok: true, exitCode: details.validationExitCode, profileHead: details.profileHead },
+      });
+      cleanWorkerArtifacts(request, current, workerContext, lock);
+      process.stdout.write("[repo-memory-worker] job succeeded\n");
+      return "succeeded";
+    } catch (error) {
+      if (!recordUnhandledFailure(error, lock)) throw error;
+      return "failed";
+    }
   }
 }
 
-function removeOwnedMarker(request, state, workerContext) {
-  if (state.sharedSnapshot) rmSync(sharedSnapshotRoot(request.jobPath), { recursive: true, force: true });
-  removeRepoMemoryJobMarkerIfOwned({
-    memoraxCodeHome: request.memoraxCodeHome,
-    repoRealpath: state.repo,
-    jobId: workerContext.jobId,
-    runId: workerContext.runId,
+function finishFailed(request, state, workerContext, failureReason, details = {}, lock) {
+  try {
+    recordPrivateFailure(request, state, failureReason, details);
+  } finally {
+    cleanWorkerArtifacts(request, state, workerContext, lock);
+  }
+  return false;
+}
+
+function recordPrivateFailure(request, state, failureReason, details = {}) {
+  writeJobState(request.jobPath, {
+    ...state, status: "failed", finishedAt: new Date().toISOString(), failureReason,
+    ...definedEntries(details),
   });
+  process.stderr.write(`[repo-memory-worker] job failed: ${failureReason}\n`);
+}
+
+function cleanWorkerArtifacts(request, state, workerContext, lock) {
+  try {
+    removePrivateSnapshot(request);
+  } finally {
+    removeRepoMemoryJobMarkerIfOwned({
+      memoraxCodeHome: request.memoraxCodeHome, repoRealpath: state.repo,
+      jobId: workerContext.jobId, runId: workerContext.runId, lock,
+    });
+  }
+}
+
+function removePrivateSnapshot(request) {
+  rmSync(sharedSnapshotRoot(request.jobPath), { recursive: true, force: true });
 }
 
 function readJobState(path) {
