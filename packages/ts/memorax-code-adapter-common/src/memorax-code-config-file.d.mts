@@ -23,6 +23,7 @@ export type ConfigFileUpdateOptions = {
   platform?: NodeJS.Platform;
 };
 
+export function createConfigFileIfMissingWithLock(path: string, text: string): boolean;
 export function updateConfigFileWithLock(options: ConfigFileUpdateOptions): ConfigFileUpdateResult;
 export function updateConfigFileAtomically(options: ConfigFileUpdateOptions): ConfigFileUpdateResult;
 

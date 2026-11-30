@@ -1,11 +1,15 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { createBackendState } from "../../dist/app/state.js";
+import { codeBuddyAdapterLifecycle, workBuddyAdapterLifecycle } from "../../dist/clients/codebuddy/lifecycle.js";
 import { runBackendStatus } from "../../dist/lifecycle/backend/status.js";
+import { collectMemoraxCodeStatus } from "../../dist/lifecycle/orchestrator.js";
 import { createBackendServer } from "../../dist/server.js";
 import { isProcessAlive } from "../../dist/lifecycle/backend/service.js";
 import { freePort, listen } from "../support/helpers.mjs";
@@ -30,10 +34,78 @@ test("status uses explicit inline clients before persisted selection and rejects
     const result = await runCli(cli, [...args, `--clients=${value}`]);
     const report = JSON.parse(result.stdout);
     assert.deepEqual(Object.keys(report).filter((key) => key.endsWith("Adapter")), expected);
+    assert.deepEqual(Object.keys(report.summary.clients), value === "cursor" ? ["cursor"] : []);
+    assert.equal(Object.hasOwn(report.summary, "managedClients"), false);
   }
   const invalid = await runCli(cli, [...args, "--clients=unknown"]);
   assert.equal(invalid.code, 1);
   assert.match(invalid.stderr, /invalid --clients value: unknown/);
+});
+
+test("status projects only valid active clients and resolves legacy WorkBuddy independently of requested clients", async (t) => {
+  const home = await mkdtemp(join(tmpdir(), "memorax-code-summary-ownership-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const activePath = join(home, "runtime", "backend", "managed-clients.json");
+  const buddyPath = join(home, "adapters", "workbuddy", "installation.json");
+  const cli = fileURLToPath(new URL("../../dist/memorax-code.js", import.meta.url));
+  const status = async () => {
+    const result = await runCli(cli, ["status", "--json", "--clients=none", "--home", home, "--backend-url", "http://127.0.0.1:1"], {
+      env: { CODEBUDDY_HOME: join(home, "codebuddy-user"), WORKBUDDY_HOME: join(home, "workbuddy-user") },
+    });
+    assert.equal(result.code, 1);
+    return JSON.parse(result.stdout);
+  };
+  await mkdir(join(home, "runtime", "backend"), { recursive: true });
+  await mkdir(join(home, "adapters", "workbuddy"), { recursive: true });
+  await writeFile(join(home, "config.toml"), "[clients]\ncursor = true\n");
+  await writeFile(activePath, JSON.stringify({ codex: false, claude: false, codebuddy: true }));
+  await writeFile(buddyPath, JSON.stringify({
+    version: 1, client: "workbuddy", codeBuddyHome: join(home, "workbuddy-user"),
+    codeBuddyCommand: "fixture-workbuddy", legacyClientAlias: true,
+  }));
+  const report = await status();
+  assert.equal(report.ok, false);
+  assert.deepEqual(report.summary, {
+    version: 1, backendReady: false, clients: {},
+    managedClients: { codex: false, claude: false, dsh: false, opencode: false, codebuddy: false, workbuddy: true },
+  });
+
+  await t.test("ordinary status uses one ownership reading for both the checked and restored clients", async (t) => {
+    const codeBuddyDir = join(home, "adapters", "codebuddy");
+    await mkdir(codeBuddyDir, { recursive: true });
+    await writeFile(join(codeBuddyDir, "installation.json"), JSON.stringify({
+      version: 1, client: "codebuddy", codeBuddyHome: join(home, "workbuddy-user"), codeBuddyCommand: "fixture-codebuddy",
+    }));
+    for (const participant of [codeBuddyAdapterLifecycle, workBuddyAdapterLifecycle]) {
+      t.mock.method(participant, "status", async () => ({ ok: true, installed: true, enabled: true, integration: "plugin" }));
+    }
+    let ownershipReads = 0;
+    const read = fs.readFileSync;
+    const observer = t.mock.method(fs, "readFileSync", (path, ...args) => {
+      if (path === buddyPath) ownershipReads += 1;
+      return read(path, ...args);
+    });
+    syncBuiltinESMExports();
+    t.after(() => { observer.mock.restore(); syncBuiltinESMExports(); });
+
+    const ordinary = await collectMemoraxCodeStatus("http://127.0.0.1:1", undefined, { home }, []);
+    assert.equal(ownershipReads, 1);
+    assert.deepEqual(Object.keys(ordinary.summary.clients), ["workbuddy"]);
+    assert.deepEqual(ordinary.summary.managedClients, report.summary.managedClients);
+
+    ownershipReads = 0;
+    const overridden = await collectMemoraxCodeStatus("http://127.0.0.1:1", undefined, { home }, [
+      "--workbuddy-home", join(home, "other-workbuddy"), "--codebuddy-home", join(home, "other-codebuddy"),
+    ]);
+    assert.equal(ownershipReads, 2);
+    assert.deepEqual(Object.keys(overridden.summary.clients), ["codebuddy"]);
+    assert.deepEqual(overridden.summary.managedClients, report.summary.managedClients);
+  });
+
+  await writeFile(buddyPath, "{invalid\n");
+  assert.equal(Object.hasOwn((await status()).summary, "managedClients"), false);
+  await writeFile(activePath, JSON.stringify({ codex: false, claude: false, cursor: "invalid" }));
+  assert.equal(Object.hasOwn((await status()).summary, "managedClients"), false);
 });
 
 test("memorax-code status reports needs attention when Codex adapter is not enabled", async () => {
@@ -85,6 +157,15 @@ test("Backend status exposes minimal state and the CLI prints a concise summary"
     assert.deepEqual(Object.keys(status.state ?? {}).sort(), ["sessionHome"]);
 
     const cliPath = fileURLToPath(new URL("../../dist/memorax-code.js", import.meta.url));
+    const checked = await runCli(cliPath, ["status", "--json", "--backend-url", backendUrl, "--home", sessionHome,
+      "--clients=cursor", "--cursor-home", join(sessionHome, "cursor")]);
+    const report = JSON.parse(checked.stdout);
+    assert.equal(report.ok, false);
+    assert.equal(report.backend.ok, true);
+    assert.equal(report.summary.backendReady, true);
+    assert.equal(report.summary.clients.cursor.ready, false);
+    assert.equal(report.summary.clients.cursor.accepted, false);
+    assert.ok(report.cursorAdapter);
     const result = await runCli(cliPath, [
       "status",
       "--backend-url", backendUrl,
@@ -154,6 +235,7 @@ test("memorax-code lifecycle rejects an invalid connection authority without blo
     assert.equal(status.stderr, "");
     const statusReport = JSON.parse(status.stdout);
     assert.equal(statusReport.ok, false);
+    assert.deepEqual(statusReport.summary, { version: 1, backendReady: false, clients: {} });
     assert.equal(statusReport.action, "status");
     assert.equal(statusReport.backend.errorCode, "BACKEND_CONNECTION_AUTHORITY_INVALID");
     assert.match(statusReport.backend.error, /Backend connection authority is invalid/);
@@ -217,6 +299,7 @@ test("memorax-code lifecycle reports invalid service state before lifecycle muta
       const report = JSON.parse(result.stdout);
       assert.equal(report.ok, false);
       assert.equal(report.action, command);
+      if (command === "status") assert.deepEqual(report.summary, { version: 1, backendReady: false, clients: {} });
       assert.equal(report.backend.errorCode, "BACKEND_SERVICE_STATE_INVALID");
       assert.match(report.backend.error, /Backend service state is invalid/);
       assert.equal(await readFile(pidPath, "utf8"), "{not-json\n");

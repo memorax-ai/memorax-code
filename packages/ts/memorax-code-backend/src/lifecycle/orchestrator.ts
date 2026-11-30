@@ -35,8 +35,11 @@ import { jevConfigStatus, type JevConfigStatus } from "../provider/jev/config.js
 import { runProcessWithWindowsNpm } from "../shared/windows-cli-invocation.js";
 import { loadManagedClientsConfig, resolveManagedClients, type ManagedClients } from "./client-selection.js";
 import { clearActiveManagedClients, readActiveManagedClients, writeActiveManagedClients } from "./active-clients.js";
-import { LIFECYCLE_CLIENTS, lifecycleAdapterReports, isAdapterReady, type ClientAdapterReports } from "./client-reports.js";
-export { isAdapterReady } from "./client-reports.js";
+import {
+  LIFECYCLE_CLIENTS, isAdapterReady, isOptionalUnavailableDshAdapter, lifecycleAdapterReports, summarizeStatus,
+  type ClientAdapterReports, type MemoraxCodeStatusSummary,
+} from "./client-reports.js";
+export { isAdapterReady, isOptionalUnavailableDshAdapter, isOptionalUnconfiguredClaudeAdapter } from "./client-reports.js";
 import { codexAdapterLifecycle } from "../clients/codex/lifecycle.js";
 import { claudeAdapterLifecycle } from "../clients/claude/lifecycle.js";
 import {
@@ -63,6 +66,7 @@ export type MemoraxCodeStatusReport = ClientAdapterReports & {
   degraded?: true;
   backend: Awaited<ReturnType<typeof runBackendStatus>>;
   jev?: JevConfigStatus;
+  summary: MemoraxCodeStatusSummary;
 };
 
 export type MemoraxCodeLifecycleReport = ClientAdapterReports & {
@@ -118,23 +122,26 @@ export async function collectMemoraxCodeStatus(
   serviceOptions: BackendServiceOptions,
   argv: string[],
 ): Promise<MemoraxCodeStatusReport> {
-  const jev = jevConfigStatus({ ...process.env, MEMORAX_CODE_HOME: memoraxCodeHomeForService(serviceOptions) });
-  const clients = await managedClientsFor(argv, serviceOptions, { preferActive: true });
+  const home = memoraxCodeHomeForService(serviceOptions);
+  const active = readActiveManagedClients(home);
+  const checksActiveClients = active !== undefined && !hasExplicitClientSelection(argv);
+  const clients = checksActiveClients
+    ? await resolveCodeBuddyClientSelection(active, home, argv)
+    : await managedClientsFor(argv, serviceOptions);
+  const buddyHomeOverride = argValue(argv, "--codebuddy-home") ?? argValue(argv, "--workbuddy-home");
+  const managedClients = checksActiveClients && buddyHomeOverride === undefined
+    ? clients
+    : await managedClientsForStatusSummary(home, active);
   let serviceState;
   try {
     serviceState = readBackendServiceState(serviceOptions);
   } catch (error) {
-    return {
+    return statusReport(home, managedClients, {
       ok: false,
-      action: "status",
-      jev,
-      backend: {
-        ok: false,
-        url: backendUrl,
-        error: error instanceof Error ? error.message : String(error),
-        ...runtimeRecordErrorFields(error),
-      },
-    };
+      url: backendUrl,
+      error: error instanceof Error ? error.message : String(error),
+      ...runtimeRecordErrorFields(error),
+    });
   }
   const backend = await runBackendStatus(
     backendUrl,
@@ -178,17 +185,7 @@ export async function collectMemoraxCodeStatus(
   const qoderAdapter = clients.qoder
     ? await qoderAdapterLifecycle.status({ argv, serviceOptions, backendUrl })
     : undefined;
-  const adapters = lifecycleAdapterReports({ codexAdapter, claudeAdapter, dshAdapter, opencodeAdapter, codebuddyAdapter, workbuddyAdapter, traeAdapter, cursorAdapter, qoderAdapter });
-  const optionalDshUnavailable = isOptionalUnavailableDshAdapter(dshAdapter);
-  return {
-    ok: backend.ok
-      && adapters.every(({ client, report }) => isAdapterReady(report)
-        || (client.id === "claude" && isOptionalUnconfiguredClaudeAdapter(report, codexAdapter))
-        || (client.id === "dsh" && optionalDshUnavailable)),
-    action: "status",
-    jev,
-    ...(optionalDshUnavailable ? { degraded: true } : {}),
-    backend,
+  return statusReport(home, managedClients, backend, {
     ...(codexAdapter ? { codexAdapter } : {}),
     ...(claudeAdapter ? { claudeAdapter } : {}),
     ...(dshAdapter ? { dshAdapter } : {}),
@@ -198,6 +195,47 @@ export async function collectMemoraxCodeStatus(
     ...(traeAdapter ? { traeAdapter } : {}),
     ...(cursorAdapter ? { cursorAdapter } : {}),
     ...(qoderAdapter ? { qoderAdapter } : {}),
+  });
+}
+
+export async function backendConnectionStatusFailure(error: unknown, serviceOptions: BackendServiceOptions): Promise<MemoraxCodeStatusReport> {
+  const home = memoraxCodeHomeForService(serviceOptions);
+  let state;
+  try {
+    state = readBackendServiceState(serviceOptions);
+  } catch {
+    // Keep the first failed preflight when service state is unreadable too.
+  }
+  const managedClients = await managedClientsForStatusSummary(home, readActiveManagedClients(home));
+  return statusReport(home, managedClients, {
+    ok: false,
+    url: state?.url ?? "",
+    error: error instanceof Error ? error.message : String(error),
+    ...runtimeRecordErrorFields(error),
+  });
+}
+
+async function managedClientsForStatusSummary(home: string, active: ManagedClients | undefined): Promise<ManagedClients | undefined> {
+  // An unreadable legacy WorkBuddy installation cannot establish the restored
+  // client set. Explicitly requested clients still have their own status.
+  return active && resolveCodeBuddyClientSelection(active, home).catch(() => undefined);
+}
+
+function statusReport(
+  home: string,
+  managedClients: ManagedClients | undefined,
+  backend: MemoraxCodeStatusReport["backend"],
+  adapters: ClientAdapterReports = {},
+): MemoraxCodeStatusReport {
+  const summary = summarizeStatus(backend.ok, adapters, managedClients);
+  return {
+    ok: backend.ok && Object.values(summary.clients).every((client) => client.accepted),
+    action: "status",
+    jev: jevConfigStatus({ ...process.env, MEMORAX_CODE_HOME: home }),
+    ...(summary.clients.dsh?.optionalUnavailable && { degraded: true }),
+    backend,
+    ...adapters,
+    summary,
   };
 }
 
@@ -1377,10 +1415,6 @@ async function withMemoraxCodeLifecycleLock(
   }
 }
 
-export function isOptionalUnavailableDshAdapter(report: AdapterReport | undefined): boolean {
-  return Boolean(report?.optional === true && !isAdapterReady(report));
-}
-
 function markOptionalDshAdapter(
   report: AdapterReport | undefined,
   optional: boolean,
@@ -1388,18 +1422,6 @@ function markOptionalDshAdapter(
   return report && optional && !isAdapterReady(report)
     ? { ...report, optional: true }
     : report;
-}
-
-
-export function isOptionalUnconfiguredClaudeAdapter(report: AdapterReport | undefined, codexAdapter: AdapterReport | undefined): boolean {
-  return Boolean(
-    report
-      && codexAdapter
-      && isAdapterReady(codexAdapter)
-      && report.ok !== false
-      && report.installed !== true
-      && !report.error,
-  );
 }
 
 

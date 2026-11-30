@@ -83,12 +83,12 @@ function captureReport(t, print, report) {
   }
 }
 
-for (const { key, name, label } of [
-  { key: "codebuddyAdapter", name: "CodeBuddy CLI", label: "CodeBuddy" },
-  { key: "workbuddyAdapter", name: "WorkBuddy", label: "WorkBuddy" },
-  { key: "traeAdapter", name: "Trae", label: "Trae" },
-  { key: "cursorAdapter", name: "Cursor", label: "Cursor" },
-  { key: "qoderAdapter", name: "Qoder", label: "Qoder" },
+for (const { key, name } of [
+  { key: "codebuddyAdapter", name: "CodeBuddy CLI" },
+  { key: "workbuddyAdapter", name: "WorkBuddy" },
+  { key: "traeAdapter", name: "Trae" },
+  { key: "cursorAdapter", name: "Cursor" },
+  { key: "qoderAdapter", name: "Qoder" },
 ]) {
   test(`${name}-only lifecycle guidance describes the changed integration`, (t) => {
     const started = captureReport(t, printLifecycleResult, {
@@ -97,7 +97,7 @@ for (const { key, name, label } of [
       backend,
       [key]: readyAdapter,
     });
-    assert.ok(started.includes(`${label} adapter: ok integration=hooks`));
+    assert.ok(started.includes(`${name} adapter: ok integration=hooks`));
     assert.match(started, /available client integrations are enabled/);
     assert.doesNotMatch(started, /Adapters were not changed|New DSH sessions|stable plugin shell/);
 
@@ -130,7 +130,7 @@ for (const { key, name, label } of [
     assert.doesNotMatch(started, /available client integrations are enabled|Adapters were not changed/);
 
     const status = captureReport(t, printMemoraxCodeStatus, { ...report, action: "status" });
-    assert.ok(status.includes(`${label} adapter is not enabled.`));
+    assert.ok(status.includes(`${name} adapter is not enabled.`));
     assert.doesNotMatch(status, /MemoraX Code needs attention/);
   });
 }
@@ -241,10 +241,10 @@ test("adapter report output preserves all supported client labels and summary fi
   });
   assert.deepEqual(output.split("\n").filter((line) => line.includes(" adapter:")), [
     "[MemoraX Code Backend]: Codex adapter: ok integration=hooks skills=ok",
-    "[MemoraX Code Backend]: Claude adapter: ok integration=hooks skills=ok",
+    "[MemoraX Code Backend]: Claude Code adapter: ok integration=hooks skills=ok",
     "[MemoraX Code Backend]: DSH adapter: ok integration=plugin version=1.0.0",
     "[MemoraX Code Backend]: OpenCode adapter: ok integration=plugin skills=ok",
-    "[MemoraX Code Backend]: CodeBuddy adapter: ok integration=hooks skills=ok hook-runtime=observed",
+    "[MemoraX Code Backend]: CodeBuddy CLI adapter: ok integration=hooks skills=ok hook-runtime=observed",
     "[MemoraX Code Backend]: WorkBuddy adapter: ok integration=hooks skills=ok hook-runtime=observed",
     "[MemoraX Code Backend]: Trae adapter: ok integration=hooks skills=installed hook-runtime=unverified",
   ]);
@@ -260,8 +260,8 @@ test("optional Claude and DSH reports retain their status exceptions", (t) => {
     dshAdapter: { ok: false, optional: true, reason: "not-detected" },
     codebuddyAdapter: { ...readyAdapter, enabled: false },
   });
-  assert.match(output, /Claude adapter: skipped not-configured/);
+  assert.match(output, /Claude Code adapter: skipped not-configured/);
   assert.match(output, /DSH adapter: unavailable not-detected/);
-  assert.match(output, /CodeBuddy adapter is not enabled/);
-  assert.doesNotMatch(output, /Claude adapter is not enabled|DSH adapter is not enabled/);
+  assert.match(output, /CodeBuddy CLI adapter is not enabled/);
+  assert.doesNotMatch(output, /Claude Code adapter is not enabled|DSH adapter is not enabled/);
 });

@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { chmod, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { execFile, spawnSync } from "node:child_process";
+import { chmod, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { promisify } from "node:util";
+import { withJsonFileLock } from "../../../../memorax-code-adapter-common/src/config-utils.mjs";
 import {
   MEMORY_CLI_DEFAULT_SESSION_ID,
   MEMORAX_DEFAULT_BASE_URL,
@@ -107,11 +109,51 @@ test("seeded MemoraX Code config exposes high-signal choices without a tuning ca
   assert.match(config, /enabled = true # Enable local Codex session memory trace collection\./);
   assert.match(config, /capture_content = true # Store content in local Codex trace events\./);
   assert.match(config, /\[trace\.claude\]/);
-  assert.match(config, /capture_content = true # Store content in local Claude trace events\./);
+  assert.match(config, /capture_content = true # Store content in local Claude Code trace events\./);
   assert.doesNotMatch(
     config,
     /\[memory\]\s|provider\s*=|top_k|k_dense|k_sparse|min_score|max_context_chars|max_item_chars|buffer_|chunk_|max_message_chars|timeout_ms|retention_days|max_event_chars|max_file_bytes/,
   );
+});
+
+test("Backend seeders share the config lock and only one process publishes the complete seed", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "memorax-locked-config-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const path = join(root, "config.toml");
+  const configModule = new URL("../../../dist/config/memorax-code.js", import.meta.url).href;
+  const script = `import {seedMissingMemoraxCodeConfig} from ${JSON.stringify(configModule)};
+    console.log(await seedMissingMemoraxCodeConfig(process.argv[1]));`;
+  const args = ["--input-type=module", "-e", script, root];
+  const locked = withJsonFileLock(path, () => spawnSync(process.execPath, args, { encoding: "utf8", timeout: 10_000 }));
+  assert.equal(locked.error, undefined);
+  assert.notEqual(locked.status, 0);
+  assert.match(locked.stderr, /lock/i);
+  await assert.rejects(readFile(path), { code: "ENOENT" });
+
+  const seed = () => promisify(execFile)(process.execPath, args, { timeout: 10_000 });
+  const results = await Promise.all([seed(), seed(), seed(), seed()]);
+  assert.deepEqual(results.map(({ stdout }) => stdout.trim()).sort(), ["false", "false", "false", "true"]);
+  assert.deepEqual(await readdir(root), ["config.toml"]);
+});
+
+test("Backend seeding leaves existing config bytes and mode alone and propagates creation failures", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "memorax-existing-config-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const path = join(root, "config.toml");
+  const existing = Buffer.from("[unclosed\nprivate = 'fixture'\n");
+  await writeFile(path, existing, { mode: 0o400 });
+  const before = await stat(path);
+  assert.equal(await seedMissingMemoraxCodeConfig(root), false);
+  assert.deepEqual(await readFile(path), existing);
+  assert.equal((await stat(path)).mode, before.mode);
+
+  await rm(path);
+  await mkdir(path);
+  assert.equal(await seedMissingMemoraxCodeConfig(root), false);
+  assert.deepEqual(await readdir(path), []);
+  const unavailableHome = join(root, "unavailable-home");
+  await writeFile(unavailableHome, "fixture");
+  await assert.rejects(seedMissingMemoraxCodeConfig(unavailableHome));
 });
 
 test("MemoraX config resolver centralizes defaults and clamps env values", () => {

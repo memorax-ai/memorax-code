@@ -11,6 +11,7 @@ import { parse } from "../../../ts/memorax-code-backend/node_modules/smol-toml/d
 import { appendMissingJevConfig } from "../../../ts/memorax-code-adapter-common/src/jev-config-defaults.mjs";
 import {
   CONFIG_UPDATE_WARNING,
+  createConfigFileIfMissingWithLock,
   updateConfigFileAtomically,
   updateConfigFileWithLock,
 } from "../../../ts/memorax-code-adapter-common/src/memorax-code-config-file.mjs";
@@ -33,6 +34,29 @@ test("Jev defaults preserve existing definitions and append missing defaults wit
     assert.deepEqual(parse(updated), { ...parse(original), jev: { enabled: false, api_key: "" } });
     assert.equal(appendMissingJevConfig(updated, parse(updated)), updated);
     if (original.includes("\r\n")) assert.doesNotMatch(updated, /(?<!\r)\n/);
+  }
+});
+
+test("a config created independently during seed preparation wins publication", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "memorax-config-competing-create-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const path = join(root, "config.toml");
+  const seed = "[clients]\ncodex = true\n";
+  const userConfig = "# written during seed preparation\n";
+  const write = fs.writeFileSync;
+  const writer = t.mock.method(fs, "writeFileSync", (target, text, ...options) => {
+    const result = write(target, text, ...options);
+    if (text === seed) write(path, userConfig, { flag: "wx" });
+    return result;
+  });
+  syncBuiltinESMExports();
+  try {
+    assert.equal(createConfigFileIfMissingWithLock(path, seed), false);
+    assert.equal(await readFile(path, "utf8"), userConfig);
+    assert.deepEqual(await readdir(root), ["config.toml"]);
+  } finally {
+    writer.mock.restore();
+    syncBuiltinESMExports();
   }
 });
 

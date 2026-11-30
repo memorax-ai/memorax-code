@@ -168,6 +168,34 @@ test("Trae Global Hooks activation requirement is retained without becoming a re
   assert.equal(Object.hasOwn(raw, "activationRequired"), false);
 });
 
+test("status summary reports checked clients, readiness, and optional acceptance independently", async () => {
+  const { summarizeStatus } = await import("../../dist/lifecycle/client-reports.js");
+  const adapters = Object.fromEntries(clients.map((client) => [client.reportKey, installedAdapter(client)]));
+  adapters.claudeAdapter = { ok: true, installed: false };
+  adapters.dshAdapter = { ok: false, optional: true };
+  adapters.cursorAdapter.enabled = false;
+  adapters.traeAdapter.globalHooksActivationRequired = true;
+  const summary = summarizeStatus(true, adapters);
+  assert.equal(summary.version, 1);
+  assert.equal(summary.backendReady, true);
+  assert.equal(Object.hasOwn(summary, "managedClients"), false);
+  assert.deepEqual(Object.keys(summary.clients), clients.map(({ id }) => id));
+  for (const { id, reportKey } of clients) {
+    assert.deepEqual(summary.clients[id], {
+      ...summarizeAdapterReport(adapters[reportKey]), accepted: id !== "cursor", optionalUnavailable: id === "dsh",
+    });
+  }
+  assert.equal(summary.clients.claude.ready, false);
+  assert.equal(summary.clients.trae.activationRequired, true);
+  assert.equal(summary.clients.trae.hookStatus, "unverified");
+  assert.equal(summary.clients.trae.integration, "plugin");
+  const partial = summarizeStatus(false, { claudeAdapter: adapters.claudeAdapter, dshAdapter: { ok: false } });
+  assert.deepEqual(Object.keys(partial.clients), ["claude", "dsh"]);
+  assert.equal(partial.clients.claude.accepted, false);
+  assert.equal(partial.clients.dsh.accepted, false);
+  assert.equal(partial.clients.dsh.optionalUnavailable, false);
+});
+
 test("failed client deployments retain client identity without becoming Backend failures", async () => {
   const home = await mkdtemp(join(tmpdir(), "client-diagnostics-"));
   try {

@@ -1,14 +1,12 @@
 import { readFileSync } from "node:fs";
-import { writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { parse } from "smol-toml";
 import { CLIENT_DESCRIPTORS, type ClientDescriptor } from "../../../memorax-code-adapter-common/src/clients/client-descriptors.mjs";
-import { ensurePrivateConfigDirectory } from "../../../memorax-code-adapter-common/src/memorax-code-config-file.mjs";
-import { DEFAULT_JEV_CONFIG_TEXT } from "../../../memorax-code-adapter-common/src/jev-config-defaults.mjs";
+import { createConfigFileIfMissingWithLock } from "../../../memorax-code-adapter-common/src/memorax-code-config-file.mjs";
+import { renderDefaultConfigSections } from "../../../memorax-code-adapter-common/src/memorax-code-config-defaults.mjs";
 import {
   MEMORAX_DEFAULT_BASE_URL,
-  MEMORAX_DEFAULT_MEMORY_OUTPUT_LANGUAGE,
   type MemoraxMemoryOutputLanguage,
 } from "../../../memorax-code-adapter-common/src/memorax-defaults.mjs";
 
@@ -107,63 +105,7 @@ export function renderDefaultMemoraxCodeConfig(): string {
     '# api_key = "" # MemoraX API key used by the local Backend.',
     '# user_id = "" # MemoraX base user ID; requests derive a workspace-scoped namespace.',
     "",
-    DEFAULT_JEV_CONFIG_TEXT.trimEnd(),
-    "",
-    "# Automatic writeback sends selected prompts and final answers to MemoraX.",
-    "[memory.writeback]",
-    "enabled = true # Allow supported client sessions to write memories after replies.",
-    "",
-    "# Preferred language for newly generated MemoraX memories.",
-    "[memory.add]",
-    `output_language = "${MEMORAX_DEFAULT_MEMORY_OUTPUT_LANGUAGE}" # Language for newly generated MemoraX memories.`,
-    "",
-    "# Controls how often supported native client sessions see the MemoraX Code skill reminder.",
-    "[memory.skill_reminder]",
-    "interval_turns = 5 # Show the MemoraX Code skill reminder every N native client turns, starting on the first turn.",
-    "",
-    "# Relevant repo reads batch generated repo-memory updates by commit count or elapsed time.",
-    "[memory.repo_update]",
-    'policy = "daily" # every-commit / commit-count / daily / pull-request / pull-request-or-daily / adaptive.',
-    "commit_threshold = 5 # Pending local commits needed by commit-count and adaptive.",
-    "cooldown_hours = 72 # Hours since the last successful update; used by daily, pull-request-or-daily, and adaptive.",
-    "",
-    "# Local traces may contain prompts, responses, recalled memories, and local paths.",
-    "[trace.codex]",
-    "enabled = true # Enable local Codex session memory trace collection.",
-    "capture_content = true # Store content in local Codex trace events.",
-    "",
-    "[trace.claude]",
-    "enabled = true # Enable local Claude session memory trace collection.",
-    "capture_content = true # Store content in local Claude trace events.",
-    "",
-    "[trace.dsh]",
-    "enabled = true # Enable local DSH session memory trace collection.",
-    "capture_content = true # Store content in local DSH trace events.",
-    "",
-    "[trace.opencode]",
-    "enabled = true # Enable local OpenCode session memory trace collection.",
-    "capture_content = true # Store content in local OpenCode trace events.",
-    "",
-    "[trace.codebuddy]",
-    "enabled = true # Enable local CodeBuddy session memory trace collection.",
-    "capture_content = true # Store content in local CodeBuddy trace events.",
-    "",
-    "[trace.workbuddy]",
-    "enabled = true # Enable local WorkBuddy session memory trace collection.",
-    "capture_content = true # Store content in local WorkBuddy trace events.",
-    "",
-    "[trace.trae]",
-    "enabled = true # Enable local Trae session memory trace collection.",
-    "capture_content = true # Store content in local Trae trace events.",
-    "",
-    "[trace.cursor]",
-    "enabled = true # Enable local Cursor session memory trace collection.",
-    "capture_content = true # Store content in local Cursor trace events.",
-    "",
-    "[trace.qoder]",
-    "enabled = true # Enable local Qoder session memory trace collection.",
-    "capture_content = true # Store content in local Qoder trace events.",
-    "",
+    renderDefaultConfigSections(),
   ].join("\n");
 }
 
@@ -171,18 +113,7 @@ export async function seedMissingMemoraxCodeConfig(
   memoraxCodeHome = defaultMemoraxCodeHome(process.env),
 ): Promise<boolean> {
   const path = memoraxCodeConfigPath(memoraxCodeHome);
-  ensurePrivateConfigDirectory(path);
-  try {
-    await writeFile(path, renderDefaultMemoraxCodeConfig(), {
-      encoding: "utf8",
-      flag: "wx",
-      mode: 0o600,
-    });
-    return true;
-  } catch (error) {
-    if (isNodeError(error) && error.code === "EEXIST") return false;
-    throw error;
-  }
+  return createConfigFileIfMissingWithLock(path, renderDefaultMemoraxCodeConfig());
 }
 
 export function loadMemoraxCodeConfig(

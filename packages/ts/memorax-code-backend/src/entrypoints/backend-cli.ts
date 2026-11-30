@@ -40,6 +40,7 @@ import {
 } from "../clients/codex/plugin-install.js";
 import { inspectCodexPluginHooks, trustCodexPluginHooks, type CodexHook } from "../clients/codex/plugin-hooks.js";
 import {
+  backendConnectionStatusFailure,
   collectMemoraxCodeStatus,
   isOptionalUnavailableDshAdapter,
   isOptionalUnconfiguredClaudeAdapter,
@@ -59,7 +60,6 @@ import {
   summarizeAdapterReport,
 } from "../lifecycle/client-reports.js";
 import { backendEnv } from "../config/backend-env.js";
-import { jevConfigStatus } from "../provider/jev/config.js";
 import {
   backendServiceHome,
   BackendLifecycleLockError,
@@ -135,24 +135,21 @@ export function runBackendCli(argv = process.argv): void {
     process.exit(1);
   }
   if (command === "status") {
-    let backendUrl: string;
-    let backendToken: string | undefined;
+    let result: Promise<MemoraxCodeStatusReport>;
     try {
-      backendUrl = argValue(argv, "--backend-url")
+      const backendUrl = argValue(argv, "--backend-url")
         ?? backendEnv("URL")
         ?? backendServiceEndpoint(serviceOptions).url;
-      backendToken = resolveBackendConnection({
+      const backendToken = resolveBackendConnection({
         memoraxCodeHome: serviceOptions.home,
         backendUrl,
         backendToken: argValue(argv, "--backend-token"),
       }).token;
+      result = collectMemoraxCodeStatus(backendUrl, backendToken, serviceOptions, argv);
     } catch (error) {
-      const status = backendConnectionStatusFailure(error, serviceOptions);
-      printStatusWithDiagnostics(status, serviceOptions, argv);
-      process.exitCode = 1;
-      return;
+      result = backendConnectionStatusFailure(error, serviceOptions);
     }
-    collectMemoraxCodeStatus(backendUrl, backendToken, serviceOptions, argv).then((status) => {
+    result.then((status) => {
       printStatusWithDiagnostics(status, serviceOptions, argv);
       process.exitCode = status.ok ? 0 : 1;
     }).catch((error) => {
@@ -714,30 +711,6 @@ function diagnosticReadGuidance(code: string): string {
   }
 }
 
-function backendConnectionStatusFailure(
-  error: unknown,
-  serviceOptions: BackendServiceOptions,
-): MemoraxCodeStatusReport {
-  let state;
-  try {
-    state = readBackendServiceState(serviceOptions);
-  } catch {
-    // The connection error remains the first failed preflight. Service-state
-    // diagnostics are reported once connection resolution succeeds.
-  }
-  return {
-    ok: false,
-    action: "status",
-    jev: jevConfigStatus({ ...process.env, MEMORAX_CODE_HOME: backendServiceHome(serviceOptions) }),
-    backend: {
-      ok: false,
-      url: state?.url ?? "",
-      error: error instanceof Error ? error.message : String(error),
-      ...runtimeRecordErrorFields(error),
-    },
-  };
-}
-
 function runtimeRecordErrorFields(error: unknown): { errorCode?: string } {
   return error instanceof BackendConnectionAuthorityError
     || error instanceof RuntimeRecordError
@@ -841,14 +814,8 @@ function printAdapterReports(
       : client.id === "claude" && status
         ? claudeAdapterStatusLine(adapter, report.codexAdapter)
         : adapterStatusLine(adapter);
-    backendLog(`${adapterDisplayName(client)} adapter: ${detail}`);
+    backendLog(`${client.name} adapter: ${detail}`);
   }
-}
-
-function adapterDisplayName(client: typeof LIFECYCLE_CLIENTS[number]): string {
-  if (client.id === "claude") return "Claude";
-  if (client.id === "codebuddy") return "CodeBuddy";
-  return client.name;
 }
 
 const BACKEND_PREFIX = "[MemoraX Code Backend]:";
@@ -1049,7 +1016,7 @@ function statusGuidance(report: MemoraxCodeStatusReport): string[] {
           ? "Run `memorax-code start --clients trae`, then enable Global Hooks in Trae Settings if this is the first setup."
           : `Run \`memorax-code start\`, then restart or refresh ${client.name}.`;
     return [
-      red(`${adapterDisplayName(client)} adapter is not enabled.`),
+      red(`${client.name} adapter is not enabled.`),
       guidance,
     ];
   }

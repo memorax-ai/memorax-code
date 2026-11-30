@@ -1,4 +1,5 @@
 import { CLIENT_DESCRIPTORS, type ClientDescriptor } from "../../../memorax-code-adapter-common/src/clients/client-descriptors.mjs";
+import type { ManagedClients } from "./client-selection.js";
 import type { AdapterReport } from "./participant.js";
 
 // Lifecycle names and legacy report fields are independent of Hook wire IDs.
@@ -78,4 +79,40 @@ export function summarizeAdapterReport(report: AdapterReport): AdapterReportSumm
 
 export function isAdapterReady(report: AdapterReport): boolean {
   return summarizeAdapterReport(report).ready;
+}
+
+export function isOptionalUnavailableDshAdapter(report: AdapterReport | undefined): boolean {
+  return Boolean(report?.optional === true && !isAdapterReady(report));
+}
+
+export function isOptionalUnconfiguredClaudeAdapter(report: AdapterReport | undefined, codexAdapter: AdapterReport | undefined): boolean {
+  return Boolean(report && codexAdapter && isAdapterReady(codexAdapter)
+    && report.ok !== false && report.installed !== true && !report.error);
+}
+
+type StatusClientSummary = AdapterReportSummary & Readonly<{
+  accepted: boolean;
+  optionalUnavailable: boolean;
+}>;
+
+export type MemoraxCodeStatusSummary = Readonly<{
+  version: 1;
+  backendReady: boolean;
+  clients: Partial<Record<LifecycleClientId, StatusClientSummary>>;
+  managedClients?: ManagedClients;
+}>;
+
+export function summarizeStatus(backendReady: boolean, reports: ClientAdapterReports, managedClients?: ManagedClients): MemoraxCodeStatusSummary {
+  const clients: Partial<Record<LifecycleClientId, StatusClientSummary>> = {};
+  for (const { client, report } of lifecycleAdapterReports(reports)) {
+    const summary = summarizeAdapterReport(report);
+    const optionalUnavailable = client.id === "dsh" && isOptionalUnavailableDshAdapter(report);
+    clients[client.id] = {
+      ...summary,
+      accepted: summary.ready || optionalUnavailable
+        || (client.id === "claude" && isOptionalUnconfiguredClaudeAdapter(report, reports.codexAdapter)),
+      optionalUnavailable,
+    };
+  }
+  return { version: 1, backendReady, clients, ...(managedClients && { managedClients }) };
 }

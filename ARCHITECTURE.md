@@ -233,13 +233,15 @@ Lifecycle report interpretation is shared in `lifecycle/client-reports.ts`.
 It maps lifecycle IDs and display names from the shared client descriptors to
 existing report keys. Claude uses `claude` for lifecycle, configuration and
 trace, and `claude-code` for Hook commands, Turn coordination, writeback keys
-and the adapter state directory. The report projection supplies readiness and
-presentation data to the orchestrator and CLI while preserving the raw
-client-specific JSON.
-It does not discover clients, select defaults, read installation state, or
-perform lifecycle mutations. Lifecycle configuration and orchestration own
-selection and defaults; native participants own client-specific discovery and
-mutations, including DSH Profile ordering and locks.
+and the adapter state directory. `memorax-code status --json` retains the raw
+adapter reports and appends a version 1 `summary`. It reports Backend health
+and, for each checked client, its readiness and whether status accepts its
+current state. For example, an optional unavailable DSH installation can pass
+the status check. Setup reads this summary for readiness and activation hints.
+The projection operates on reports supplied by the orchestrator. Lifecycle
+configuration and orchestration own selection and defaults. Native participants
+own client-specific discovery and mutations, including DSH Profile ordering
+and locks.
 
 `lifecycle/cli-diagnostics.ts` interprets failed Backend and client deployment
 reports at the start, stop, and restart CLI boundary. Backend service helpers
@@ -352,13 +354,18 @@ also writes a private one-shot `package-restored.json` marker containing that
 identity. The update wrapper consumes the marker immediately after npm exits and
 passes only the matched boolean to setup; the marker is an optimization signal,
 not restoration authority. Setup may skip the normal lifecycle start/stop cycle
-only after a single status check proves the restored Backend and the effective
-client set are unchanged, then activates the staged Hook generation. A missing,
-unmatched, unverifiable, or consumed marker follows the complete reconciliation
-path. The marker is removed on consumption and never persists across updates.
+only after a single status check verifies readiness and matches the requested
+clients to `summary.managedClients`. The Backend supplies this field from its
+valid active-client record, including legacy WorkBuddy selections. Setup then
+activates the staged Hook generation. A missing, unmatched, unverifiable, or
+consumed marker follows the complete reconciliation path. The marker is removed
+on consumption and never persists across updates.
 
-`adapter-common` owns the Jev default block and the locked atomic configuration
-writer used by npm setup/update reconciliation and postinstall. Backfill adds
+`adapter-common` owns the shared Jev, memory and per-client trace defaults.
+Setup writes a new configuration after preflight and client selection. A direct
+`memorax-code start` before setup seeds a missing configuration with its
+historical defaults for Codex, Claude Code, DSH and OpenCode. Both paths and
+postinstall use the same configuration file lock. Backfill adds
 only a missing root-level `jev` entry and preserves existing configuration.
 Postinstall backfills after package-transition handling; fresh npm installation
 does not create the state home or configuration. The configuration lock remains
@@ -449,8 +456,8 @@ recorded choice, and runs one setup reconciliation per client under the update
 lock. A version reconciliation does not adopt new clients. An activation run
 writes `true` only after final verification and only if the field is still
 absent, so a selection changed during the run is kept. Its failure cannot fail
-the update check. Per-client retry deadlines live in a private record; setup
-remains the only writer of `[clients]`.
+the update check. Per-client retry deadlines live in a private record. Setup
+owns subsequent changes to `[clients]`.
 
 Codex and Claude Code consume the shared Hook generation. With an explicit
 client subset, npm start and restart stage it when either client is selected.
@@ -1257,7 +1264,7 @@ and
 | Package replacement intent | Versioned private package-transition record plus its bounded lock | npm process state or the presence of installed package files |
 | Completed foreground setup | Versioned private setup-completion record written after final verification | Configuration-file presence, Backend liveness, or detected clients |
 | Automatic update cadence | Versioned private automatic-update record plus its bounded lock | Managed Backend timer state or client process lifetime |
-| Client selection | `[clients]` in `config.toml`, written only by setup: a boolean is an explicit choice and an absent field is undecided | Detected clients, Backend lifecycle state, and client-activation retry deadlines |
+| Client selection | `[clients]` in `config.toml`. Setup records explicit choices and leaves undecided fields absent. Direct startup can seed a missing file with the four historical defaults. | Detected clients, Backend lifecycle state, and client-activation retry deadlines |
 | Quota reminders | Versioned private local runtime record keyed by a one-way connection fingerprint for deduplication; normalized MemoraX balances for the quota amount; a ready secure trial record matching the active API key for optional anonymous Mark ID text | Account registration status, raw API keys, and in-memory reminder state are not quota-reminder authority |
 | MemoraX memory results and Add acceptance | Normalized response from `provider/memorax` | Observability and trace |
 | Persisted current-turn operational state | Client-qualified current-turn records with Session and Turn checks | CLI workspace association and exact recovery; native content is independently validated |
