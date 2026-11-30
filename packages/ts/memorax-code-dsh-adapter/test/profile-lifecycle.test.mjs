@@ -31,6 +31,42 @@ const npmCommand = process.platform === "win32"
 
 const HEADLESS_BUNDLE_NAME = "@deepseek-ai/dsh-headless";
 
+test("DSH loads a safe runtime file list from the lifecycle module's own package", async t => {
+  const root = mkdtempSync(join(tmpdir(), "dsh-manifest-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const adapter = join(root, "adapter");
+  mkdirSync(join(adapter, "src"), { recursive: true });
+  for (const name of ["profile-lifecycle.mjs", "runtime-state.mjs", "dsh-version.mjs"]) {
+    cpSync(new URL("../src/" + name, import.meta.url), join(adapter, "src", name));
+  }
+  cpSync(new URL("../../memorax-code-adapter-common/src/", import.meta.url),
+    join(root, "memorax-code-adapter-common", "src"), { recursive: true });
+  const moduleUrl = pathToFileURL(join(adapter, "src", "profile-lifecycle.mjs")).href;
+  const required = [".memorax-code-package.json", "cordis.patch.yml", "src/index.mjs"];
+  const unsafePaths = [0, "", " ", "/absolute", "C:\\absolute", "../outside", "src/../../outside", "src//file",
+    "a\0b", "CON", "src/nul.txt", "COM1/file.mjs"];
+  const invalid = [undefined, [], ...required.map(missing => required.filter(file => file !== missing)),
+    ...unsafePaths.map(file => [...required, file])];
+  for (const [index, files] of invalid.entries()) {
+    writeJson(join(adapter, "package.json"), { files });
+    await assert.rejects(import(moduleUrl + "?invalid=" + index), /invalid runtime bundle file list/);
+  }
+  writeJson(join(adapter, "package.json"), { files: [...required, "src/added-file.mjs"] });
+  assert.equal(typeof (await import(moduleUrl)).withDshPluginLifecycleLock, "function");
+});
+
+test("a custom DSH adapter root must match the authority's ordered runtime file list", async t => {
+  const { root, initialOptions } = await createReconciliationFixture(t);
+  const manifest = JSON.parse(readFileSync(join(initialOptions.adapterRoot, "package.json"), "utf8"));
+  const adapterRoot = join(root, "custom-adapter");
+  mkdirSync(adapterRoot);
+  writeJson(join(adapterRoot, "package.json"), { ...manifest, files: [...manifest.files].reverse() });
+  await assert.rejects(
+    withDshPluginLifecycleLock({ ...initialOptions, adapterRoot }, lifecycle => lifecycle.ensureInstalled()),
+    /adapter source manifest is invalid/,
+  );
+});
+
 test("CLI and Desktop coexist with separate authority, reject version drift, and reconcile upgrades", async (t) => {
   const fixture = await createReconciliationFixture(t);
   const { root, initialOptions, profilesRoot, installAdapter, removeAdapter, statePath } = fixture;
