@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { basename, delimiter, dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { stageAdapterCommon } from "./support/stage-package-fixture.mjs";
 
 const packageRoot = dirname(dirname(fileURLToPath(import.meta.url)));
 const setupCompletionRelativePath = join("runtime", "setup", "setup-completion.json");
@@ -572,7 +573,6 @@ test("start and restart stage a pending Hook generation for the effective client
   const fixture = await createPackageFixture();
   t.after(fixture.cleanup);
   for (const subtree of [
-    "memorax-code-adapter-common/src",
     "memorax-code-codex-adapter/src", "memorax-code-codex-adapter/runtime-hooks",
     "memorax-code-claude-adapter/src", "memorax-code-claude-adapter/runtime-hooks",
   ]) {
@@ -666,31 +666,7 @@ async function createPackageFixture() {
     await cp(join(packageRoot, relativePath), target);
   }
 
-  const adapterCommonSource = join(
-    packageRoot,
-    "..",
-    "..",
-    "ts",
-    "memorax-code-adapter-common",
-    "src",
-  );
-  for (const relativePath of [
-    "clients/client-descriptors.mjs",
-    "clients/codebuddy-command.mjs",
-    "package-command.mjs",
-    "windows-cli-invocation.mjs",
-    "config-utils.mjs",
-    "diagnostic-record.mjs", "deployment-failure.mjs",
-    "automatic-update-state.mjs",
-    "runtime-record.mjs",
-    "windows-directory-retry.mjs",
-    "package-recovery.mjs",
-    "setup-completion.mjs",
-  ]) {
-    const target = join(root, "lib", "memorax-code-adapter-common", "src", relativePath);
-    await mkdir(dirname(target), { recursive: true });
-    await cp(join(adapterCommonSource, relativePath), target);
-  }
+  await stageAdapterCommon(root);
 
   await writeFile(join(root, "package.json"), `${JSON.stringify({
     name: "@memorax/memorax-code-entrypoint-test",

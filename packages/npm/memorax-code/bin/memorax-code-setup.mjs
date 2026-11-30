@@ -48,9 +48,23 @@ import {
   qoderInstallationDetected,
 } from "../lib/memorax-code-qoder-adapter/src/adapter-paths.mjs";
 import {
+  LIFECYCLE_CLIENT_IDS,
+  SETUP_CLIENTS,
+  clientLabel,
+  clientSelectionMessage,
+  detectedClientMessage,
+  enabledClientText,
   failedLifecycleAdapters,
+  isRecord,
+  memoraxCodeEnabled,
+  parseScriptedAnswers,
+  readSetupStatusReport,
   reconcileSetup,
+  restoredLifecycleClientsMatch,
+  sameLifecycleClientSelection,
+  setManagedClientSelection,
   startLifecycleReport,
+  statusCommandText,
 } from "../lib/setup-reconcile.mjs";
 import { detectSetupMemoryPreferences } from "../lib/setup-memory-preferences.mjs";
 import { readSetupApiKey } from "../lib/setup-api-key-input.mjs";
@@ -72,8 +86,6 @@ const RED = "\x1b[31m";
 const BOLD = "\x1b[1m";
 const RESET = "\x1b[0m";
 const DSH_OPTIONAL_ENV = "MEMORAX_CODE_DSH_ADAPTER_OPTIONAL";
-const SETUP_CLIENTS = ["codex", "claude", "opencode", "codebuddy", "workbuddy", "trae", "cursor", "qoder"];
-const LIFECYCLE_CLIENT_IDS = ["codex", "claude", "dsh", "opencode", "codebuddy", "workbuddy", "trae", "cursor", "qoder"];
 
 const skipCodexPluginInstall = truthyEnv(process.env.MEMORAX_CODE_SKIP_CODEX_PLUGIN_INSTALL);
 const skipClaudeAdapterInstall = truthyEnv(process.env.MEMORAX_CODE_SKIP_CLAUDE_ADAPTER_INSTALL);
@@ -330,7 +342,7 @@ if (requestedClients.includes("qoder") && !skipQoderAdapterInstall && !qoderPref
   log("Qoder runtime or data directory was not detected; skipping its adapter setup.");
 }
 const selectedConfigText = setManagedClientSelection(
-  defaultMemoraxCodeConfig(), selectedClients, clientsWithPersistedIntent, undecidedClients,
+  defaultMemoraxCodeConfig(), selectedClients, { configuredClients: clientsWithPersistedIntent, undecidedClients, existingSetup },
 );
 if (writeClientSelectionConfig(selectedClients, clientsWithPersistedIntent, undecidedClients) === "failed") {
   printPostinstallSummary("not-verified");
@@ -839,10 +851,6 @@ function memoraxInstallEndpoint() {
   return normalizeMemoraxBaseUrl(process.env.MEMORAX_CODE_MEMORAX_ENDPOINT) || MEMORAX_DEFAULT_BASE_URL;
 }
 
-function isRecord(value) {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 function inspectCodexPluginHooksForUpdate() {
   const result = runNodeMemoraxCodeCommand(codexPluginHookArgs("hooks"), { print: false });
   const report = parseCodexPluginHookReport(result, "codex-plugin-hooks");
@@ -953,13 +961,6 @@ function printUpdatedCodexHooks(hooks, previousHooks) {
     if (hook.eventName) log(`  event: ${hook.eventName}`);
     if (hook.command) log(`  command: ${hook.command}`);
   }
-}
-
-function parseScriptedAnswers(input) {
-  if (input.length === 0) return [];
-  const answers = input.split(/\r?\n/);
-  if (answers.at(-1) === "") answers.pop();
-  return answers;
 }
 
 function warnUpdatedHookTrustSkipped(message) {
@@ -1073,7 +1074,7 @@ function writeClientSelectionConfig(clients, configuredClients = SETUP_CLIENTS, 
     path,
     defaultText: selectedConfigText,
     transform: (text, config) => setManagedClientSelection(
-      appendMissingJevConfig(text, config), clients, configuredClients, undecidedClients,
+      appendMissingJevConfig(text, config), clients, { configuredClients, undecidedClients, existingSetup },
     ),
     parseToml: parse,
     warn: () => {},
@@ -1089,44 +1090,12 @@ function recordActivatedClients(clients) {
     transform: (text, config) => setManagedClientSelection(
       text,
       clients,
-      clients.filter((client) => config.clients && !Object.hasOwn(config.clients, client)),
+      { configuredClients: clients.filter((client) => config.clients && !Object.hasOwn(config.clients, client)), existingSetup },
     ),
     parseToml: parse,
     warn: () => {},
     onFailure: (details) => setupFailure("config", { details }),
   });
-}
-
-function sameClientSelection(left, right) {
-  return left.length === right.length && left.every((client, index) => client === right[index]);
-}
-
-function sameLifecycleClientSelection(currentClients, previousClients, { includeDsh = false } = {}) {
-  const current = includeDsh ? [...currentClients, "dsh"] : currentClients;
-  const previous = includeDsh ? [...previousClients, "dsh"] : previousClients;
-  return sameClientSelection(current, previous);
-}
-
-function restoredLifecycleClientsMatch(restored, statusClients) {
-  if (!isRecord(restored) || typeof restored.codex !== "boolean" || typeof restored.claude !== "boolean") return false;
-  return LIFECYCLE_CLIENT_IDS.every((client) =>
-    (restored[client] === undefined || typeof restored[client] === "boolean")
-    && (restored[client] === true) === statusClients.includes(client)
-  );
-}
-
-function setManagedClientSelection(text, clients, configuredClients = SETUP_CLIENTS, undecidedClients = []) {
-  let updated = text;
-  for (const client of ["opencode", "claude", "codebuddy", "workbuddy", "trae", "cursor", "qoder", "codex"]) {
-    if (undecidedClients.includes(client)) {
-      updated = setTomlField(updated, "clients", client, undefined);
-    } else if (configuredClients.includes(client)) {
-      updated = setTomlField(updated, "clients", client, String(clients.includes(client)));
-    }
-  }
-  // DSH stays enabled when omitted. Writing it keeps the selection recognizable
-  // after a first setup that found no other client.
-  return existingSetup ? updated : setTomlField(updated, "clients", "dsh", "true");
 }
 
 function writeMemoraxConfig({ userId, endpoint, outputLanguage, apiKey }) {
@@ -1619,71 +1588,6 @@ function setupClientSkipReason({ explicitlySkipped, selected, enabled }) {
   return enabled ? undefined : "client-selection";
 }
 
-function clientSelectionMessage(clients, { dshSelected = false } = {}) {
-  if (dshSelected) {
-    const labels = [
-      clients.includes("codex") ? "Codex" : undefined,
-      clients.includes("claude") ? "Claude Code" : undefined,
-      "DeepSeek Harness",
-      clients.includes("opencode") ? "OpenCode" : undefined,
-      clients.includes("codebuddy") ? "CodeBuddy CLI" : undefined,
-      clients.includes("workbuddy") ? "WorkBuddy" : undefined,
-      clients.includes("trae") ? "Trae" : undefined,
-      clients.includes("cursor") ? "Cursor" : undefined,
-      clients.includes("qoder") ? "Qoder" : undefined,
-    ].filter(Boolean);
-    return `Configuring MemoraX Code for ${joinedLabels(labels)}.`;
-  }
-  const hasCodex = clients.includes("codex");
-  const hasClaude = clients.includes("claude");
-  const hasOpenCode = clients.includes("opencode");
-  const hasCodeBuddy = clients.includes("codebuddy");
-  const hasWorkBuddy = clients.includes("workbuddy");
-  const hasTrae = clients.includes("trae");
-  const hasCursor = clients.includes("cursor");
-  const hasQoder = clients.includes("qoder");
-  const labels = [
-    hasCodex ? "Codex" : undefined,
-    hasClaude ? "Claude Code" : undefined,
-    hasOpenCode ? "OpenCode" : undefined,
-    hasCodeBuddy ? "CodeBuddy CLI" : undefined,
-    hasWorkBuddy ? "WorkBuddy" : undefined,
-    hasTrae ? "Trae" : undefined,
-    hasCursor ? "Cursor" : undefined,
-    hasQoder ? "Qoder" : undefined,
-  ].filter(Boolean);
-  if (labels.length > 0) return `Configuring MemoraX Code for ${joinedLabels(labels)}.`;
-  return "Skipping client adapter setup for this setup.";
-}
-
-function clientLabel(client) {
-  if (client === "codex") return "Codex";
-  if (client === "claude") return "Claude Code";
-  if (client === "dsh") return "DeepSeek Harness";
-  if (client === "opencode") return "OpenCode";
-  if (client === "codebuddy") return "CodeBuddy CLI";
-  if (client === "workbuddy") return "WorkBuddy";
-  if (client === "trae") return "Trae";
-  if (client === "cursor") return "Cursor";
-  return "Qoder";
-}
-
-function detectedClientMessage(clients, dshProfiles = []) {
-  if (clients.length === 0 && dshProfiles.length === 0) {
-    return "No supported client runtime was detected; starting the shared Backend without client adapters.";
-  }
-  if (clients.length === 0) {
-    return "Detected existing DeepSeek Harness profiles; configuring the native DSH plugin and shared Backend.";
-  }
-  return `Detected supported client runtimes. ${clientSelectionMessage(clients)}`;
-}
-
-function joinedLabels(labels) {
-  if (labels.length < 2) return labels[0] ?? "";
-  if (labels.length === 2) return `${labels[0]} and ${labels[1]}`;
-  return `${labels.slice(0, -1).join(", ")}, and ${labels.at(-1)}`;
-}
-
 function codexHome() {
   return process.env.CODEX_HOME || join(homedir(), ".codex");
 }
@@ -1918,55 +1822,6 @@ function printNextSteps({
   }
 }
 
-function enabledClientText({
-  codexAdapterEnabled = true,
-  claudeAdapterEnabled = true,
-  opencodeAdapterEnabled = true,
-  codebuddyAdapterEnabled = true,
-  workbuddyAdapterEnabled = true,
-  traeAdapterEnabled = true,
-  cursorAdapterEnabled = true,
-  qoderAdapterEnabled = true,
-} = {}) {
-  const labels = [
-    codexAdapterEnabled ? "Codex" : undefined,
-    claudeAdapterEnabled ? "Claude Code" : undefined,
-    opencodeAdapterEnabled ? "OpenCode" : undefined,
-    codebuddyAdapterEnabled ? "CodeBuddy CLI" : undefined,
-    workbuddyAdapterEnabled ? "WorkBuddy" : undefined,
-    traeAdapterEnabled ? "Trae" : undefined,
-    cursorAdapterEnabled ? "Cursor" : undefined,
-    qoderAdapterEnabled ? "Qoder" : undefined,
-  ].filter(Boolean);
-  if (labels.length < 2) return labels[0] ?? "";
-  if (labels.length === 2) return `${labels[0]} or ${labels[1]}`;
-  return `${labels.slice(0, -1).join(", ")}, or ${labels.at(-1)}`;
-}
-
-function statusCommandText({
-  codexAdapterEnabled = true,
-  claudeAdapterEnabled = true,
-  opencodeAdapterEnabled = true,
-  codebuddyAdapterEnabled = true,
-  workbuddyAdapterEnabled = true,
-  traeAdapterEnabled = true,
-  cursorAdapterEnabled = true,
-  qoderAdapterEnabled = true,
-} = {}) {
-  const commands = ["`memorax-code status`"];
-  if (codexAdapterEnabled) commands.push("`memorax-code-codex status`");
-  if (claudeAdapterEnabled) commands.push("`memorax-code-claude status`");
-  if (opencodeAdapterEnabled) commands.push("`memorax-code-opencode status`");
-  if (codebuddyAdapterEnabled) commands.push("`memorax-code-codebuddy status`");
-  if (workbuddyAdapterEnabled) commands.push("`memorax-code status --clients workbuddy`");
-  if (traeAdapterEnabled) commands.push("`memorax-code-trae status`");
-  if (cursorAdapterEnabled) commands.push("`memorax-code-cursor status`");
-  if (qoderAdapterEnabled) commands.push("`memorax-code-qoder status`");
-  if (commands.length === 1) return commands[0];
-  if (commands.length === 2) return `${commands[0]} and ${commands[1]}`;
-  return `${commands.slice(0, -1).join(", ")}, and ${commands.at(-1)}`;
-}
-
 function printPostinstallSummary(backendAndAdaptersStatus, degraded = false, codexHooksUntrusted = false) {
   log("Package: Installed");
   const backendStatusLabel = backendAndAdaptersStatus === "enabled"
@@ -2159,24 +2014,6 @@ function printCommonCommands({
   if (traeAdapterEnabled) log("- `memorax-code-trae status`: verify the managed Trae Global Hooks and Skill integration.");
   if (cursorAdapterEnabled) log("- `memorax-code-cursor status`: verify the managed Cursor Hooks and Skill integration.");
   if (qoderAdapterEnabled) log("- `memorax-code-qoder status`: verify the managed Qoder Hooks and Skill integration.");
-}
-
-function readSetupStatusReport(output) {
-  let report;
-  try { report = JSON.parse(output); } catch { return undefined; }
-  const summary = report?.summary;
-  if (report?.action !== "status" || typeof report.ok !== "boolean" || summary?.version !== 1
-    || typeof summary.backendReady !== "boolean" || !isRecord(summary.clients)) return undefined;
-  if (!Object.values(summary.clients).every((entry) => isRecord(entry)
-    && typeof entry.ready === "boolean" && typeof entry.accepted === "boolean"
-    && typeof entry.optionalUnavailable === "boolean" && typeof entry.activationRequired === "boolean")) return undefined;
-  return report;
-}
-
-function memoraxCodeEnabled(report, statusClients, requiredClients) {
-  return report?.ok === true && report.summary.backendReady
-    && statusClients.every((id) => report.summary.clients[id]?.accepted === true)
-    && requiredClients.every((id) => report.summary.clients[id]?.ready === true);
 }
 
 function printSetupStatus(checked, statusClients) {

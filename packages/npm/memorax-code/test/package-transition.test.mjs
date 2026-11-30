@@ -17,9 +17,9 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parse } from "../../../ts/memorax-code-backend/node_modules/smol-toml/dist/index.js";
+import { stageAdapterCommon } from "./support/stage-package-fixture.mjs";
 
 const packageRoot = dirname(dirname(fileURLToPath(import.meta.url)));
-const adapterCommonRoot = join(packageRoot, "..", "..", "ts", "memorax-code-adapter-common", "src");
 const transitionRelativePath = join("runtime", "install", "package-transition.json");
 const pidRelativePath = join("runtime", "backend", "backend.pid.json");
 const dshStateRelativePath = join("adapters", "dsh", "state.json");
@@ -681,11 +681,7 @@ async function createFixture({
     }
     await writeFile(target, source);
   }
-  for (const relativePath of ["config-utils.mjs", "diagnostic-record.mjs", "deployment-failure.mjs", "runtime-record.mjs", "windows-directory-retry.mjs", "package-recovery.mjs", "memorax-code-config-file.mjs", "jev-config-defaults.mjs"]) {
-    const target = join(root, "lib", "memorax-code-adapter-common", "src", relativePath);
-    await mkdir(dirname(target), { recursive: true });
-    await cp(join(adapterCommonRoot, relativePath), target);
-  }
+  await stageAdapterCommon(root);
   await cp(join(packageRoot, "..", "..", "ts", "memorax-code-backend", "node_modules", "smol-toml"), join(root, "node_modules", "smol-toml"), { recursive: true });
   if (publicUpdate) {
     // Exercise the shipped update CLI and transition module against a fake lifecycle CLI.
@@ -696,14 +692,6 @@ async function createFixture({
       "windows-cli-invocation", "windows-user-path", "vscode-extension-command",
     ]) {
       await cp(join(packageRoot, "lib", `${name}.mjs`), join(root, "lib", `${name}.mjs`));
-    }
-    for (const name of [
-      "automatic-update-state.mjs", "setup-completion.mjs",
-      "clients/client-descriptors.mjs", "clients/codebuddy-command.mjs", "package-command.mjs", "windows-cli-invocation.mjs",
-    ]) {
-      const target = join(root, "lib", "memorax-code-adapter-common", "src", name);
-      await mkdir(dirname(target), { recursive: true });
-      await cp(join(adapterCommonRoot, name), target);
     }
     // Any accidental npm invocation must fail locally instead of changing the installation.
     await writeFile(join(root, "lib", "npm-invocation.mjs"), [

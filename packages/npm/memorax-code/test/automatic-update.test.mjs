@@ -4,9 +4,9 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { stageAdapterCommon } from "./support/stage-package-fixture.mjs";
 
 const packageRoot = dirname(dirname(fileURLToPath(import.meta.url)));
-const commonRoot = join(packageRoot, "..", "..", "ts", "memorax-code-adapter-common", "src");
 
 test("automatic update checks once per successful eight-hour window", async (t) => {
   const { api, memoraxCodeHome } = await fixture(t);
@@ -555,10 +555,8 @@ async function fixture(t) {
     [join(packageRoot, "lib", "update-diagnostics.mjs"), "lib/update-diagnostics.mjs"],
     [join(packageRoot, "lib", "setup-diagnostics.mjs"), "lib/setup-diagnostics.mjs"],
     [join(packageRoot, "lib", "npm-invocation.mjs"), "lib/npm-invocation.mjs"],
-    ...["config-utils.mjs", "diagnostic-record.mjs", "deployment-failure.mjs", "automatic-update-state.mjs",
-      "runtime-record.mjs", "windows-cli-invocation.mjs", "windows-directory-retry.mjs", "package-recovery.mjs", "setup-completion.mjs"]
-      .map((name) => [join(commonRoot, name), `lib/memorax-code-adapter-common/src/${name}`]),
   ];
+  await stageAdapterCommon(root);
   await Promise.all(files.map(async ([source, relativeTarget]) => {
     const target = join(root, relativeTarget);
     await mkdir(dirname(target), { recursive: true });

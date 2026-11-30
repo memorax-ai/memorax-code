@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { basename, delimiter, dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { stageAdapterCommon } from "./support/stage-package-fixture.mjs";
 
 const packageRoot = dirname(dirname(fileURLToPath(import.meta.url)));
 
@@ -148,23 +149,7 @@ async function createFixture(t) {
     await mkdir(dirname(target), { recursive: true });
     await cp(join(packageRoot, relativePath), target);
   }));
-  const commonRoot = join(packageRoot, "..", "..", "ts", "memorax-code-adapter-common", "src");
-  await Promise.all([
-    "clients/client-descriptors.mjs",
-    "clients/codebuddy-command.mjs",
-    "package-command.mjs",
-    "windows-cli-invocation.mjs",
-    "config-utils.mjs", "diagnostic-record.mjs", "deployment-failure.mjs",
-    "automatic-update-state.mjs",
-    "runtime-record.mjs",
-    "windows-directory-retry.mjs",
-    "package-recovery.mjs",
-    "setup-completion.mjs",
-  ].map(async (relativePath) => {
-    const target = join(root, "lib", "memorax-code-adapter-common", "src", relativePath);
-    await mkdir(dirname(target), { recursive: true });
-    await cp(join(commonRoot, relativePath), target);
-  }));
+  await stageAdapterCommon(root);
   await Promise.all(["trae", "cursor", "qoder"].map(async (client) => {
     const adapterPaths = join(`memorax-code-${client}-adapter`, "src", "adapter-paths.mjs");
     const target = join(root, "lib", adapterPaths);

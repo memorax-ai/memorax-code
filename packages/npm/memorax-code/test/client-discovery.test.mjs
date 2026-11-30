@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { stageAdapterCommon } from "./support/stage-package-fixture.mjs";
 
 const packageRoot = dirname(dirname(fileURLToPath(import.meta.url)));
 const tsRoot = join(packageRoot, "..", "..", "ts");
@@ -16,15 +17,12 @@ async function fixture(t) {
     ...["client-discovery", "resolve-claude-command", "resolve-codebuddy-command", "resolve-codex-command",
       "vscode-extension-command", "windows-cli-invocation"]
       .map((name) => [join(packageRoot, "lib", `${name}.mjs`), join("lib", `${name}.mjs`)]),
-    ...["clients/codebuddy-command.mjs", "package-command.mjs", "windows-cli-invocation.mjs"].map((name) => [
-      join(tsRoot, "memorax-code-adapter-common", "src", name),
-      join("lib", "memorax-code-adapter-common", "src", name),
-    ]),
     ...["trae", "cursor", "qoder"].map((client) => [
       join(tsRoot, `memorax-code-${client}-adapter`, "src", "adapter-paths.mjs"),
       join("lib", `memorax-code-${client}-adapter`, "src", "adapter-paths.mjs"),
     ]),
   ];
+  await stageAdapterCommon(root);
   await Promise.all(files.map(async ([source, relativeTarget]) => {
     const target = join(root, relativeTarget);
     await mkdir(dirname(target), { recursive: true });

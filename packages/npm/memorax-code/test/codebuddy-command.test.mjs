@@ -4,16 +4,14 @@ import { join, win32 } from "node:path";
 import { tmpdir } from "node:os";
 import test, { after } from "node:test";
 import { pathToFileURL } from "node:url";
+import { stageAdapterCommon } from "./support/stage-package-fixture.mjs";
 
 const packageRoot = await mkdtemp(join(tmpdir(), "memorax-codebuddy-resolver-"));
 after(() => rm(packageRoot, { recursive: true, force: true }));
-const commonRoot = join(packageRoot, "memorax-code-adapter-common", "src");
-await mkdir(join(commonRoot, "clients"), { recursive: true });
+const libRoot = join(packageRoot, "lib");
+const commonRoot = await stageAdapterCommon(packageRoot);
 for (const name of ["resolve-codebuddy-command.mjs", "vscode-extension-command.mjs"]) {
-  await copyFile(new URL(`../lib/${name}`, import.meta.url), join(packageRoot, name));
-}
-for (const name of ["clients/codebuddy-command.mjs", "package-command.mjs"]) {
-  await copyFile(new URL(`../../../ts/memorax-code-adapter-common/src/${name}`, import.meta.url), join(commonRoot, name));
+  await copyFile(new URL(`../lib/${name}`, import.meta.url), join(libRoot, name));
 }
 const {
   defaultCodeBuddyHome,
@@ -23,7 +21,7 @@ const {
   ensureCodeBuddyCommandEnv,
   ensureWorkBuddyCommandEnv,
 } = await import(
-  pathToFileURL(join(packageRoot, "resolve-codebuddy-command.mjs")).href
+  pathToFileURL(join(libRoot, "resolve-codebuddy-command.mjs")).href
 );
 const common = await import(pathToFileURL(join(commonRoot, "clients", "codebuddy-command.mjs")).href);
 
@@ -102,9 +100,9 @@ test("CodeBuddy resolver loads checkout sources and requires a complete material
   const lib = join(packages, "npm", "memorax-code", "lib");
   const checkoutCommon = join(packages, "ts", "memorax-code-adapter-common");
   await mkdir(lib, { recursive: true });
-  await cp(join(packageRoot, "memorax-code-adapter-common"), checkoutCommon, { recursive: true });
+  await cp(join(libRoot, "memorax-code-adapter-common"), checkoutCommon, { recursive: true });
   for (const name of ["resolve-codebuddy-command.mjs", "vscode-extension-command.mjs"]) {
-    await copyFile(join(packageRoot, name), join(lib, name));
+    await copyFile(join(libRoot, name), join(lib, name));
   }
   const resolver = pathToFileURL(join(lib, "resolve-codebuddy-command.mjs"));
   const source = await import(pathToFileURL(join(checkoutCommon, "src", "clients", "codebuddy-command.mjs")));

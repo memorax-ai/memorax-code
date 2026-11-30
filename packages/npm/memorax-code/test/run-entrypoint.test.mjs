@@ -5,21 +5,18 @@ import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { after, test } from "node:test";
 import { pathToFileURL } from "node:url";
+import { stageAdapterCommon } from "./support/stage-package-fixture.mjs";
 
 const fixtureRoot = await mkdtemp(join(tmpdir(), "memorax-code-entrypoint-module-"));
 after(() => rm(fixtureRoot, { recursive: true, force: true }));
 const libRoot = join(fixtureRoot, "lib");
-const commonRoot = join(libRoot, "memorax-code-adapter-common", "src");
-await mkdir(join(commonRoot, "clients"), { recursive: true });
+await stageAdapterCommon(fixtureRoot);
 for (const name of [
   "run-entrypoint", "node-version", "npm-invocation", "resolve-claude-command",
   "resolve-codex-command", "resolve-codebuddy-command", "vscode-extension-command",
   "windows-cli-invocation",
 ]) {
   await copyFile(new URL(`../lib/${name}.mjs`, import.meta.url), join(libRoot, `${name}.mjs`));
-}
-for (const name of ["clients/client-descriptors.mjs", "clients/codebuddy-command.mjs", "package-command.mjs", "windows-cli-invocation.mjs"]) {
-  await copyFile(new URL(`../../../ts/memorax-code-adapter-common/src/${name}`, import.meta.url), join(commonRoot, name));
 }
 const {
   ensureClaudeMarketplaceEnv,

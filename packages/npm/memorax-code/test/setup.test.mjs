@@ -9,12 +9,9 @@ import test from "node:test";
 import { parse } from "../../../ts/memorax-code-backend/node_modules/smol-toml/dist/index.js";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { commandOnPath } from "../lib/vscode-extension-command.mjs";
+import { stageAdapterCommon } from "./support/stage-package-fixture.mjs";
 
 const setupPath = fileURLToPath(new URL("../bin/memorax-code-setup.mjs", import.meta.url));
-const adapterCommonSourceRoot = fileURLToPath(new URL(
-  "../../../ts/memorax-code-adapter-common/src/",
-  import.meta.url,
-));
 const codexAdapterSourceRoot = fileURLToPath(new URL(
   "../../../ts/memorax-code-codex-adapter/",
   import.meta.url,
@@ -267,49 +264,7 @@ async function runSetup({ existingCache = false, explicitCache = false, codexReg
   ].join("\n"));
   await mkdir(nodeModulesDir, { recursive: true });
   await copyFile(setupPath, join(binDir, "memorax-code-setup.mjs"));
-  const adapterCommonDir = join(libDir, "memorax-code-adapter-common", "src");
-  await mkdir(adapterCommonDir, { recursive: true });
-  for (const file of [
-    "backend-connection.mjs",
-    "hooks/capture-cwd-hook.mjs",
-    "hooks/client-hook-launcher.mjs",
-    "clients/client-descriptors.mjs",
-    "clients/codebuddy-command.mjs",
-    "package-command.mjs",
-    "windows-cli-invocation.mjs",
-    "windows-directory-retry.mjs",
-    "file-tree-match.mjs",
-    "clients/codex-plugin-artifact.mjs",
-    "automatic-update-state.mjs",
-    "config-utils.mjs",
-    "diagnostic-record.mjs",
-    "deployment-failure.mjs",
-    "hooks/ensure-backend-runner.mjs",
-    "hooks/runtime-observation.mjs",
-    "hooks/hook-diagnostics.mjs",
-    "memorax-code-config-file.mjs",
-    "memorax-code-config-defaults.mjs",
-    "hooks/hook-runtime-generation.mjs",
-    "memorax-defaults.mjs",
-    "jev-config-defaults.mjs",
-    "hooks/memory-skill-reminder-hook.mjs",
-    "hooks/memory-skill-reminder-policy.mjs",
-    "repo-memory/repo-memory-auto-build.mjs",
-    "repo-memory/repo-memory-job-artifacts.mjs",
-    "repo-memory/repo-memory-job-marker.mjs",
-    "repo-memory/repo-memory-repository.mjs",
-    "repo-memory/repo-memory-shared-bundle.mjs",
-    "repo-memory/repo-memory-job-context.mjs",
-    "personal-memory/procedure-memory-context.mjs",
-    "personal-memory/user-profile-context.mjs",
-    "personal-memory/user-profile-parser.mjs",
-    "runtime-record.mjs",
-    "setup-completion.mjs",
-  ]) {
-    const target = join(adapterCommonDir, file);
-    await mkdir(dirname(target), { recursive: true });
-    await copyFile(join(adapterCommonSourceRoot, file), target);
-  }
+  const adapterCommonDir = await stageAdapterCommon(root);
   for (const file of ["src/config.mjs", "src/hook-manifest.mjs", "src/runtime-observation.mjs", ".codebuddy-plugin/plugin.json"]) {
     const target = join(libDir, "memorax-code-codebuddy-adapter", file);
     await mkdir(dirname(target), { recursive: true });
