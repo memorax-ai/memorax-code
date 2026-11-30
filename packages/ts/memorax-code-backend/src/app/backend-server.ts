@@ -115,12 +115,11 @@ function attachBackendShutdown(
   const backendServer = server as BackendServer;
   let shutdownPromise: Promise<void> | undefined;
   backendServer.shutdown = () => {
-    shutdownPromise ??= shutdownBackend(
+    return (shutdownPromise ??= shutdownBackend(
       backendServer,
       closeHttpServer,
       resources,
-    );
-    return shutdownPromise;
+    ));
   };
   backendServer.close = ((callback?: (err?: Error) => void) => {
     void backendServer.shutdown().then(

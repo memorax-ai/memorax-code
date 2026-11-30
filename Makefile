@@ -1,4 +1,4 @@
-.PHONY: test test-ts test-adapter-common test-shared-skill test-codex-adapter test-claude-adapter test-claude-e2e test-dsh-adapter test-dsh-e2e test-opencode-adapter test-opencode-e2e test-codebuddy-adapter test-codebuddy-e2e test-trae-adapter test-cursor-adapter test-qoder-adapter test-npm-package docs-check npm-package-build npm-package-check npm-publish-dry-run release-version-check clean
+.PHONY: lint test test-ts test-adapter-common test-shared-skill test-codex-adapter test-claude-adapter test-claude-e2e test-dsh-adapter test-dsh-e2e test-opencode-adapter test-opencode-e2e test-codebuddy-adapter test-codebuddy-e2e test-trae-adapter test-cursor-adapter test-qoder-adapter test-npm-package docs-check npm-package-build npm-package-check npm-publish-dry-run release-version-check clean
 
 NPM ?= npm
 
@@ -66,10 +66,18 @@ test-npm-package:
 	node --test packages/npm/memorax-code/test/*.test.mjs scripts/check-local-trace-only.test.mjs scripts/ci/dsh/*.test.mjs
 	node scripts/check-local-trace-only.mjs
 
+lint:
+	$(NPM) run build --prefix packages/ts/memorax-code-backend
+	node --test packages/ts/memorax-code-backend/test/architecture/floating-promises.test.mjs packages/ts/memorax-code-backend/test/architecture/source-boundaries.test.mjs
+	@if [ -x packages/ts/memorax-code-backend/node_modules/.bin/eslint ]; then \
+		packages/ts/memorax-code-backend/node_modules/.bin/eslint .; \
+	elif command -v eslint >/dev/null 2>&1; then eslint .; fi
+
 docs-check:
 	node --test scripts/check-docs.test.mjs
 	node scripts/check-docs.mjs
 	scripts/check-readme-sync.sh
+	@if command -v typos >/dev/null 2>&1; then typos; fi
 
 npm-package-build: release-version-check
 	scripts/build-npm-packages.sh

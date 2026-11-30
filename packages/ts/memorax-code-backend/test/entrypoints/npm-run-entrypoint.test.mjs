@@ -33,7 +33,7 @@ async function copyNpmEntrypointFixture() {
   );
   const commonRoot = join(packageRoot, "lib", "memorax-code-adapter-common", "src");
   await mkdir(join(commonRoot, "clients"), { recursive: true });
-  for (const name of ["clients/client-descriptors.mjs", "clients/codebuddy-command.mjs", "package-command.mjs", "windows-cli-invocation.mjs"]) {
+  for (const name of ["client-descriptors.mjs", "clients/client-descriptors.mjs", "clients/codebuddy-command.mjs", "package-command.mjs", "windows-cli-invocation.mjs"]) {
     await copyFile(
       join(repoRoot, "packages", "ts", "memorax-code-adapter-common", "src", name),
       join(commonRoot, name),

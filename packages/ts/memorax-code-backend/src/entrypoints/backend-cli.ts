@@ -127,21 +127,7 @@ export function runBackendCli(argv = process.argv): void {
     process.exit(1);
   }
   if (command === "status") {
-    let result: Promise<MemoraxCodeStatusReport>;
-    try {
-      const backendUrl = argValue(argv, "--backend-url")
-        ?? backendEnv("URL")
-        ?? backendServiceEndpoint(serviceOptions).url;
-      const backendToken = resolveBackendConnection({
-        memoraxCodeHome: serviceOptions.home,
-        backendUrl,
-        backendToken: argValue(argv, "--backend-token"),
-      }).token;
-      result = collectMemoraxCodeStatus(backendUrl, backendToken, serviceOptions, argv);
-    } catch (error) {
-      result = backendConnectionStatusFailure(error, serviceOptions);
-    }
-    result.then((status) => {
+    collectCliStatus(argv, serviceOptions).then((status) => {
       printStatusWithDiagnostics(status, serviceOptions, argv);
       process.exitCode = status.ok ? 0 : 1;
     }).catch((error) => {
@@ -239,6 +225,22 @@ export function runBackendCli(argv = process.argv): void {
       console.error(error instanceof Error ? error.message : String(error));
       process.exit(1);
     });
+  }
+}
+
+function collectCliStatus(argv: string[], serviceOptions: BackendServiceOptions): Promise<MemoraxCodeStatusReport> {
+  try {
+    const backendUrl = argValue(argv, "--backend-url")
+      ?? backendEnv("URL")
+      ?? backendServiceEndpoint(serviceOptions).url;
+    const backendToken = resolveBackendConnection({
+      memoraxCodeHome: serviceOptions.home,
+      backendUrl,
+      backendToken: argValue(argv, "--backend-token"),
+    }).token;
+    return collectMemoraxCodeStatus(backendUrl, backendToken, serviceOptions, argv);
+  } catch (error) {
+    return backendConnectionStatusFailure(error, serviceOptions);
   }
 }
 

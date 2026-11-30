@@ -10,7 +10,7 @@ const runtimeRoot = mkdtempSync(join(tmpdir(), "memorax-code-dsh-http-client-"))
 after(() => rmSync(runtimeRoot, { recursive: true, force: true }));
 mkdirSync(join(runtimeRoot, "src"));
 copyFileSync(new URL("../src/http-client.mjs", import.meta.url), join(runtimeRoot, "src", "http-client.mjs"));
-for (const file of ["backend-command.mjs", "clients/client-descriptors.mjs", "diagnostic-record.mjs", "hooks/hook-diagnostics.mjs"]) {
+for (const file of ["backend-command.mjs", "client-descriptors.mjs", "clients/client-descriptors.mjs", "diagnostic-record.mjs", "hooks/hook-diagnostics.mjs"]) {
   const target = join(runtimeRoot, "memorax-code-adapter-common", "src", file);
   mkdirSync(dirname(target), { recursive: true });
   copyFileSync(new URL(`../../memorax-code-adapter-common/src/${file}`, import.meta.url), target);

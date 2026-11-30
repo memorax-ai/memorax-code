@@ -160,8 +160,7 @@ export function createAutomaticMemoryWritebackRuntime(
       if (state.drainPromise) return state.drainPromise;
       state.accepting = false;
       state.writebackBuffer.flushAll("shutdown");
-      state.drainPromise = Promise.allSettled([...state.inFlight]).then(() => undefined);
-      return state.drainPromise;
+      return (state.drainPromise = Promise.allSettled([...state.inFlight]).then(() => undefined));
     },
     close() {
       state.accepting = false;

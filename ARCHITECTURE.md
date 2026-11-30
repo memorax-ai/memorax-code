@@ -1209,11 +1209,15 @@ multiple directories does not automatically belong in `shared`.
 | Contract | Location | Enforces | Inspect or update when |
 | --- | --- | --- | --- |
 | Backend source boundaries | `packages/ts/memorax-code-backend/test/architecture/source-boundaries.test.mjs` | Root facade allowlist, client runtime coverage, trace client order and membership, direct import restrictions, lifecycle delegation, and an acyclic relative-import graph | Adding a client or root surface, crossing capability boundaries, or changing a composition root |
+| Backend Promise handling | `packages/ts/memorax-code-backend/test/architecture/floating-promises.test.mjs` | TypeScript expression statements with thenable results await, explicitly discard, or handle rejection | Changing asynchronous Backend operations |
+| Adapter-common imports | `packages/ts/memorax-code-adapter-common/test/architecture-boundaries.test.mjs` | Shared primitives stay independent of individual client implementations, and adapter-common stays below the Backend and deployment adapters | Adding a module dependency in adapter-common |
 | Local-only trace boundary | `scripts/check-local-trace-only.mjs` and its tests | Existence of reviewed network sources, network-capable production modules, trace-core and diagnostic-storage isolation, unreviewed trace-aware outbound bridges, and staged artifact/symlink containment | Moving or adding network code, trace-aware outbound code, or staged paths |
 | Package shape | npm package tests and package-build/check scripts | Executable wrappers, staged runtime layout, canonical source mapping, compatibility paths, and artifact allowlists | Changing entrypoints, packaging sources, materialization, or layout |
 | Harness integration coverage | `packages/npm/memorax-code/test/harness-coverage.test.mjs` | Discovered adapter packages match Backend client directories; runtime trees and the canonical Skill have npm source mappings; `make test` reaches every adapter suite and the independent common and shared Skill suites | Adding a harness, changing adapter directory layout, source mapping, or test recipes |
 | Documentation contract | `scripts/check-docs.mjs` and its tests | Lifecycle client coverage in both READMEs, architecture and security guides, relative file targets, personal absolute paths, and shipped-document consistency | Adding a client or changing document/package layout |
 | Platform-specific consumers | Repository scripts and platform harnesses | Explicit test paths, test-name patterns, and platform lifecycle scenarios | Moving, splitting, or renaming tests or platform entrypoints |
+
+The native CI scope selector follows exact repository-relative or runner-relative path literals to determine which native matrices consume a changed file.
 
 The forbidden-import rules check direct imports. They scan every `trace`
 module and every `memory` module except `memory/service.ts` for imports of
@@ -1265,7 +1269,7 @@ and
 | Concern | Authority | Derived or non-authoritative views |
 | --- | --- | --- |
 | Client models, model-provider credentials, native tools, and model-provider traffic | The native client | Backend and adapters must not proxy or persist this authority |
-| CLI/config, Hook wire, trace and adapter state directory identities | `CLIENT_DESCRIPTORS` in `adapter-common/src/clients/client-descriptors.mjs` | Lifecycle reports, Hook diagnostics and writeback use the ID for their respective boundary |
+| CLI/config, Hook wire, trace and adapter state directory identities | `adapter-common/src/client-descriptors.mjs`, exposed through `src/clients/client-descriptors.mjs` as `CLIENT_DESCRIPTORS` | Lifecycle reports, Hook diagnostics and writeback use the ID for their respective boundary |
 | Jev semantic evaluation | Explicit Jev configuration and separate credential; caller-supplied normalized text | A probabilistic recommendation, never session, scope, completion, or permission authority |
 | Hook command identity | Versioned, client-qualified command plus validated required session/turn fields | Parsed HTTP request objects |
 | Automatic writeback content | The matching client and Turn's [native authority](#native-writeback-authority) | Hook or plugin text is not a fallback outside Trae's primary authority; trace, latest-Turn guesses, local database guesses, and another client's format are never fallbacks |
