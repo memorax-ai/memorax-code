@@ -24,6 +24,7 @@ const clients = [
   { id: "trae", name: "Trae", reportKey: "traeAdapter", skillKey: "traeSkills", hookKey: "traeHooks" },
   { id: "cursor", name: "Cursor", reportKey: "cursorAdapter", skillKey: "cursorSkills", hookKey: "cursorHooks" },
   { id: "qoder", name: "Qoder", reportKey: "qoderAdapter", skillKey: "qoderSkills", hookKey: "qoderHooks" },
+  { id: "antigravity", name: "Antigravity", reportKey: "antigravityAdapter", skillKey: "antigravitySkills", hookKey: "antigravityHooks" },
 ];
 
 function installedAdapter(client) {

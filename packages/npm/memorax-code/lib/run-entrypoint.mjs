@@ -157,6 +157,12 @@ export async function runQoderAdapterCli() {
   await import(pathToFileURL(entrypoint).href);
 }
 
+export async function runAntigravityAdapterCli() {
+  if (!ensureSupportedNodeRuntime()) return;
+  const entrypoint = join(packageRoot, "lib", "memorax-code-antigravity-adapter", "src", "cli.mjs");
+  await import(pathToFileURL(entrypoint).href);
+}
+
 function ensureSupportedNodeRuntime() {
   const message = unsupportedNodeVersionMessage();
   if (!message) return true;

@@ -82,7 +82,7 @@ export function resolveRemovalOptions(options: ClientPluginRemovalOptions): Reso
 export function recordedRemovalHome(
   options: ResolvedRemovalOptions,
   client: ClientDescriptor["id"],
-  field: "codexHome" | "claudeHome" | "dshHome" | "openCodeConfigDir" | "traeHome" | "cursorHome" | "qoderHome",
+  field: "codexHome" | "claudeHome" | "dshHome" | "openCodeConfigDir" | "traeHome" | "cursorHome" | "qoderHome" | "antigravityHome",
 ): string | undefined {
   if (options[field] !== undefined) return options[field] || undefined;
   const { adapterStateDir } = CLIENT_DESCRIPTORS.find(({ id }) => id === client)!;

@@ -76,7 +76,7 @@ async function main() {
       ["--expose-internals", "--import", fence, runner, "init", desktop.runtimeDir, join(root, "profile-init.json")],
       { env: { ...env, ELECTRON_RUN_AS_NODE: "1" } });
     await writeFile(join(paths.state, "config.toml"), ["[clients]",
-      ...["codex", "claude", "dsh", "opencode", "codebuddy", "workbuddy", "trae", "cursor"].map((client) => `${client} = ${client === "dsh"}`),
+      ...["codex", "claude", "dsh", "opencode", "codebuddy", "workbuddy", "trae", "cursor", "antigravity"].map((client) => `${client} = ${client === "dsh"}`),
       "[jev]", "enabled = false", ""].join("\n"));
     await stage("install-packages", npm, ["install", "-g", "--prefix", paths.prefix, tarball,
       `@deepseek-ai/dsh-llm-mock-server@${version}`, "--omit=optional", "--foreground-scripts", "--loglevel", "warn"], { timeout: 180_000 });

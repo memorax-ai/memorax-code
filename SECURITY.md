@@ -1,7 +1,7 @@
 # Security Policy
 
 MemoraX Code is a local-first integration for Codex, Claude Code,
-CodeBuddy/WorkBuddy, DeepSeek Harness (DSH), OpenCode, Trae, Cursor, and Qoder.
+CodeBuddy/WorkBuddy, DeepSeek Harness (DSH), OpenCode, Trae, Cursor, Qoder, and Antigravity.
 The Backend supports optional external binding and contacts MemoraX for cloud-backed memory. Security reports should
 distinguish the local Backend, client-owned provider traffic, MemoraX
 memory traffic, and the optional Jev evaluation provider.
@@ -30,7 +30,7 @@ Please allow time for triage and remediation before public disclosure.
 ### Client and local Backend
 
 - Codex, Claude Code, CodeBuddy/WorkBuddy, DeepSeek Harness, OpenCode, Trae,
-  Cursor, and Qoder own provider credentials, models, native tools, and
+  Cursor, Qoder, and Antigravity own provider credentials, models, native tools, and
   provider traffic. MemoraX Code does not proxy
   model-provider traffic and does not need client provider credentials. The
   optional Jev evaluation adapter uses its own explicit configuration and key;
@@ -92,6 +92,15 @@ Please allow time for triage and remediation before public disclosure.
 - The managed CodeBuddy/WorkBuddy plugin reads native JSONL transcripts from the
   client-owned project history and sends only normalized turn data required for
   correlation, trace, or writeback.
+- Antigravity's app, IDE, and CLI share a customization root. Setup owns only
+  the named `memorax-code` Hook bundle, Skill, and subagent; it neither reads
+  nor writes the language server's `config.json`. No `PreToolUse` Hook is
+  installed: command approval remains with Antigravity. A completed turn uses
+  the matched explicit user step and final model text in native transcript
+  JSONL. Truncated content requires a matching full record. Symlinked files
+  or log directories, unstable reads, cancellation, tool calls, and private
+  thinking cannot supply writeback content. Quota notices use the user-only
+  Markdown channel, separate from model context.
 - The Cursor adapter manages only its marked native user Hooks and shared Skill
   under `CURSOR_HOME` (default `~/.cursor`), independently of Claude Code. It
   preserves unrelated configuration and Cursor's third-party integration switch.
@@ -176,16 +185,17 @@ Repo Memory runners use the following native execution permissions:
 | Trae | No automatic background runner |
 | Cursor | Native `Task` dispatches the managed `memorax-repo-memory` background subagent, inherits the parent model, and uses Cursor's normal tool permissions |
 | Qoder | Native `Agent` dispatches the managed `memorax-repo-memory` subagent with `run_in_background: true` under Qoder's normal tool permissions |
+| Antigravity | Native `invoke_subagent` dispatches `memorax-repo-memory` with `read_file`, `edit_file`, `write_file`, and `run_command` under the client's tool permissions |
 
 Run these jobs only against trusted source in an appropriately trusted local
 environment. Worker timeouts and repository validation bound lifecycle and
 identity; they do not restrict filesystem or tool access to that repository.
 
-Cursor and Qoder require the subagent to claim a single-use delegation ticket
-before authoring. Before starting a job or granting a claim, both deployed
+Cursor, Qoder, and Antigravity require the subagent to claim a single-use delegation ticket
+before authoring. Before starting a job or granting a claim, their deployed
 helpers verify that the installed agent definition and its runtime-generation
 copy have the same SHA-256 digest. They also verify the enabled adapter's
-recorded digest, which is required for Qoder and optional in legacy Cursor
+recorded digest, which is required for Qoder and Antigravity and optional in legacy Cursor
 state. To finish, the subagent must present its claim token while
 the lease is valid. The coordinator checks job ownership, the snapshot commit,
 the generated bundle, and the commit recorded in its profile. A model summary
@@ -237,7 +247,7 @@ memory. Automatic writeback may include selected user instructions and the
 matching final assistant response from an exact Codex rollout, Claude Code or
 CodeBuddy/WorkBuddy transcript, DSH persisted Session Event Log interval,
 OpenCode SDK session-message Turn, Cursor's correlated native SQLite turn and
-steps, Qoder's native JSONL transcript, or Trae's validated Hook pair. Qoder
+steps, Qoder's or Antigravity's native JSONL transcript, or Trae's validated Hook pair. Qoder
 matches the human request by `uuid` and `requestSetId`, follows its
 `parentUuid` branch, and selects the final assistant `end_turn`. Writeback does not
 send the retained trace file, raw transcript path, raw DSH interval, SDK
@@ -380,7 +390,7 @@ sharing, especially if edited by another local process. Current status and raw
 Backend logs can include additional local information and require separate review.
 
 Local trace capture is enabled by default for Codex, Claude Code, CodeBuddy/WorkBuddy,
-DSH, OpenCode, Trae, Cursor, and Qoder.
+DSH, OpenCode, Trae, Cursor, Qoder, and Antigravity.
 Depending on the enabled client capabilities, traces may include prompts,
 responses, recalled memory, writeback content, reminder text, and local paths.
 Trace files stay under `MEMORAX_CODE_HOME`. The shipped package has no trace

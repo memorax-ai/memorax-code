@@ -131,6 +131,16 @@ test("setup propagates an explicit home to the setup process", async () => {
   }
 });
 
+test("setup uses the default home for a blank MEMORAX_CODE_HOME", async (t) => {
+  const fixture = await createPackageFixture();
+  t.after(fixture.cleanup);
+  const result = runCli(fixture, ["setup"], { assumeInteractive: true,
+    cwd: fixture.root, extraEnv: { MEMORAX_CODE_HOME: "  ", USERPROFILE: fixture.home } });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal((await readJsonLines(fixture.setupLogPath))[0].home, join(fixture.home, ".memorax-code"));
+  assert.equal(await pathExists(join(fixture.root, "  ")), false);
+});
+
 test("setup reports a blocked lock release and retains any preceding setup authority failure", async () => {
   const fixture = await createPackageFixture();
   const entrypoint = join(fixture.root, "entrypoint-tty.mjs");
@@ -521,7 +531,7 @@ test("installed entrypoints probe only the commands needed by their Backend role
     ["memorax-code", ["logs", "--diagnostics"], []],
     ["memorax-code", ["logs", "--id=example"], []],
     ["memorax-code", ["start", "--clients", "cursor"], ["npm"]],
-    ["memorax-code", ["restart", "--clients=qoder,trae"], ["npm"]],
+    ["memorax-code", ["restart", "--clients=qoder,trae,antigravity"], ["npm"]],
     ["memorax-code", ["stop", "--clients", "none"], ["npm"]],
     ["memorax-code", ["status", "--clients", "claude"], ["claude", "npm"]],
     ["memorax-code", ["uninstall", "--clients= WorkBuddy,codebuddy, ,WORKBUDDY "], ["codebuddy", "workbuddy", "npm"]],
@@ -586,7 +596,7 @@ test("start and restart stage a pending Hook generation for the effective client
   for (const [args, stage, defer] of [
     [["start", "--clients", "none"], false],
     [["restart", "--clients=cursor"], false],
-    [["start", "--clients", "opencode,qoder,trae"], false],
+    [["start", "--clients", "opencode,qoder,trae,antigravity"], false],
     [["start", "--clients=codex,cursor"], true],
     [["restart", "--clients", "claude"], true],
     [["start", "--clients", "all"], true],

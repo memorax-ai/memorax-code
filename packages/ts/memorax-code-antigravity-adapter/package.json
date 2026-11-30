@@ -1,0 +1,13 @@
+{
+  "name": "@memorax/memorax-code-antigravity-adapter",
+  "version": "0.1.24",
+  "private": true,
+  "type": "module",
+  "description": "Antigravity Hook adapter for MemoraX Code memory services.",
+  "bin": {
+    "memorax-code-antigravity": "src/cli.mjs"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  }
+}

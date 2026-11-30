@@ -40,7 +40,7 @@ test("automatic update activates a newly installed client inside the registry wi
   // Claude is the only undecided client, so other local installs cannot affect the result.
   await writeFile(join(fixture.memoraxCodeHome, "config.toml"), [
     "[clients]", "codex = true", "opencode = false", "codebuddy = false", "workbuddy = false",
-    "trae = false", "cursor = false", "qoder = false", "",
+    "trae = false", "cursor = false", "qoder = false", "antigravity = false", "",
   ].join("\n"));
   const statePath = join(fixture.memoraxCodeHome, "runtime", "install", "automatic-update.json");
   await mkdir(dirname(statePath), { recursive: true });
@@ -151,7 +151,7 @@ async function createFixture(t, homeName = "memorax-code-home") {
     await cp(join(packageRoot, relativePath), target);
   }));
   await stageAdapterCommon(root);
-  await Promise.all(["trae", "cursor", "qoder"].map(async (client) => {
+  await Promise.all(["trae", "cursor", "qoder", "antigravity"].map(async (client) => {
     const adapterPaths = join(`memorax-code-${client}-adapter`, "src", "adapter-paths.mjs");
     const target = join(root, "lib", adapterPaths);
     await mkdir(dirname(target), { recursive: true });

@@ -17,6 +17,7 @@ export type TraceContextOrigin =
   | "trae-hook-body"
   | "cursor-hook-body"
   | "qoder-hook-body"
+  | "antigravity-hook-body"
   | "current-turn-file"
   | "manual";
 export type TraceClient = ClientDescriptor["traceClientId"];
@@ -171,17 +172,30 @@ export function traceContextFromQoderHookBody(
   body: unknown,
   capturedAt = new Date().toISOString(),
 ): TraceContext | undefined {
-  if (!isRecord(body) || body.client !== "qoder") return undefined;
+  return traceContextFromTranscriptHook("qoder", body, capturedAt);
+}
+
+export function traceContextFromAntigravityHookBody(
+  body: unknown,
+  capturedAt = new Date().toISOString(),
+): TraceContext | undefined {
+  return traceContextFromTranscriptHook("antigravity", body, capturedAt);
+}
+
+function traceContextFromTranscriptHook(
+  client: "qoder" | "antigravity", body: unknown, capturedAt: string,
+): TraceContext | undefined {
+  if (!isRecord(body) || body.client !== client) return undefined;
   const sessionId = stringField(body, "sessionId");
   const turnId = stringField(body, "turnId");
   if (!sessionId || !turnId) return undefined;
   const cwd = pathField(body, "cwd");
   return pruneTraceContext({
-    schemaVersion: "1", client: "qoder", sessionId, turnId,
+    schemaVersion: "1", client, sessionId, turnId,
     transcriptPath: pathField(body, "transcriptPath"),
     cwd, memoryProject: resolveMemoryProject(cwd),
     workspaceKind: stringField(body, "workspaceKind"),
-    contextOrigin: "qoder-hook-body", capturedAt,
+    contextOrigin: `${client}-hook-body`, capturedAt,
   });
 }
 
@@ -234,6 +248,7 @@ export const TRACE_HOOK_BODY_PARSERS = {
   trae: traceContextFromTraeHookBody,
   cursor: traceContextFromCursorHookBody,
   qoder: traceContextFromQoderHookBody,
+  antigravity: traceContextFromAntigravityHookBody,
 } satisfies Record<Exclude<TraceClient, "dsh">, typeof traceContextFromCodexHookBody>;
 
 export function traceContextFromCurrentTurnRecord(
@@ -247,7 +262,7 @@ export function traceContextFromCurrentTurnRecord(
   if (!capturedAt || !Number.isFinite(Date.parse(capturedAt))) return undefined;
   const client = stringField(trace, "client");
   if (!isTraceClient(client)) return undefined;
-  const readPathField = (client === "cursor" || client === "qoder") ? pathField : stringField;
+  const readPathField = (client === "cursor" || client === "qoder" || client === "antigravity") ? pathField : stringField;
   const cwd = readPathField(trace, "cwd");
   return pruneTraceContext({
     schemaVersion: "1",

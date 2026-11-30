@@ -6,6 +6,13 @@ behavior.
 
 ## Unreleased
 
+### Added
+
+- Added Antigravity integration for the app, IDE, and `agy`: shared Skill
+  Search/Add, turn reminders, automatic writeback from completed native
+  transcripts, and supervised Repo Memory jobs. See
+  [Antigravity configuration](docs/configuration.md#antigravity-integration-paths).
+
 ## [0.1.24] - 2026-11-24
 
 ### Changed

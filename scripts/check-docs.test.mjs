@@ -192,7 +192,7 @@ test("README sync falls back when automatic origin/main is unrelated", async (t)
   assert.match(result.stdout, /README language sync check passed/);
 });
 
-const clientList = "Codex, Claude Code, DSH, OpenCode, CodeBuddy/WorkBuddy, Trae, Cursor, Qoder";
+const clientList = "Codex, Claude Code, DSH, OpenCode, CodeBuddy/WorkBuddy, Trae, Cursor, Qoder, Antigravity";
 
 async function fixture(t) {
   const root = await mkdtemp(join(tmpdir(), "memorax-code-docs-check-"));

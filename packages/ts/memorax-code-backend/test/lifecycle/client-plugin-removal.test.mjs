@@ -10,6 +10,7 @@ import { CLIENT_DESCRIPTORS } from "../../../memorax-code-adapter-common/src/cli
 import { prepareClientPluginRemovalCleanup } from "../../dist/lifecycle/client-plugin-removal.js";
 import { enableTraeAdapter } from "../../../memorax-code-trae-adapter/src/config.mjs";
 import { enableCursorAdapter } from "../../../memorax-code-cursor-adapter/src/config.mjs";
+import { enableAntigravityAdapter } from "../../../memorax-code-antigravity-adapter/src/config.mjs";
 import { enableQoderAdapter } from "../../../memorax-code-qoder-adapter/src/config.mjs";
 
 // Give every staged module its own ESM identity. Removing this private package
@@ -75,6 +76,7 @@ test("package-removal cleanup is prepared before shutdown and removes all client
   const traeHome = join(home, "trae-home");
   const cursorHome = join(home, "cursor-home");
   const qoderHome = join(home, "qoder-home");
+  const antigravityHome = join(home, "antigravity-home");
   const qoderSettings = join(qoderHome, "settings.json");
   const qoderSkill = join(qoderHome, "skills", "memorax-code");
   const cursorHooks = join(cursorHome, "hooks.json");
@@ -189,6 +191,10 @@ writeFileSync(path, JSON.stringify(manifest, null, 2) + "\\n");
     const userQoderSettings = { model: "user-owned-model", hooks: { UserPromptSubmit: [{ hooks: [{ type: "command", command: "user-owned-qoder-hook" }] }] } };
     await writeFile(qoderSettings, JSON.stringify(userQoderSettings));
     assert.equal((await enableQoderAdapter({ memoraxCodeHome, qoderHome })).enabled, true);
+    const userBundle = { "user-owned": { enabled: true, Stop: [{ type: "command", command: "user-hook" }] } };
+    await mkdir(antigravityHome);
+    await writeFile(join(antigravityHome, "hooks.json"), JSON.stringify(userBundle));
+    assert.equal((await enableAntigravityAdapter({ memoraxCodeHome, antigravityHome })).enabled, true);
 
     const cleanup = await prepare({
       memoraxCodeHome,
@@ -227,6 +233,10 @@ writeFileSync(path, JSON.stringify(manifest, null, 2) + "\\n");
     assert.equal(report.traePlugin?.ok, true);
     assert.equal(report.cursorPlugin?.ok, true);
     assert.equal(report.qoderPlugin?.ok, true);
+    assert.equal(report.antigravityPlugin?.ok, true);
+    await assert.rejects(stat(join(antigravityHome, "skills", "memorax-code")), /ENOENT/);
+    await assert.rejects(stat(join(antigravityHome, "agents", "memorax-repo-memory.md")), /ENOENT/);
+    assert.deepEqual(JSON.parse(await readFile(join(antigravityHome, "hooks.json"), "utf8")), userBundle);
     await assert.rejects(stat(qoderSkill), /ENOENT/);
     assert.deepEqual(JSON.parse(await readFile(qoderSettings, "utf8")), userQoderSettings);
     await assert.rejects(stat(codexPluginManifest), /ENOENT/);
@@ -289,7 +299,7 @@ for (const [id, modulePath, action] of [
       dshHome: join(home, "dsh"), dshCommand: join(home, "missing-dsh"),
       openCodeConfigDir: join(home, "opencode"), codeBuddyHome: join(home, "codebuddy"),
       workBuddyHome: join(home, "workbuddy"), traeHome: join(home, "trae"),
-      cursorHome: join(home, "cursor"), qoderHome: join(home, "qoder"),
+      cursorHome: join(home, "cursor"), qoderHome: join(home, "qoder"), antigravityHome: join(home, "antigravity"),
     });
     await rm(staged.lib, { recursive: true });
     const report = await cleanup();
@@ -334,7 +344,7 @@ test("package removal cleans up Cursor without requiring another client installa
     await writeFile(join(cursorHome, "hooks.json"), JSON.stringify({ version: 1, hooks: { stop: [{ command: "keep-user-hook" }] } }));
     assert.equal((await enableCursorAdapter({ memoraxCodeHome, cursorHome })).ok, true);
     const cleanup = await prepareClientPluginRemovalCleanup({
-      memoraxCodeHome, homeDir: home,
+      memoraxCodeHome, homeDir: home, antigravityHome: join(home, "antigravity"),
       codexHome: join(home, "codex"), claudeHome: join(home, "claude"),
       dshHome: join(home, "dsh"), openCodeConfigDir: join(home, "opencode"),
       codeBuddyHome: join(home, "codebuddy"), workBuddyHome: join(home, "workbuddy"), traeHome: join(home, "trae"),
@@ -360,7 +370,7 @@ test("package removal cleans up Qoder without requiring another client installat
     await writeFile(join(qoderHome, "settings.json"), JSON.stringify({ hooks: { UserPromptSubmit: [{ hooks: [{ type: "command", command: "keep-user-hook" }] }] } }));
     assert.equal((await enableQoderAdapter({ memoraxCodeHome, qoderHome })).ok, true);
     const cleanup = await prepareClientPluginRemovalCleanup({
-      memoraxCodeHome, homeDir: home,
+      memoraxCodeHome, homeDir: home, antigravityHome: join(home, "antigravity"),
       codexHome: join(home, "codex"), claudeHome: join(home, "claude"),
       dshHome: join(home, "dsh"), openCodeConfigDir: join(home, "opencode"),
       codeBuddyHome: join(home, "codebuddy"), workBuddyHome: join(home, "workbuddy"), traeHome: join(home, "trae"), cursorHome: join(home, "cursor"),

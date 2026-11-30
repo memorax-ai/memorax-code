@@ -14,6 +14,7 @@ memorax-code-codebuddy status --json
 memorax-code-trae status --json
 memorax-code-cursor status --json
 memorax-code-qoder status --json
+memorax-code-antigravity status --json
 memorax-code logs
 ```
 
@@ -24,10 +25,10 @@ same command once with `memorax-cli.cmd`, preserving its arguments and working
 directory. Do not run `Set-ExecutionPolicy` for MemoraX commands.
 
 `memorax-code status` checks the Backend and selected client integrations,
-including DSH, OpenCode, CodeBuddy/WorkBuddy, Trae, Cursor, and Qoder. `memorax-cli status`
+including DSH, OpenCode, CodeBuddy/WorkBuddy, Trae, Cursor, Qoder, and Antigravity. `memorax-cli status`
 checks credentials, scope, and memory switches without printing secrets.
 Codex, Claude Code, and OpenCode provide client-specific `doctor` commands;
-CodeBuddy/WorkBuddy, Trae, Cursor, and Qoder provide adapter status commands, and DSH uses the
+CodeBuddy/WorkBuddy, Trae, Cursor, Qoder, and Antigravity provide adapter status commands, and DSH uses the
 shared lifecycle status.
 
 Lifecycle summaries include every selected client. A configured integration
@@ -531,7 +532,7 @@ is emitted when the corresponding remaining quota reaches 10% or less and
 again at 0%; raw quota counts are not shown.
 
 Automatic quota reminders are currently supported in Codex, Claude Code,
-CodeBuddy/WorkBuddy, OpenCode, and Trae. DeepSeek Harness does not currently
+CodeBuddy/WorkBuddy, OpenCode, Trae, and Antigravity. DeepSeek Harness does not currently
 surface these reminders.
 
 A guest reminder displays the complete Mark ID when the ready local trial
@@ -800,6 +801,29 @@ Start an ordinary prompt to establish fresh authority, or explicitly save a
 selected lesson through the Skill. See
 [Cursor configuration](configuration.md#cursor-integration-paths).
 
+## Antigravity Hooks or writeback is inactive
+
+Run `memorax-code-antigravity status --json` with the same
+[`--antigravity-home` or environment](configuration.md#antigravity-integration-paths)
+as setup. If the Hooks are configured but unobserved, restart the app, IDE, or
+`agy` and send a prompt in a new conversation. A resumed conversation can also
+observe the installed generation on its next explicit prompt.
+
+For `hooks_conflict`, inspect the **named** `memorax-code` entry in
+`hooks.json`: an unmanaged handler prevents replacement. Back up and rename
+your own entry before rerunning setup. Resolve `skill_conflict` or
+`agent_conflict` the same way at the path shown by status. For invalid JSON,
+repair `hooks.json` without removing other named bundles. Leave
+`config.json` to Antigravity.
+
+If Hooks ran but automatic Add did not, check that the turn ended normally
+with a final text answer. A cancellation, error, tool-only response, or
+subagent invocation is not a completed user turn. For a missing or truncated
+native record, check the client's access to its log directory and the sibling
+`transcript_full.jsonl`. A symlink, a mismatched conversation or step, or a
+file over 32 MiB cannot supply writeback content. Do not copy the transcript
+into a support report.
+
 ## Qoder Hooks or Skill is inactive
 
 ```bash
@@ -1020,9 +1044,9 @@ worktrees share the remote repository identity; ordinary non-Git workspaces use
 the normalized folder name. Recognized default chat directories share
 `General`. Resolution never falls back to the bare base user ID.
 
-A live Codex, Claude Code, DSH, OpenCode, or Cursor session remains pinned to
+A live Codex, Claude Code, DSH, OpenCode, Cursor, or Antigravity session remains pinned to
 the repository or local workspace resolved at the start of the session. A
-Cursor no-folder session remains in its projectless `General` scope. Starting
+no-folder Cursor or Antigravity session remains in its projectless `General` scope. Starting
 the client from a parent workspace and then entering a nested Git repository
 does not rebind the session. The only in-session scope upgrade is from a direct
 `.git` directory whose internal metadata was malformed or incomplete to a
@@ -1048,9 +1072,9 @@ session from the target repository or local workspace and verify that its
 `.git` metadata is readable and valid. These failures stop Search or Add before
 any request is sent to MemoraX.
 
-Recognized default chat directories or contexts in Codex, WorkBuddy, OpenCode, and Cursor
-intentionally share `General` under the same Base User ID. Cursor's no-folder
-conversation is the projectless form of this scope. Check the
+Recognized default chat directories or contexts in Codex, WorkBuddy, OpenCode,
+Cursor, Qoder, and Antigravity share `General` under the same Base User ID.
+A no-folder conversation in Cursor or Antigravity uses this scope. Check the
 [directory rules](configuration.md#memory-scope) if the scope is unexpected;
 ordinary selected directories and verified Git repositories keep their normal
 scope. Existing memories under `Codex-General` or the previous default-folder

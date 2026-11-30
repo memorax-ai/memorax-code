@@ -21,7 +21,7 @@ import {
 } from "../lib/memorax-code-adapter-common/src/memorax-defaults.mjs";
 import { resolveCodeBuddyClientSelection } from "../lib/memorax-code-codebuddy-adapter/src/config.mjs";
 import { readSetupCompletionRecord, writeSetupCompletionRecord } from "../lib/memorax-code-adapter-common/src/setup-completion.mjs";
-import { readJsonRuntimeRecord, writePrivateJsonRecord } from "../lib/memorax-code-adapter-common/src/runtime-record.mjs";
+import { nonBlankPath, readJsonRuntimeRecord, writePrivateJsonRecord } from "../lib/memorax-code-adapter-common/src/runtime-record.mjs";
 import {
   activatePackagedClientHookRuntime,
   stagePackagedClientHookRuntime,
@@ -47,6 +47,10 @@ import {
   defaultQoderHome,
   qoderInstallationDetected,
 } from "../lib/memorax-code-qoder-adapter/src/adapter-paths.mjs";
+import {
+  defaultAntigravityHome,
+  antigravityInstallationDetected,
+} from "../lib/memorax-code-antigravity-adapter/src/adapter-paths.mjs";
 import {
   LIFECYCLE_CLIENT_IDS,
   SETUP_CLIENTS,
@@ -95,6 +99,7 @@ const skipWorkBuddyAdapterInstall = truthyEnv(process.env.MEMORAX_CODE_SKIP_WORK
 const skipTraeAdapterInstall = truthyEnv(process.env.MEMORAX_CODE_SKIP_TRAE_ADAPTER_INSTALL);
 const skipCursorAdapterInstall = truthyEnv(process.env.MEMORAX_CODE_SKIP_CURSOR_ADAPTER_INSTALL);
 const skipQoderAdapterInstall = truthyEnv(process.env.MEMORAX_CODE_SKIP_QODER_ADAPTER_INSTALL);
+const skipAntigravityAdapterInstall = truthyEnv(process.env.MEMORAX_CODE_SKIP_ANTIGRAVITY_ADAPTER_INSTALL);
 const updateMode = truthyEnv(process.env.MEMORAX_CODE_SETUP_UPDATE);
 const reuseRestoredBackend = updateMode && truthyEnv(process.env.MEMORAX_CODE_SETUP_REUSE_RESTORED_BACKEND);
 const automaticUpdateMode = truthyEnv(process.env.MEMORAX_CODE_SETUP_AUTOMATIC_UPDATE);
@@ -230,6 +235,11 @@ const qoderPreflight = requestedClients.includes("qoder") && !skipQoderAdapterIn
       integrationSelected: !existingSetup || previousClients.includes("qoder"),
     })
   : { ok: true };
+const antigravityPreflight = requestedClients.includes("antigravity") && !skipAntigravityAdapterInstall
+  ? runAntigravityPreflight({
+      integrationSelected: !existingSetup || previousClients.includes("antigravity"),
+    })
+  : { ok: true };
 const failedBuddyClients = [
   ["codebuddy", codebuddyPreflight],
   ["workbuddy", workbuddyPreflight],
@@ -248,7 +258,8 @@ const detectedClients = requestedClients.filter((client) => {
   if (client === "workbuddy") return !skipWorkBuddyAdapterInstall && workbuddyPreflight.ok;
   if (client === "trae") return !skipTraeAdapterInstall && traePreflight.ok;
   if (client === "cursor") return !skipCursorAdapterInstall && cursorPreflight.ok;
-  return !skipQoderAdapterInstall && qoderPreflight.ok;
+  if (client === "qoder") return !skipQoderAdapterInstall && qoderPreflight.ok;
+  return client === "antigravity" && !skipAntigravityAdapterInstall && antigravityPreflight.ok;
 });
 const newlyDetectedClients = existingSetup
   ? detectedClients.filter((client) => (
@@ -288,6 +299,7 @@ const clientPreflights = {
   trae: traePreflight,
   cursor: cursorPreflight,
   qoder: qoderPreflight,
+  antigravity: antigravityPreflight,
 };
 // A client missing from [clients] is undecided and can be activated when it
 // appears. Earlier first setups wrote false for every client they did not find,
@@ -300,7 +312,9 @@ const undecidedClients = !existingSetup
   ? requestedClients.filter((client) => !detectedClients.includes(client))
   : clientSelectionMigrationDue && earlierSetupCompleted
     ? requestedClients.filter((client) => (
-        explicitClientChoices.includes(client)
+        // Antigravity support postdates the legacy setup that wrote false for absent clients.
+        client !== "antigravity"
+        && explicitClientChoices.includes(client)
         && !previousClients.includes(client)
         && !clientPreflights[client].ok
         && !clientPreflights[client].failed
@@ -340,6 +354,9 @@ if (requestedClients.includes("cursor") && !skipCursorAdapterInstall && !cursorP
 }
 if (requestedClients.includes("qoder") && !skipQoderAdapterInstall && !qoderPreflight.ok) {
   log("Qoder runtime or data directory was not detected; skipping its adapter setup.");
+}
+if (requestedClients.includes("antigravity") && !skipAntigravityAdapterInstall && !antigravityPreflight.ok) {
+  log("Antigravity runtime or data directory was not detected; skipping its adapter setup.");
 }
 const selectedConfigText = setManagedClientSelection(
   defaultMemoraxCodeConfig(), selectedClients, { configuredClients: clientsWithPersistedIntent, undecidedClients, existingSetup },
@@ -389,6 +406,7 @@ const workbuddyClientEnabled = installClients.includes("workbuddy");
 const traeClientEnabled = installClients.includes("trae");
 const cursorClientEnabled = installClients.includes("cursor");
 const qoderClientEnabled = installClients.includes("qoder");
+const antigravityClientEnabled = installClients.includes("antigravity");
 const codexClientNewlyEnabled = codexClientEnabled
   && existingSetup
   && !previousClients.includes("codex");
@@ -482,6 +500,11 @@ const qoderSkipReason = setupClientSkipReason({
   selected: selectedClients.includes("qoder"),
   enabled: qoderClientEnabled,
 });
+const antigravitySkipReason = setupClientSkipReason({
+  explicitlySkipped: skipAntigravityAdapterInstall,
+  selected: selectedClients.includes("antigravity"),
+  enabled: antigravityClientEnabled,
+});
 
 const canReuseRestoredBackend = reuseRestoredBackend
   && existingSetup
@@ -495,7 +518,7 @@ const backendAndAdapters = await startBackendAndCheck({
   statusClients,
   requiredClients: installClients,
   skipReasons: { codexSkipReason, claudeSkipReason, opencodeSkipReason, codebuddySkipReason, workbuddySkipReason,
-    traeSkipReason, cursorSkipReason, qoderSkipReason },
+    traeSkipReason, cursorSkipReason, qoderSkipReason, antigravitySkipReason },
   reuseRestoredBackend: canReuseRestoredBackend,
 });
 const backendAndAdaptersStatus = backendAndAdapters.status;
@@ -513,6 +536,7 @@ if (backendAndAdaptersStatus === "enabled") {
     traeAdapterEnabled: traeClientEnabled,
     cursorAdapterEnabled: cursorClientEnabled,
     qoderAdapterEnabled: qoderClientEnabled,
+    antigravityAdapterEnabled: antigravityClientEnabled,
     traeGlobalHooksActivationRequired: backendAndAdapters.traeGlobalHooksActivationRequired,
   });
   printCommonCommands({
@@ -524,6 +548,7 @@ if (backendAndAdaptersStatus === "enabled") {
     traeAdapterEnabled: traeClientEnabled,
     cursorAdapterEnabled: cursorClientEnabled,
     qoderAdapterEnabled: qoderClientEnabled,
+    antigravityAdapterEnabled: antigravityClientEnabled,
   });
 }
 printPostinstallSummary(
@@ -996,7 +1021,7 @@ function setupModeFromEnvironment(value) {
 }
 
 function memoraxCodeHome() {
-  return process.env.MEMORAX_CODE_HOME || join(homedir(), ".memorax-code");
+  return nonBlankPath(process.env.MEMORAX_CODE_HOME) ?? join(homedir(), ".memorax-code");
 }
 
 function memoraxCodeConfigPath() {
@@ -1154,6 +1179,7 @@ function defaultMemoraxCodeConfig() {
     "trae = true # Manage the Trae adapter.",
     "cursor = true # Manage the Cursor adapter.",
     "qoder = true # Manage the Qoder adapter.",
+    "antigravity = true # Manage the Antigravity adapter.",
     "",
     "# MemoraX remote-memory connection.",
     "[memorax]",
@@ -1245,6 +1271,9 @@ function runCommonPreflight() {
   }
   if (skipQoderAdapterInstall) {
     log("Qoder adapter setup is disabled for this setup; other client setup can still continue.");
+  }
+  if (skipAntigravityAdapterInstall) {
+    log("Antigravity adapter setup is disabled for this setup; other client setup can still continue.");
   }
   return {};
 }
@@ -1376,6 +1405,18 @@ function runQoderPreflight({ integrationSelected = true } = {}) {
   log(integrationSelected
     ? "Keeping Qoder provider settings unchanged and installing the shared memory Hooks and Skill."
     : "Keeping Qoder provider settings unchanged while checking whether to enable its integration.");
+  return { ok: true };
+}
+
+function runAntigravityPreflight({ integrationSelected = true } = {}) {
+  const home = defaultAntigravityHome();
+  const detected = antigravityInstallationDetected();
+  log(`Antigravity data directory: ${existsSync(home) ? `found (${home})` : "not detected"}`);
+  log(`Antigravity application: ${detected ? "detected" : "not detected"}`);
+  if (!detected) return { ok: false };
+  log(integrationSelected
+    ? "Keeping Antigravity provider settings unchanged and installing the shared memory Hooks and Skill."
+    : "Keeping Antigravity provider settings unchanged while checking whether to enable its integration.");
   return { ok: true };
 }
 
@@ -1772,6 +1813,7 @@ function printNextSteps({
   traeAdapterEnabled = true,
   cursorAdapterEnabled = true,
   qoderAdapterEnabled = true,
+  antigravityAdapterEnabled = true,
   traeGlobalHooksActivationRequired = false,
 } = {}) {
   const clientText = enabledClientText({
@@ -1783,6 +1825,7 @@ function printNextSteps({
     traeAdapterEnabled,
     cursorAdapterEnabled,
     qoderAdapterEnabled: qoderAdapterEnabled && !existingSetup,
+    antigravityAdapterEnabled: antigravityAdapterEnabled && !existingSetup,
   });
   if (clientText && existingSetup) {
     logGreen(`${bold("The new Hook runtime is active")}; existing sessions with the stable shell select it on their next user prompt.`);
@@ -1792,7 +1835,7 @@ function printNextSteps({
   }
   if (dshAdapterEnabled) {
     logGreen(`${bold("Restart or refresh DeepSeek Harness")} so its Profiles load the installed MemoraX Code plugin.`);
-  } else if (!clientText && !qoderAdapterEnabled) {
+  } else if (!clientText && !qoderAdapterEnabled && !antigravityAdapterEnabled) {
     logGreen(`${bold("MemoraX Code backend is running")}; client adapters were skipped for this install.`);
   }
   if (codexAdapterEnabled && !existingSetup) {
@@ -1804,6 +1847,9 @@ function printNextSteps({
   if (qoderAdapterEnabled && existingSetup) {
     logGreen(`${bold("Restart Qoder and open a new task")} to load the updated MemoraX Code Hooks and Skill.`);
   }
+  if (antigravityAdapterEnabled && existingSetup) {
+    logGreen(`${bold("Restart Antigravity and open a new task")} to load the updated MemoraX Code Hooks and Skill.`);
+  }
   const statusCommands = statusCommandText({
     codexAdapterEnabled,
     claudeAdapterEnabled,
@@ -1813,8 +1859,9 @@ function printNextSteps({
     traeAdapterEnabled,
     cursorAdapterEnabled,
     qoderAdapterEnabled,
+    antigravityAdapterEnabled,
   });
-  if (clientText || qoderAdapterEnabled || !dshAdapterEnabled) {
+  if (clientText || qoderAdapterEnabled || antigravityAdapterEnabled || !dshAdapterEnabled) {
     log(`If MemoraX Code is not active ${existingSetup ? "on the next prompt" : "in new sessions"}, run ${statusCommands}.`);
   }
   if (dshAdapterEnabled) {
@@ -1904,10 +1951,10 @@ function readMemoraxInstallStatus({ diagnose = false } = {}) {
   }
 }
 
-function printUnavailableDiagnostics({ codexSkipReason, claudeSkipReason, opencodeSkipReason, codebuddySkipReason, workbuddySkipReason, traeSkipReason, cursorSkipReason, qoderSkipReason } = {}) {
+function printUnavailableDiagnostics({ codexSkipReason, claudeSkipReason, opencodeSkipReason, codebuddySkipReason, workbuddySkipReason, traeSkipReason, cursorSkipReason, qoderSkipReason, antigravitySkipReason } = {}) {
   logRed("MemoraX Code is not enabled for new client sessions.");
   logRed("Check `memorax-code status` and the selected adapter status commands for Backend and integration details.");
-  logRed("If Codex, Claude Code, OpenCode, CodeBuddy CLI, WorkBuddy, Trae, Cursor, Qoder, or DeepSeek Harness is open, restart or refresh it after fixing the reported status.");
+  logRed("If Codex, Claude Code, OpenCode, CodeBuddy CLI, WorkBuddy, Trae, Cursor, Qoder, Antigravity, or DeepSeek Harness is open, restart or refresh it after fixing the reported status.");
   if (codexSkipReason) printCodexSkippedDiagnostics(codexSkipReason);
   if (claudeSkipReason) printClaudeSkippedDiagnostics(claudeSkipReason);
   if (opencodeSkipReason) printOpenCodeSkippedDiagnostics(opencodeSkipReason);
@@ -1916,6 +1963,7 @@ function printUnavailableDiagnostics({ codexSkipReason, claudeSkipReason, openco
   if (traeSkipReason) printTraeSkippedDiagnostics(traeSkipReason);
   if (cursorSkipReason) printCursorSkippedDiagnostics(cursorSkipReason);
   if (qoderSkipReason) printQoderSkippedDiagnostics(qoderSkipReason);
+  if (antigravitySkipReason) printAntigravitySkippedDiagnostics(antigravitySkipReason);
   printCommonCommands({
     codexAdapterEnabled: !codexSkipReason,
     claudeAdapterEnabled: !claudeSkipReason,
@@ -1925,6 +1973,7 @@ function printUnavailableDiagnostics({ codexSkipReason, claudeSkipReason, openco
     traeAdapterEnabled: !traeSkipReason,
     cursorAdapterEnabled: !cursorSkipReason,
     qoderAdapterEnabled: !qoderSkipReason,
+    antigravityAdapterEnabled: !antigravitySkipReason,
   });
 }
 
@@ -1966,6 +2015,11 @@ function printQoderSkippedDiagnostics() {
   log("Run `memorax-code start --clients qoder` after installing Qoder, then restart or refresh Qoder and start a new session.");
 }
 
+function printAntigravitySkippedDiagnostics() {
+  logRed("Antigravity adapter setup was skipped for this setup, so MemoraX Code left Antigravity unchanged.");
+  log("Run `memorax-code start --clients antigravity` after installing Antigravity, then restart or refresh Antigravity and start a new session.");
+}
+
 function printFailureSuggestions() {
   logRed("Suggested recovery: run `memorax-code stop`, then `memorax-code start`, then `memorax-code status`.");
   logRed("If the Backend port is busy, stop the process using 127.0.0.1:8787 and retry `memorax-code start`.");
@@ -2000,6 +2054,7 @@ function printCommonCommands({
   traeAdapterEnabled = true,
   cursorAdapterEnabled = true,
   qoderAdapterEnabled = true,
+  antigravityAdapterEnabled = true,
 } = {}) {
   log("Common commands:");
   log("- `memorax-code status`: check the local backend and adapter state.");
@@ -2014,6 +2069,7 @@ function printCommonCommands({
   if (traeAdapterEnabled) log("- `memorax-code-trae status`: verify the managed Trae Global Hooks and Skill integration.");
   if (cursorAdapterEnabled) log("- `memorax-code-cursor status`: verify the managed Cursor Hooks and Skill integration.");
   if (qoderAdapterEnabled) log("- `memorax-code-qoder status`: verify the managed Qoder Hooks and Skill integration.");
+  if (antigravityAdapterEnabled) log("- `memorax-code-antigravity status`: verify the managed Antigravity Hooks and Skill integration.");
 }
 
 function printSetupStatus(checked, statusClients) {

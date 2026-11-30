@@ -12,6 +12,8 @@ import { writeActiveManagedClients } from "../../dist/lifecycle/active-clients.j
 import { stopBackendService } from "../../dist/lifecycle/backend/service.js";
 import { collectMemoraxCodeStatus, startMemoraxCodeService, uninstallMemoraxCodeService } from "../../dist/lifecycle/orchestrator.js";
 import { codeBuddyAdapterLifecycle, workBuddyAdapterLifecycle } from "../../dist/clients/codebuddy/lifecycle.js";
+import { antigravityAdapterLifecycle } from "../../dist/clients/antigravity/lifecycle.js";
+import { enableAntigravityAdapter, readAntigravityAdapterStatus } from "../../../memorax-code-antigravity-adapter/src/config.mjs";
 import { qoderAdapterLifecycle } from "../../dist/clients/qoder/lifecycle.js";
 import { defaultMemoraxCodeCommand, enableTraeAdapter, readTraeAdapterStatus } from "../../../memorax-code-trae-adapter/src/config.mjs";
 import { freePort } from "../support/helpers.mjs";
@@ -74,9 +76,9 @@ test("consecutive preparation failures roll back only integrations enabled by ea
   const selected = {
     codex: codexAdapterLifecycle, claude: claudeAdapterLifecycle, opencode: openCodeAdapterLifecycle,
     codebuddy: codeBuddyAdapterLifecycle, workbuddy: workBuddyAdapterLifecycle,
-    trae: traeAdapterLifecycle, cursor: cursorAdapterLifecycle, qoder: qoderAdapterLifecycle,
+    trae: traeAdapterLifecycle, cursor: cursorAdapterLifecycle, qoder: qoderAdapterLifecycle, antigravity: antigravityAdapterLifecycle,
   };
-  const retained = ["claude", "opencode", "workbuddy", "qoder"];
+  const retained = ["claude", "opencode", "workbuddy", "qoder", "antigravity"];
   const enabled = new Set(retained);
   const attempts = [];
   const calls = [];
@@ -88,7 +90,7 @@ test("consecutive preparation failures roll back only integrations enabled by ea
         return { ok: false, enabled: false };
       }
       if (id === "workbuddy") return { ok: true, enabled: false, state: { unreadable: true } };
-      if (id === "qoder") return { ok: true, enabled: false, state: { enabled: true, installPending: false } };
+      if (id === "qoder" || id === "antigravity") return { ok: true, enabled: false, state: { enabled: true, installPending: false } };
       return { ok: true, enabled: enabled.has(id) };
     });
     t.mock.method(participant, "prepareEnable", async () => {
@@ -161,6 +163,26 @@ test("a later preparation failure preserves a refreshed Trae installation and re
   assert.deepEqual(rolledBack, ["qoder", "codebuddy", "codex"]);
 });
 
+test("two failed starts preserve a previously enabled Antigravity adapter even when its agent is missing", async (t) => {
+  const options = await serviceFixture(t);
+  const native = { memoraxCodeHome: options.home, antigravityHome: join(options.home, "antigravity") };
+  assert.equal((await enableAntigravityAdapter(native)).enabled, true);
+  t.mock.method(cursorAdapterLifecycle, "status", async () => ({ ok: true, enabled: false }));
+  t.mock.method(cursorAdapterLifecycle, "prepareEnable", async () => ({ ok: false }));
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await rm(join(native.antigravityHome, "agents", "memorax-repo-memory.md"));
+    const stale = await readAntigravityAdapterStatus(native);
+    assert.equal(stale.enabled, false);
+    assert.deepEqual(stale.state, { enabled: true, installPending: false });
+    const failure = await startMemoraxCodeService(options, ["--clients=cursor,antigravity", "--antigravity-home", native.antigravityHome]);
+    assert.equal(failure.backend.reason, "cursor_adapter_enable_failed_backend_recovered");
+    assert.equal(failure.antigravityAdapter.enabled, true);
+    const refreshed = await readAntigravityAdapterStatus(native);
+    assert.equal(refreshed.enabled, true);
+    assert.equal(refreshed.antigravityRepoMemoryAgent.ok, true);
+  }
+});
+
 test("Backend start failure disables Claude with the other prepared integrations", async (t) => {
   const options = await serviceFixture(t);
   const events = [];
@@ -204,7 +226,7 @@ test("Codex preparation failure stops before the middle group starts", async (t)
 test("uninstall preserves each client's removal report and excludes skipped DSH from removesPlugin", async (t) => {
   const options = await serviceFixture(t);
   const all = {
-    ...participants, codebuddy: codeBuddyAdapterLifecycle, workbuddy: workBuddyAdapterLifecycle, qoder: qoderAdapterLifecycle,
+    ...participants, codebuddy: codeBuddyAdapterLifecycle, workbuddy: workBuddyAdapterLifecycle, qoder: qoderAdapterLifecycle, antigravity: antigravityAdapterLifecycle,
   };
   const calls = [];
   for (const [id, participant] of Object.entries(all)) {
@@ -222,7 +244,7 @@ test("uninstall preserves each client's removal report and excludes skipped DSH 
   assert.equal(result.ok, true);
   assert.equal(result.npmPackageRemoval.reason, "disabled_by_flag");
   assert.equal(result.removesPlugin, true);
-  const order = ["codex", "claude", "opencode", "codebuddy", "workbuddy", "trae", "cursor", "qoder"];
+  const order = ["codex", "claude", "opencode", "codebuddy", "workbuddy", "trae", "cursor", "qoder", "antigravity"];
   assert.deepEqual(calls, ["disable", "remove"].flatMap(phase => order.map(id => `${phase}:${id}`)));
   for (const id of order) {
     const adapter = result[`${id}Adapter`];

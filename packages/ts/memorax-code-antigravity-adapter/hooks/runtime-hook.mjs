@@ -1,0 +1,246 @@
+#!/usr/bin/env node
+import { createHash } from "node:crypto";
+import { existsSync, realpathSync } from "node:fs";
+import { lstat, readFile } from "node:fs/promises";
+import { basename, dirname, isAbsolute, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { antigravityRepoMemoryAgentPath, nonBlankPath } from "../src/adapter-paths.mjs";
+import { runAntigravityRepoMemoryJob } from "../src/native-repo-memory.mjs";
+import { readAntigravityRuntimeObservation, writeAntigravityRuntimeObservation } from "../src/runtime-observation.mjs";
+import { buildAntigravityTurnId, extractAntigravityUserPrompt, parseAntigravityTurnId, readAntigravityInvocation } from "../src/transcript-envelope.mjs";
+
+const runtimePath = fileURLToPath(import.meta.url);
+const runtimeRoot = dirname(dirname(runtimePath));
+const packagedCommon = new URL("../memorax-code-adapter-common/src/", import.meta.url);
+const commonRoot = existsSync(packagedCommon) ? packagedCommon : new URL("../../memorax-code-adapter-common/src/", import.meta.url);
+const load = path => import(new URL(path, commonRoot).href);
+const { injectClientHookInput, readAdapterState, readStdinJson, withJsonFileLockAsync } = await load("config-utils.mjs");
+const { writePrivateJsonRecord } = await load("runtime-record.mjs");
+const { isRepoMemoryJobWorker } = await load("repo-memory/repo-memory-job-context.mjs");
+const { sharedRepoMemoryPath } = await load("repo-memory/repo-memory-shared-bundle.mjs");
+const { resolveBackendConnection } = await load("backend-connection.mjs");
+const { postBackendCommand } = await load("backend-command.mjs");
+const { runEnsureBackendHook } = await load("hooks/ensure-backend-runner.mjs");
+const { requestMemorySearchGuidance } = await load("hooks/memory-search-guidance.mjs");
+const { buildProcedureMemoryContext } = await load("personal-memory/procedure-memory-context.mjs");
+const { buildUserProfilePreferencesContext } = await load("personal-memory/user-profile-context.mjs");
+const {
+  evaluateMemorySkillReminder, markSupplementalReminderForSession, MEMORY_IMPACT_REMINDER_CONTEXT, personalMemoryReminderContext,
+} = await load("hooks/memory-skill-reminder-hook.mjs");
+
+let output = {};
+try {
+  const input = await readStdinJson();
+  if (input.hookEventName === "Stop") output = { decision: "stop" };
+  if (!isRepoMemoryJobWorker()) output = await run(input) ?? output;
+} catch (error) { debug(error); }
+process.stdout.write(JSON.stringify(output) + "\n");
+
+async function run(input) {
+  const event = input.hookEventName;
+  if (!["SessionStart", "PreInvocation", "Stop"].includes(event)) return;
+  const sessionId = input.conversationId;
+  if (typeof sessionId !== "string" || !/^[A-Za-z0-9._:-]{1,256}$/.test(sessionId) || sessionId.includes("..")) return;
+  const artifactDirectory = absolutePath(input.artifactDirectoryPath);
+  const transcriptPath = absolutePath(input.transcriptPath)
+    ?? (artifactDirectory && join(artifactDirectory, ".system_generated", "logs", "transcript.jsonl"));
+  if (!transcriptPath || basename(transcriptPath) !== "transcript.jsonl") return;
+  const pathSession = /[\\/]brain[\\/]([^\\/]+)[\\/]\.system_generated[\\/]logs[\\/]transcript\.jsonl$/.exec(transcriptPath)?.[1];
+  if (pathSession !== undefined && pathSession !== sessionId) return;
+  const workspaces = Array.isArray(input.workspacePaths) ? input.workspacePaths : undefined;
+  const workspace = workspaces?.length === 0 ? { workspaceKind: "projectless" } : { cwd: absolutePath(input.cwd) ?? absolutePath(workspaces?.[0]) };
+  if (!workspace.cwd && !workspace.workspaceKind) return;
+  const metadata = readAdapterState(join(runtimeRoot, ".memorax-code-package.json"));
+  const home = absolutePath(metadata?.memoraxCodeHome), antigravityHome = absolutePath(metadata?.antigravityHome);
+  if (metadata?.version !== 1 || !home || !antigravityHome || !/^[a-f0-9]{64}$/.test(metadata.runtimeDigest)) return;
+  const active = () => enabled(home, antigravityHome, metadata.runtimeDigest);
+  if (!active()) return;
+  const observation = { memoraxCodeHome: home, antigravityHome, runtimeDigest: metadata.runtimeDigest };
+  const ensureBackend = async () => {
+    injectClientHookInput(input);
+    await runEnsureBackendHook({
+      client: "antigravity", pluginRoot: runtimeRoot,
+      ensureBackendValue: process.env.MEMORAX_CODE_ANTIGRAVITY_ENSURE_BACKEND ?? process.env.MEMORAX_CODE_ANTIGRAVITY_HOOK_ENSURE_BACKEND,
+      healthTimeoutValue: process.env.MEMORAX_CODE_ANTIGRAVITY_ENSURE_TIMEOUT_MS,
+      startTimeoutValue: process.env.MEMORAX_CODE_ANTIGRAVITY_START_TIMEOUT_MS,
+      memoraxCodeCommand: nonBlankPath(process.env.MEMORAX_CODE_ANTIGRAVITY_LIFECYCLE_COMMAND) ?? nonBlankPath(process.env.MEMORAX_CODE_COMMAND),
+      shouldRecover: active, resolveHomes: () => ({ memoraxCodeHome: home, antigravityHome }),
+      buildStartArgs: (homes, args) => ["start", "--home", homes.memoraxCodeHome, "--antigravity-home", homes.antigravityHome, ...args],
+      debug,
+    });
+  };
+  if (event === "SessionStart") {
+    await writeAntigravityRuntimeObservation(observation);
+    await ensureBackend();
+    return;
+  }
+
+  const statePath = join(home, "adapters", "antigravity", "sessions", createHash("sha256").update(sessionId).digest("hex") + ".json");
+  const command = { version: 1, client: "antigravity", sessionId, transcriptPath, ...workspace };
+  const save = state => writePrivateJsonRecord(statePath, state, { durableBoundary: home });
+  if (event === "Stop") {
+    const reason = input.terminationReason;
+    if (typeof reason !== "string" || !reason.trim()) return;
+    await withJsonFileLockAsync(statePath, async () => {
+      if (!active()) return;
+      const state = readSession(statePath, sessionId);
+      const turn = state.activeTurn;
+      if (!turn || turn.transcriptPath !== transcriptPath || turn.cwd !== workspace.cwd || turn.workspaceKind !== workspace.workspaceKind) return;
+      const status = reason === "NO_TOOL_CALL" ? "completed" : "aborted";
+      const response = await post(home, "/memory/writeback", { ...command, turnId: turn.turnId, status });
+      if (response?.ok === true) {
+        delete state.activeTurn;
+        save(state);
+      }
+    }, { timeoutMs: 20_000 });
+    return;
+  }
+
+  const invocation = await readAntigravityInvocation(transcriptPath);
+  if (!invocation) return;
+  const reminderOptions = { adapterDir: "antigravity", runtime: "antigravity", debugEnv: "MEMORAX_CODE_ANTIGRAVITY_HOOK_DEBUG",
+    memoraxCodeHome: home, supplementalReminderAfterCompact: true };
+  const registration = await withJsonFileLockAsync(statePath, async () => {
+    if (!active()) return;
+    const state = readSession(statePath, sessionId);
+    const observed = await readAntigravityRuntimeObservation(home);
+    if (observed?.runtimeDigest !== metadata.runtimeDigest || observed.antigravityHome !== antigravityHome) {
+      await writeAntigravityRuntimeObservation(observation);
+    }
+    const { latestCheckpointStep, stepIndex } = invocation;
+    if (latestCheckpointStep > state.lastCheckpointStep) {
+      state.lastCheckpointStep = latestCheckpointStep;
+      markSupplementalReminderForSession(reminderOptions, sessionId);
+      save(state);
+    }
+    if (stepIndex <= state.lastHandledStepIndex) return;
+    const prompt = await invocation.readPrompt();
+    if (prompt !== undefined && (!prompt.trim() || prompt.trim() === "/compact")) {
+      if (prompt.trim() === "/compact") markSupplementalReminderForSession(reminderOptions, sessionId);
+      state.lastHandledStepIndex = stepIndex;
+      delete state.activeTurn;
+      save(state);
+      return;
+    }
+    const turnId = prompt === undefined ? undefined : buildAntigravityTurnId(stepIndex, prompt);
+    if (!turnId || (typeof input.lastUserInput === "string" && input.lastUserInput.trim()
+      && !parseAntigravityTurnId(turnId, extractAntigravityUserPrompt(input.lastUserInput) ?? ""))) {
+      // Stop has no native turn ID. Never let an uncorrelated new prompt
+      // complete the previous active turn.
+      if (state.activeTurn) { delete state.activeTurn; save(state); }
+      return;
+    }
+    await ensureBackend();
+    if (!active()) return;
+    state.lastHandledStepIndex = stepIndex;
+    const turnStart = { ...command, turnId, prompt };
+    state.activeTurn = { turnId, stepIndex, transcriptPath, ...workspace };
+    save(state);
+    const response = await post(home, "/memory/turn-start", turnStart);
+    return { turnStart, response };
+  }, { timeoutMs: 25_000 });
+  if (!registration || !active()) return;
+  return await reminderOutput({ ...registration, home, antigravityHome, active, reminderOptions });
+}
+
+async function reminderOutput({ turnStart, response, home, antigravityHome, active, reminderOptions }) {
+  const { prompt, ...command } = turnStart;
+  const { sessionId } = command;
+  const recorded = response?.ok === true && response.recorded === true;
+  const repoMemoryWorktree = absolutePath(response?.repoMemoryWorktree);
+  let delegation;
+  if (recorded && repoMemoryWorktree) {
+    try {
+      if (!existsSync(join(sharedRepoMemoryPath(home, repoMemoryWorktree), "baseline.json"))) {
+        const agentPath = antigravityRepoMemoryAgentPath(antigravityHome);
+        if (!(await lstat(agentPath)).isFile()) throw new Error("Antigravity Repo Memory agent is not a regular file");
+        const agent = await readFile(agentPath);
+        const expected = await readFile(join(runtimeRoot, "agents", "memorax-repo-memory.md"));
+        if (createHash("sha256").update(agent).digest("hex") !== createHash("sha256").update(expected).digest("hex")) {
+          throw new Error("Antigravity Repo Memory agent changed");
+        }
+        const decision = runAntigravityRepoMemoryJob(["maintain", "--repo", repoMemoryWorktree], {
+          memoraxCodeHome: home, sessionId,
+          assertEnabled: () => { if (!active()) throw new Error("Antigravity Repo Memory runtime disabled"); },
+          helperPath: join(runtimeRoot, "hooks", "repo-memory-job.mjs"),
+          validatorPath: join(antigravityHome, "skills", "memorax-code", "scripts", "repo-memory.mjs"),
+        });
+        delegation = decision.job?.delegation;
+      }
+    } catch (error) { debug(error); }
+  }
+  const personal = { adapterDir: "antigravity", sessionKeyPrefix: "antigravity", debugEnv: reminderOptions.debugEnv, memoraxCodeHome: home };
+  const invocation = "the `memorax-code` skill";
+  const reminder = await evaluateMemorySkillReminder({
+    ...reminderOptions, remindOnFirstTurn: true, requireTranscriptPath: true, memorySkillInvocation: invocation,
+    ...(recorded ? { evaluateSearchGuidance: () => requestMemorySearchGuidance({ body: turnStart, memoraxCodeHome: home }) } : {}),
+    additionalReminderContext: personalMemoryReminderContext(invocation), memoryImpactContext: MEMORY_IMPACT_REMINDER_CONTEXT,
+    buildCadenceReminderContext: () => buildProcedureMemoryContext(personal),
+    buildPersonalMemoryContext: () => buildUserProfilePreferencesContext(personal),
+  }, { ...command, hookEventName: "UserPromptSubmit" });
+  const context = [
+    reminder?.additionalContext,
+    recorded && (reminder?.additionalContext || delegation) ? maintenanceContext(home, sessionId) : undefined,
+    delegation ? "MemoraX Code missing Repo Memory build: invoke Antigravity's invoke_subagent tool once with these exact arguments, then continue the foreground task without waiting:\n" + JSON.stringify(delegation) : undefined,
+  ].filter(Boolean).join("\n\n");
+  const notice = response?.ok === true && typeof response.userNotice === "string" ? response.userNotice.trim() : undefined;
+  const injectSteps = [];
+  if (notice) injectSteps.push({ systemMessage: { systemMessage: "", metadata: { user_markdown: notice } } });
+  if (context) injectSteps.push({ systemMessage: { systemMessage: context } });
+  if (recorded && reminder?.reminder?.turnId) await post(home, "/memory/skill-reminder", {
+    ...command, content: reminder.reminder.content, triggers: reminder.reminder.triggers,
+  }, 1000);
+  return injectSteps.length ? { injectSteps } : {};
+}
+
+function maintenanceContext(home, sessionId) {
+  return [
+    `For every memorax-cli invocation in this conversation, set MEMORAX_CODE_MEMORY_CLI_TRACE_CLIENT=antigravity and MEMORAX_CODE_MEMORY_CLI_TRACE_SESSION_ID=${sessionId} in the command environment. Set MEMORAX_CODE_HOME to this literal path: ${JSON.stringify(home)}. Quote it for the active shell; shell tools need not inherit Hook variables.`,
+    `MemoraX Code Repo Memory maintenance for this Antigravity session: ${JSON.stringify({
+      executable: process.execPath, helper: join(runtimeRoot, "hooks", "repo-memory-job.mjs"), env: { MEMORAX_CODE_HOME: home },
+    })}`,
+    "For repo-read maintenance, use this executable with arguments: helper, maintain, --repo, and the resolved repository path. Explicitly apply the supplied environment and quote paths as literal arguments for the active shell.",
+    "If the helper returns job.delegation, pass its exact TypeName, Role, and Prompt to Antigravity's native invoke_subagent tool. Continue the foreground task without waiting. A delegation is not a completed job. If native delegation is unavailable, skip maintenance without a CLI or foreground authoring fallback.",
+    "This current-session helper takes precedence over any Skill-relative helper. If it is missing or fails, stop maintenance. Keep the shared repo-read demand gate and update policy.",
+  ].join("\n");
+}
+
+function readSession(path, sessionId) {
+  const state = readAdapterState(path);
+  if (state === undefined) return { version: 1, sessionId, lastHandledStepIndex: -1, lastCheckpointStep: -1 };
+  if (state?.version !== 1 || state.sessionId !== sessionId || ![state.lastHandledStepIndex, state.lastCheckpointStep]
+    .every(index => Number.isSafeInteger(index) && index >= -1)) throw new Error("Invalid Antigravity session state");
+  const turn = state.activeTurn;
+  if (turn !== undefined && (!turn || parseAntigravityTurnId(turn.turnId)?.stepIndex !== turn.stepIndex || turn.stepIndex !== state.lastHandledStepIndex
+    || !absolutePath(turn.transcriptPath) || !(turn.workspaceKind === "projectless" && turn.cwd === undefined
+      || turn.workspaceKind === undefined && absolutePath(turn.cwd)))) throw new Error("Invalid Antigravity active turn");
+  return state;
+}
+
+function enabled(home, antigravityHome, runtimeDigest) {
+  try {
+    const state = readAdapterState(join(home, "adapters", "antigravity", "state.json"));
+    return state?.version === 1 && state.runtime === "antigravity" && state.integration === "hooks"
+      && state.enabled === true && state.installPending !== true && state.antigravityHome === antigravityHome
+      && state.runtimeDigest === runtimeDigest
+      && state.runtimePath === join(home, "adapters", "antigravity", "runtime", "generations", runtimeDigest, "hooks", "runtime-hook.mjs")
+      && realpathSync(state.runtimePath) === runtimePath;
+  } catch { return false; }
+}
+
+async function post(home, path, body, timeoutMs = 12_000) {
+  try {
+    const connection = resolveBackendConnection({ memoraxCodeHome: home });
+    const response = await postBackendCommand({ connection, path, body, timeoutMs, memoraxCodeHome: home });
+    if (!response.ok) { await response.body?.cancel(); return undefined; }
+    return await response.json();
+  } catch (error) { debug(error); return undefined; }
+}
+
+function absolutePath(value) {
+  return nonBlankPath(value) && isAbsolute(value) && !value.split(/[\\/]/).includes("..") ? value : undefined;
+}
+
+function debug(error) {
+  if (process.env.MEMORAX_CODE_ANTIGRAVITY_HOOK_DEBUG === "1") console.error(error?.code ?? "ANTIGRAVITY_HOOK_FAILED");
+}

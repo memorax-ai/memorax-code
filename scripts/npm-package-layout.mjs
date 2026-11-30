@@ -15,6 +15,7 @@ const packagePrefixes = [
   "lib/memorax-code-trae-adapter/",
   "lib/memorax-code-cursor-adapter/",
   "lib/memorax-code-qoder-adapter/",
+  "lib/memorax-code-antigravity-adapter/",
 ];
 const packageFiles = new Set([
   "bin",
@@ -28,6 +29,7 @@ const packageFiles = new Set([
   "bin/memorax-code-trae.mjs",
   "bin/memorax-code-cursor.mjs",
   "bin/memorax-code-qoder.mjs",
+  "bin/memorax-code-antigravity.mjs",
   "bin/memorax-code-npm-preinstall.mjs",
   "bin/memorax-code.mjs",
   "bin/memorax-cli.mjs",
@@ -149,6 +151,10 @@ export function requiredNpmPackagePaths(manifest) {
     "lib/memorax-code-qoder-adapter/src/native-repo-memory.mjs",
     "lib/memorax-code-qoder-adapter/src/repo-memory-events.mjs",
     "lib/memorax-code-qoder-adapter/agents/memorax-repo-memory.md",
+    "lib/memorax-code-antigravity-adapter/hooks/runtime-hook.mjs",
+    "lib/memorax-code-antigravity-adapter/hooks/repo-memory-job.mjs",
+    "lib/memorax-code-antigravity-adapter/src/native-repo-memory.mjs",
+    "lib/memorax-code-antigravity-adapter/agents/memorax-repo-memory.md",
     "lib/memorax-code-cursor-adapter/hooks/repo-memory-job.mjs",
     "lib/memorax-code-cursor-adapter/agents/memorax-repo-memory.md",
     "lib/memorax-code-cursor-adapter/src/native-repo-memory.mjs",

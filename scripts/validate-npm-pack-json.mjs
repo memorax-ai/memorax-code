@@ -88,37 +88,12 @@ try {
   if (packedManifest.engines?.node !== ">=20") {
     throw new Error("npm pack must require Node.js 20 or newer");
   }
-  const packedDshSkill = await readFile(
-    join(extracted, "package", "lib/memorax-code-dsh-adapter/skills/memorax-code/SKILL.md"),
-    "utf8",
-  );
-  const canonicalSkill = await readFile(
-    join(repoRoot, "packages/ts/memorax-code-codex-adapter/skills/memorax-code/SKILL.md"),
-    "utf8",
-  );
-  if (packedDshSkill !== canonicalSkill) {
-    throw new Error("npm pack DSH skill must remain byte-identical to the canonical skill");
-  }
-  const packedTraeSkill = await readFile(
-    join(extracted, "package", "lib/memorax-code-trae-adapter/skills/memorax-code/SKILL.md"),
-    "utf8",
-  );
-  if (packedTraeSkill !== canonicalSkill) {
-    throw new Error("npm pack Trae skill must remain byte-identical to the canonical skill");
-  }
-  const packedCursorSkill = await readFile(
-    join(extracted, "package", "lib/memorax-code-cursor-adapter/skills/memorax-code/SKILL.md"),
-    "utf8",
-  );
-  if (packedCursorSkill !== canonicalSkill) {
-    throw new Error("npm pack Cursor skill must remain byte-identical to the canonical skill");
-  }
-  const packedQoderSkill = await readFile(
-    join(extracted, "package", "lib/memorax-code-qoder-adapter/skills/memorax-code/SKILL.md"),
-    "utf8",
-  );
-  if (packedQoderSkill !== canonicalSkill) {
-    throw new Error("npm pack Qoder skill must remain byte-identical to the canonical skill");
+  const canonicalSkill = await readFile(join(repoRoot, "packages/ts/memorax-code-codex-adapter/skills/memorax-code/SKILL.md"));
+  for (const client of ["dsh", "trae", "cursor", "qoder", "antigravity"]) {
+    const packedSkill = await readFile(join(extracted, "package", `lib/memorax-code-${client}-adapter/skills/memorax-code/SKILL.md`));
+    if (!packedSkill.equals(canonicalSkill)) {
+      throw new Error(`npm pack ${client} skill must remain byte-identical to the canonical skill`);
+    }
   }
   await assertLocalTraceOnly({
     repoRoot,

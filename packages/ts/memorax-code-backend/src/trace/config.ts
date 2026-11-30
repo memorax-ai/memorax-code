@@ -75,6 +75,7 @@ const TRACE_DEFAULT_CONFIGS: Readonly<Record<TraceClient, ClientTraceConfig>> = 
   trae: TRAE_TRACE_DEFAULT_CONFIG,
   cursor: OPENCODE_TRACE_DEFAULT_CONFIG,
   qoder: OPENCODE_TRACE_DEFAULT_CONFIG,
+  antigravity: OPENCODE_TRACE_DEFAULT_CONFIG,
 };
 
 export const TRACE_CLEANUP_DEBOUNCE_MS = 60 * 60 * 1000;

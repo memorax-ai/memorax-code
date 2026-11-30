@@ -3,6 +3,7 @@ import { isWireClientId, type ClientDescriptor } from "../../../memorax-code-ada
 import { isRecord } from "../shared/record.js";
 import { parseNativeMessageTimestamp } from "../shared/message-time.js";
 import { parseSyntheticTurnId } from "../../../memorax-code-adapter-common/src/hooks/synthetic-turn-id.mjs";
+import { parseAntigravityTurnId } from "../../../memorax-code-adapter-common/src/clients/antigravity-turn-id.mjs";
 
 export const MEMORY_HOOK_COMMAND_VERSION = 1 as const;
 export const INVALID_MEMORY_HOOK_COMMAND = "invalid memory Hook command";
@@ -26,6 +27,7 @@ const TURN_START_KEYS: Readonly<Record<MemoryHookClient, ReadonlySet<string>>> =
   trae: new Set([...BASE_COMMAND_KEYS, "turnId", "prompt"]),
   cursor: new Set([...BASE_COMMAND_KEYS, "turnId", "prompt", "transcriptPath", "databasePath"]),
   qoder: new Set([...BASE_COMMAND_KEYS, "turnId", "prompt", "transcriptPath"]),
+  antigravity: new Set([...BASE_COMMAND_KEYS, "turnId", "prompt", "transcriptPath"]),
 };
 const WRITEBACK_KEYS: Readonly<Record<MemoryHookClient, ReadonlySet<string>>> = {
   codex: new Set([...BASE_COMMAND_KEYS, "turnId", "lastAssistantMessage", "transcriptPath"]),
@@ -57,6 +59,7 @@ const WRITEBACK_KEYS: Readonly<Record<MemoryHookClient, ReadonlySet<string>>> = 
   trae: new Set([...BASE_COMMAND_KEYS, "turnId", "prompt", "lastAssistantMessage", "assistantObservedAt"]),
   cursor: new Set([...BASE_COMMAND_KEYS, "turnId", "transcriptPath", "databasePath", "phase", "responseDigest", "status"]),
   qoder: new Set([...BASE_COMMAND_KEYS, "turnId", "transcriptPath", "status"]),
+  antigravity: new Set([...BASE_COMMAND_KEYS, "turnId", "transcriptPath", "status"]),
 };
 const SKILL_REMINDER_KEYS: Readonly<Record<MemoryHookClient, ReadonlySet<string>>> = {
   codex: new Set([...BASE_COMMAND_KEYS, "turnId", "transcriptPath", "content", "triggers"]),
@@ -68,6 +71,7 @@ const SKILL_REMINDER_KEYS: Readonly<Record<MemoryHookClient, ReadonlySet<string>
   trae: new Set([...BASE_COMMAND_KEYS, "turnId", "content", "triggers"]),
   cursor: new Set([...BASE_COMMAND_KEYS, "turnId", "content", "triggers"]),
   qoder: new Set([...BASE_COMMAND_KEYS, "turnId", "transcriptPath", "content", "triggers"]),
+  antigravity: new Set([...BASE_COMMAND_KEYS, "turnId", "transcriptPath", "content", "triggers"]),
 };
 const PRE_COMPACT_KEYS = {
   cursor: new Set([...BASE_COMMAND_KEYS, "turnId", "databasePath", "transcriptPath"]),
@@ -144,6 +148,12 @@ export type QoderTurnStartCommand = MemoryHookCommandBase<"qoder"> & Readonly<{
   transcriptPath: string;
 }>;
 
+export type AntigravityTurnStartCommand = MemoryHookCommandBase<"antigravity"> & Readonly<{
+  turnId: string;
+  prompt: string;
+  transcriptPath: string;
+}>;
+
 export type TurnStartCommand =
   | CodexTurnStartCommand
   | ClaudeTurnStartCommand
@@ -153,7 +163,8 @@ export type TurnStartCommand =
   | WorkBuddyTurnStartCommand
   | TraeTurnStartCommand
   | CursorTurnStartCommand
-  | QoderTurnStartCommand;
+  | QoderTurnStartCommand
+  | AntigravityTurnStartCommand;
 
 export type MemoryHookTurnStartResult = Readonly<{
   ok: true;
@@ -221,11 +232,18 @@ export type WritebackCommand =
   | WorkBuddyWritebackCommand
   | TraeWritebackCommand
   | CursorWritebackCommand
-  | QoderWritebackCommand;
+  | QoderWritebackCommand
+  | AntigravityWritebackCommand;
 
 export type QoderWritebackCommand = MemoryHookCommandBase<"qoder"> & Readonly<{
   turnId: string;
   cwd: string;
+  transcriptPath: string;
+  status: "completed" | "aborted";
+}>;
+
+export type AntigravityWritebackCommand = MemoryHookCommandBase<"antigravity"> & Readonly<{
+  turnId: string;
   transcriptPath: string;
   status: "completed" | "aborted";
 }>;
@@ -290,11 +308,19 @@ export type SkillReminderCommand =
   | WorkBuddySkillReminderCommand
   | TraeSkillReminderCommand
   | CursorSkillReminderCommand
-  | QoderSkillReminderCommand;
+  | QoderSkillReminderCommand
+  | AntigravitySkillReminderCommand;
 
 export type QoderSkillReminderCommand = MemoryHookCommandBase<"qoder"> & Readonly<{
   turnId: string;
   cwd: string;
+  transcriptPath: string;
+  content: string;
+  triggers: SkillReminderTrigger[];
+}>;
+
+export type AntigravitySkillReminderCommand = MemoryHookCommandBase<"antigravity"> & Readonly<{
+  turnId: string;
   transcriptPath: string;
   content: string;
   triggers: SkillReminderTrigger[];
@@ -314,7 +340,7 @@ export function parsePreCompactCommand(
   const databasePath = requiredContentField(value, "databasePath");
   const transcriptPath = optionalContentField(value, "transcriptPath");
   if (!turnId || !validCursorIdentity(base.sessionId, turnId)
-    || !validCursorWorkspace(base)
+    || !validExclusiveWorkspace(base)
     || !databasePath || !isAbsolute(databasePath) || databasePath.includes("\0")
     || !transcriptPath.ok || (transcriptPath.value
       && (!isAbsolute(transcriptPath.value) || transcriptPath.value.includes("\0")))) return invalidCommand();
@@ -332,6 +358,13 @@ export function parseTurnStartCommand(
   if (!isRecord(value)) return invalidCommand();
   const base = parseCommandBase(value, TURN_START_KEYS);
   if (!base) return invalidCommand();
+  if (base.client === "antigravity") {
+    const prompt = requiredContentField(value, "prompt");
+    if (!prompt) return invalidCommand();
+    const identity = antigravityCommandIdentity(value, base, prompt);
+    if (!identity) return invalidCommand();
+    return { ok: true, command: { ...base, client: "antigravity", ...identity, prompt } };
+  }
   if (base.client === "qoder") {
     const identity = qoderCommandIdentity(value, base);
     const prompt = requiredContentField(value, "prompt");
@@ -343,7 +376,7 @@ export function parseTurnStartCommand(
     if (!databasePath || !isAbsolute(databasePath) || databasePath.includes("\0")) return invalidCommand();
     const turnId = requiredStringField(value, "turnId");
     const transcriptPath = optionalContentField(value, "transcriptPath");
-    if (!turnId || !validCursorIdentity(base.sessionId, turnId) || !validCursorWorkspace(base)
+    if (!turnId || !validCursorIdentity(base.sessionId, turnId) || !validExclusiveWorkspace(base)
       || typeof value.prompt !== "string" || !transcriptPath.ok) return invalidCommand();
     return { ok: true, command: { ...base, client: "cursor", turnId, databasePath,
       prompt: value.prompt, ...(transcriptPath.value ? { transcriptPath: transcriptPath.value } : {}) } };
@@ -428,6 +461,11 @@ export function parseWritebackCommand(
   if (!isRecord(value)) return invalidCommand();
   const base = parseCommandBase(value, WRITEBACK_KEYS);
   if (!base) return invalidCommand();
+  if (base.client === "antigravity") {
+    const identity = antigravityCommandIdentity(value, base);
+    if (!identity || (value.status !== "completed" && value.status !== "aborted")) return invalidCommand();
+    return { ok: true, command: { ...base, client: "antigravity", ...identity, status: value.status } };
+  }
   if (base.client === "qoder") {
     const identity = qoderCommandIdentity(value, base);
     if (!identity || (value.status !== "completed" && value.status !== "aborted")) return invalidCommand();
@@ -438,7 +476,7 @@ export function parseWritebackCommand(
     if (!databasePath || !isAbsolute(databasePath) || databasePath.includes("\0")) return invalidCommand();
     const turnId = requiredStringField(value, "turnId");
     const transcriptPath = optionalContentField(value, "transcriptPath");
-    if (!turnId || !validCursorIdentity(base.sessionId, turnId) || !validCursorWorkspace(base) || !transcriptPath.ok) return invalidCommand();
+    if (!turnId || !validCursorIdentity(base.sessionId, turnId) || !validExclusiveWorkspace(base) || !transcriptPath.ok) return invalidCommand();
     const cursorBase = { ...base, client: "cursor" as const, turnId, databasePath,
       ...(transcriptPath.value ? { transcriptPath: transcriptPath.value } : {}) };
     if (value.phase === "response" && typeof value.responseDigest === "string"
@@ -559,6 +597,11 @@ export function parseSkillReminderCommand(
   const content = requiredContentField(value, "content");
   const triggers = skillReminderTriggers(value.triggers);
   if (!content || !triggers) return invalidCommand();
+  if (base.client === "antigravity") {
+    const identity = antigravityCommandIdentity(value, base);
+    if (!identity) return invalidCommand();
+    return { ok: true, command: { ...base, client: "antigravity", ...identity, content, triggers } };
+  }
   if (base.client === "qoder") {
     const identity = qoderCommandIdentity(value, base);
     if (!identity) return invalidCommand();
@@ -566,7 +609,7 @@ export function parseSkillReminderCommand(
   }
   if (base.client === "cursor") {
     const turnId = requiredStringField(value, "turnId");
-    if (!turnId || !validCursorIdentity(base.sessionId, turnId) || !validCursorWorkspace(base)) return invalidCommand();
+    if (!turnId || !validCursorIdentity(base.sessionId, turnId) || !validExclusiveWorkspace(base)) return invalidCommand();
     return { ok: true, command: { ...base, client: "cursor", turnId, content, triggers } };
   }
   if (base.client === "dsh") {
@@ -654,7 +697,7 @@ function parseCommandBase(
   const sessionId = requiredStringField(value, "sessionId");
   if (!sessionId) return undefined;
   // Filesystem paths retain meaningful whitespace supplied by native Hooks.
-  const cwd = client === "cursor" || client === "qoder"
+  const cwd = client === "cursor" || client === "qoder" || client === "antigravity"
     ? optionalContentField(value, "cwd") : optionalStringField(value, "cwd");
   const workspaceKind = optionalStringField(value, "workspaceKind");
   if (!cwd.ok || !workspaceKind.ok) return undefined;
@@ -665,6 +708,21 @@ function parseCommandBase(
     ...(cwd.value ? { cwd: cwd.value } : {}),
     ...(workspaceKind.value ? { workspaceKind: workspaceKind.value } : {}),
   };
+}
+
+function antigravityCommandIdentity(
+  value: Record<string, unknown>, base: MemoryHookCommandBase<MemoryHookClient>, prompt?: string,
+) {
+  const turnId = requiredContentField(value, "turnId");
+  const transcriptPath = requiredContentField(value, "transcriptPath");
+  if (!turnId || !parseAntigravityTurnId(turnId, prompt)
+    || !/^[A-Za-z0-9._:-]{1,256}$/.test(base.sessionId) || base.sessionId.includes("..")
+    || !validExclusiveWorkspace(base) || base.cwd?.split(/[\\/]/).includes("..")
+    || !transcriptPath || !isAbsolute(transcriptPath) || transcriptPath.includes("\0")
+    || transcriptPath.split(/[\\/]/).includes("..")) return undefined;
+  const cid = /[\\/]brain[\\/]([^\\/]+)[\\/]\.system_generated[\\/]logs[\\/]transcript\.jsonl$/.exec(transcriptPath)?.[1];
+  if (cid !== undefined && cid !== base.sessionId) return undefined;
+  return { turnId, transcriptPath };
 }
 
 function qoderCommandIdentity(value: Record<string, unknown>, base: MemoryHookCommandBase<MemoryHookClient>) {
@@ -748,7 +806,7 @@ function validCursorIdentity(sessionId: string, turnId: string | undefined): boo
   return uuid.test(sessionId) && typeof turnId === "string" && uuid.test(turnId);
 }
 
-function validCursorWorkspace(base: Readonly<{ cwd?: string; workspaceKind?: string }>): boolean {
+function validExclusiveWorkspace(base: Readonly<{ cwd?: string; workspaceKind?: string }>): boolean {
   if (base.workspaceKind !== undefined && base.workspaceKind !== "projectless") return false;
   if (!base.cwd) return base.workspaceKind === "projectless";
   return base.workspaceKind === undefined && isAbsolute(base.cwd) && !base.cwd.includes("\0");

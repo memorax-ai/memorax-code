@@ -497,7 +497,7 @@ async function executeMemoraxCodeStart(
   else delete adapters.dshAdapter;
   const optionalDshUnavailable = isOptionalUnavailableDshAdapter(dshAdapter);
   return {
-    ok: [adapters.codebuddyAdapter, adapters.workbuddyAdapter, adapters.cursorAdapter, adapters.qoderAdapter]
+    ok: [adapters.codebuddyAdapter, adapters.workbuddyAdapter, adapters.cursorAdapter, adapters.qoderAdapter, adapters.antigravityAdapter]
       .every(report => !report || isAdapterReady(report))
       && (!dshAdapter || isAdapterReady(dshAdapter) || optionalDshUnavailable),
     action: "start",

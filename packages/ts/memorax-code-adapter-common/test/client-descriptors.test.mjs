@@ -6,7 +6,7 @@ test("frozen client descriptors preserve public names and distinct protocol iden
   const clients = [
     ["codex", "Codex"], ["claude", "Claude Code", "claude-code"], ["dsh", "DSH"],
     ["opencode", "OpenCode"], ["codebuddy", "CodeBuddy CLI"], ["workbuddy", "WorkBuddy"],
-    ["trae", "Trae"], ["cursor", "Cursor"], ["qoder", "Qoder"],
+    ["trae", "Trae"], ["cursor", "Cursor"], ["qoder", "Qoder"], ["antigravity", "Antigravity"],
   ];
   assert.ok(Object.isFrozen(CLIENT_DESCRIPTORS));
   assert.ok(CLIENT_DESCRIPTORS.every(Object.isFrozen));

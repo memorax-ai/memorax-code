@@ -1,13 +1,13 @@
 # @memorax/memorax-code
 
 MemoraX Code adds persistent coding memory to Codex, Claude Code,
-CodeBuddy CLI, WorkBuddy, DeepSeek Harness, OpenCode, Trae, Cursor, and Qoder.
+CodeBuddy CLI, WorkBuddy, DeepSeek Harness, OpenCode, Trae, Cursor, Qoder, and Antigravity.
 
 ## Requirements
 
 - Node.js 20 or newer (Node.js 24 LTS recommended) and npm.
 - At least one of Codex, Claude Code, CodeBuddy CLI, WorkBuddy, DeepSeek Harness,
-  OpenCode Desktop or CLI, Trae, Cursor, or Qoder.
+  OpenCode Desktop or CLI, Trae, Cursor, Qoder, or Antigravity.
 
 ## Install
 
@@ -90,6 +90,13 @@ from Plugins or `/plugins` if it is not already enabled.
 For Trae, open Settings and enable **Global Hooks** once before starting a new
 Trae session; setup installs the managed Hooks and Skill but cannot switch that
 Trae setting reliably.
+
+Antigravity installs a named Hook bundle, the shared Skill, and its native Repo
+Memory subagent under `~/.gemini/config/`. Set `ANTIGRAVITY_CONFIG_DIR` for a
+custom root. Restart the app, IDE, or `agy`, send a prompt in a new conversation,
+and run `memorax-code-antigravity status --json` to check activation.
+See the Antigravity section in `docs/configuration.md`.
+
 Qoder installs user Hooks in `~/.qoder/settings.json` and the canonical Skill
 in `~/.qoder/skills/memorax-code/`; use `QODER_CONFIG_DIR` for a custom root.
 Restart Qoder and start a new task. The tested target is Desktop 0.4.3 with

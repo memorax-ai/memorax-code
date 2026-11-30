@@ -58,11 +58,11 @@ test("isolated runtime omits ambient authority and isolates client homes and com
     assert.equal(env[`MEMORAX_CODE_${client}_COMMAND`], "/usr/bin/false");
   }
   assert.equal(env.MEMORAX_CODE_SKIP_CODEX_PLUGIN_INSTALL, "1");
-  for (const client of ["CLAUDE", "OPENCODE", "CODEBUDDY", "WORKBUDDY", "TRAE", "CURSOR"]) {
+  for (const client of ["CLAUDE", "OPENCODE", "CODEBUDDY", "WORKBUDDY", "TRAE", "CURSOR", "ANTIGRAVITY"]) {
     assert.equal(env[`MEMORAX_CODE_SKIP_${client}_ADAPTER_INSTALL`], "1");
   }
   for (const key of ["CODEX_HOME", "CLAUDE_CONFIG_DIR", "CLAUDE_HOME", "OPENCODE_CONFIG_DIR", "CODEBUDDY_HOME",
-    "WORKBUDDY_HOME", "TRAE_CN_HOME", "TRAE_HOME", "CURSOR_HOME"]) assert.ok(env[key].startsWith(paths.home + sep), key);
+    "WORKBUDDY_HOME", "TRAE_CN_HOME", "TRAE_HOME", "CURSOR_HOME", "ANTIGRAVITY_CONFIG_DIR", "GEMINI_CLI_HOME"]) assert.ok(env[key].startsWith(paths.home + sep), key);
   assert.equal(env.PATH, [paths.bin, join(paths.prefix, "bin"), "/usr/bin", "/bin", "/usr/sbin", "/sbin"].join(delimiter));
   for (const root of [parse(paths.home).root, "relative", "/tmp/invalid\npath"]) assert.throws(() => isolatedPaths(root));
 });

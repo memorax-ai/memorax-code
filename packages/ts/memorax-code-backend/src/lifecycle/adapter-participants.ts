@@ -5,6 +5,7 @@ import { codexAdapterLifecycle } from "../clients/codex/lifecycle.js";
 import { cursorAdapterLifecycle } from "../clients/cursor/lifecycle.js";
 import { openCodeAdapterLifecycle } from "../clients/opencode/lifecycle.js";
 import { qoderAdapterLifecycle } from "../clients/qoder/lifecycle.js";
+import { antigravityAdapterLifecycle } from "../clients/antigravity/lifecycle.js";
 import { traeAdapterLifecycle } from "../clients/trae/lifecycle.js";
 import type { AdapterLifecycleParticipant } from "./participant.js";
 
@@ -18,4 +19,5 @@ export const ADAPTER_PARTICIPANTS = {
   trae: traeAdapterLifecycle,
   cursor: cursorAdapterLifecycle,
   qoder: qoderAdapterLifecycle,
+  antigravity: antigravityAdapterLifecycle,
 } satisfies Record<Exclude<ClientDescriptor["id"], "dsh">, AdapterLifecycleParticipant<unknown>>;

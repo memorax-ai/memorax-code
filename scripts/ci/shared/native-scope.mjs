@@ -21,7 +21,7 @@ const TEST = /(?:^|\/)test\/|\.test\.[^/]+$/;
 // Client adapter and CI files; the first match wins and null marks a file every client runs. Shared files come first: the
 // canonical Skill ships from the Codex adapter and the Claude adapter links to it, every setup stages the client Hook runtime
 // from the src and runtime-hooks of those two adapters, and adapter-common, the Backend and the npm package serve every
-// client. The CodeBuddy adapter also serves WorkBuddy. DSH, Qoder and Trae have no native matrix in this workflow.
+// client. The CodeBuddy adapter also serves WorkBuddy. Antigravity, DSH, Qoder and Trae have no native matrix in this workflow.
 const OWNERS = [
   [/^packages\/(?:ts\/memorax-code-(?:codex|claude)-adapter\/(?:skills|src|runtime-hooks)\/|ts\/memorax-code-(?:adapter-common|backend)\/|npm\/memorax-code\/)/, null],
   [/^packages\/ts\/memorax-code-codex-adapter\//, ["codex"]],
@@ -29,14 +29,14 @@ const OWNERS = [
   [/^packages\/ts\/memorax-code-claude-adapter\//, ["claude"]],
   [/^packages\/ts\/memorax-code-codebuddy-adapter\//, ["codebuddy", "workbuddy"]],
   [/^packages\/ts\/memorax-code-cursor-adapter\//, ["cursor"]],
-  [/^packages\/ts\/memorax-code-(?:dsh|qoder|trae)-adapter\//, []],
+  [/^packages\/ts\/memorax-code-(?:antigravity|dsh|qoder|trae)-adapter\//, []],
   [/^scripts\/ci\/codex\//, ["codex"]],
   [/^scripts\/ci\/opencode\//, ["opencode"]],
   [/^scripts\/ci\/claude\//, ["claude"]],
   [/^scripts\/ci\/codebuddy-workbuddy\/workbuddy-/, ["workbuddy"]],
   [/^scripts\/ci\/codebuddy-workbuddy\//, ["codebuddy"]],
   [/^scripts\/(?:ci\/cursor|fixtures\/cursor-app)\//, ["cursor"]],
-  [/^scripts\/ci\/(?:dsh|qoder)\//, []],
+  [/^scripts\/ci\/(?:antigravity|dsh|qoder)\//, []],
 ];
 // Files that run nothing they name: documentation, GitHub settings and workflows, whose native steps are read separately,
 // and the Makefile, whose targets run only in Tests, Documentation and the package job that every pull request runs.

@@ -110,7 +110,7 @@ function ensureDisabled(value) {
   return ["0", "false", "no", "off", "disabled"].includes(String(value ?? "").trim().toLowerCase());
 }
 
-async function backendHealthy(connection, timeoutMs) {
+export async function backendHealthy(connection, timeoutMs) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
