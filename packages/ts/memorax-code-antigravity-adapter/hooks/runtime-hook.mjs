@@ -2,7 +2,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, realpathSync } from "node:fs";
 import { lstat, readFile } from "node:fs/promises";
-import { basename, dirname, isAbsolute, join } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { antigravityRepoMemoryAgentPath, nonBlankPath } from "../src/adapter-paths.mjs";
 import { runAntigravityRepoMemoryJob } from "../src/native-repo-memory.mjs";
@@ -28,6 +28,14 @@ const {
   evaluateMemorySkillReminder, markSupplementalReminderForSession, MEMORY_IMPACT_REMINDER_CONTEXT, personalMemoryReminderContext,
 } = await load("hooks/memory-skill-reminder-hook.mjs");
 
+const TERMINAL_WRITEBACK_REASONS = new Set([
+  "already_accepted_locally",
+  "interrupted",
+  "rolled_back",
+  "turn_metadata_missing",
+  "turn_metadata_mismatch",
+]);
+
 let output = {};
 try {
   const input = await readStdinJson();
@@ -42,13 +50,20 @@ async function run(input) {
   const sessionId = input.conversationId;
   if (typeof sessionId !== "string" || !/^[A-Za-z0-9._:-]{1,256}$/.test(sessionId) || sessionId.includes("..")) return;
   const hasTranscriptInput = input.transcriptPath !== undefined || input.artifactDirectoryPath !== undefined;
+  const explicitTranscript = absolutePath(input.transcriptPath);
   const artifactDirectory = absolutePath(input.artifactDirectoryPath);
-  const transcriptPath = absolutePath(input.transcriptPath)
+  if (input.transcriptPath !== undefined && !explicitTranscript) return;
+  if (input.artifactDirectoryPath !== undefined && !artifactDirectory) return;
+  const transcriptPath = explicitTranscript
     ?? (artifactDirectory && join(artifactDirectory, ".system_generated", "logs", "transcript.jsonl"));
   if (hasTranscriptInput || event !== "SessionStart") {
     if (!transcriptPath || basename(transcriptPath) !== "transcript.jsonl") return;
     const pathSession = /[\\/]brain[\\/]([^\\/]+)[\\/]\.system_generated[\\/]logs[\\/]transcript\.jsonl$/.exec(transcriptPath)?.[1];
     if (pathSession !== undefined && pathSession !== sessionId) return;
+    const artifactSession = artifactDirectory && /[\\/]brain[\\/]([^\\/]+)(?:[\\/]|$)/.exec(artifactDirectory)?.[1];
+    if (artifactSession !== undefined && artifactSession !== sessionId) return;
+    if (explicitTranscript && artifactDirectory && /[\\/]brain[\\/]([^\\/]+)[\\/]?$/.test(artifactDirectory)
+      && (pathSession === undefined || !sameBrainTranscript(explicitTranscript, artifactDirectory))) return;
   }
   const metadata = readAdapterState(join(runtimeRoot, ".memorax-code-package.json"));
   const home = absolutePath(metadata?.memoraxCodeHome), antigravityHome = absolutePath(metadata?.antigravityHome);
@@ -89,9 +104,15 @@ async function run(input) {
       const state = readSession(statePath, sessionId);
       const turn = state.activeTurn;
       if (!turn || turn.transcriptPath !== transcriptPath || turn.cwd !== workspace.cwd || turn.workspaceKind !== workspace.workspaceKind) return;
+      const hasLastUserInput = typeof input.lastUserInput === "string" && input.lastUserInput.trim().length > 0;
+      if (hasLastUserInput && !matchesUserInput(turn.turnId, input.lastUserInput)) return;
+      const turnDigest = parseAntigravityTurnId(turn.turnId)?.promptDigest;
+      // When this turn superseded an open prior turn, Stop without a distinct
+      // matching prompt cannot prove it does not belong to the older turn.
+      if (turn.supersededPromptDigests?.length && (!hasLastUserInput || turn.supersededPromptDigests.includes(turnDigest))) return;
       const status = reason === "NO_TOOL_CALL" ? "completed" : "aborted";
       const response = await post(home, "/memory/writeback", { ...command, turnId: turn.turnId, status });
-      if (response?.ok === true) {
+      if (response?.ok === true && (response.scheduled === true || TERMINAL_WRITEBACK_REASONS.has(response.reason))) {
         delete state.activeTurn;
         save(state);
       }
@@ -127,8 +148,7 @@ async function run(input) {
     }
     const turnId = prompt === undefined ? undefined : buildAntigravityTurnId(stepIndex, prompt);
     if (!turnId || (typeof input.lastUserInput === "string" && input.lastUserInput.trim()
-      && !(parseAntigravityTurnId(turnId, input.lastUserInput)
-        || parseAntigravityTurnId(turnId, extractAntigravityUserPrompt(input.lastUserInput) ?? "")))) {
+      && !matchesUserInput(turnId, input.lastUserInput))) {
       // Stop has no native turn ID. Never let an uncorrelated new prompt
       // complete the previous active turn.
       if (state.activeTurn) { delete state.activeTurn; save(state); }
@@ -136,13 +156,20 @@ async function run(input) {
     }
     await ensureBackend();
     if (!active()) return;
+    const superseded = state.activeTurn;
+    const supersededPromptDigests = superseded
+      ? [...new Set([...(superseded.supersededPromptDigests ?? []), parseAntigravityTurnId(superseded.turnId)?.promptDigest].filter(Boolean))].slice(-16)
+      : undefined;
     state.lastHandledStepIndex = stepIndex;
     delete state.activeTurn;
     save(state);
     const turnStart = { ...command, turnId, prompt };
     const response = await post(home, "/memory/turn-start", turnStart);
     if (active() && response?.ok === true && response.recorded === true) {
-      state.activeTurn = { turnId, stepIndex, transcriptPath, ...workspace };
+      state.activeTurn = {
+        turnId, stepIndex, transcriptPath, ...workspace,
+        ...(supersededPromptDigests?.length ? { supersededPromptDigests } : {}),
+      };
       save(state);
     }
     return { turnStart, response };
@@ -221,7 +248,11 @@ function readSession(path, sessionId) {
   const turn = state.activeTurn;
   if (turn !== undefined && (!turn || parseAntigravityTurnId(turn.turnId)?.stepIndex !== turn.stepIndex || turn.stepIndex !== state.lastHandledStepIndex
     || !absolutePath(turn.transcriptPath) || !(turn.workspaceKind === "projectless" && turn.cwd === undefined
-      || turn.workspaceKind === undefined && absolutePath(turn.cwd)))) throw new Error("Invalid Antigravity active turn");
+      || turn.workspaceKind === undefined && absolutePath(turn.cwd))
+    || (turn.supersededPromptDigests !== undefined && (!Array.isArray(turn.supersededPromptDigests)
+      || !turn.supersededPromptDigests.every(digest => typeof digest === "string" && /^[a-f0-9]{64}$/.test(digest)))))) {
+    throw new Error("Invalid Antigravity active turn");
+  }
   return state;
 }
 
@@ -229,7 +260,8 @@ function enabled(home, antigravityHome, runtimeDigest) {
   try {
     const state = readAdapterState(join(home, "adapters", "antigravity", "state.json"));
     return state?.version === 1 && state.runtime === "antigravity" && state.integration === "hooks"
-      && state.enabled === true && state.installPending !== true && state.antigravityHome === antigravityHome
+      && state.enabled === true && (state.installPending === undefined || state.installPending === false)
+      && state.antigravityHome === antigravityHome
       && state.runtimeDigest === runtimeDigest
       && state.runtimePath === join(home, "adapters", "antigravity", "runtime", "generations", runtimeDigest, "hooks", "runtime-hook.mjs")
       && realpathSync(state.runtimePath) === runtimePath;
@@ -257,6 +289,23 @@ function resolveWorkspace(input) {
   }
   const first = absolutePath(workspaces?.[0]);
   return first ? { cwd: first } : undefined;
+}
+
+function matchesUserInput(turnId, userInput) {
+  if (typeof userInput !== "string" || !userInput.trim()) return false;
+  return Boolean(parseAntigravityTurnId(turnId, userInput)
+    || parseAntigravityTurnId(turnId, extractAntigravityUserPrompt(userInput) ?? ""));
+}
+
+function sameBrainTranscript(explicitTranscript, artifactDirectory) {
+  const expected = join(artifactDirectory, ".system_generated", "logs", "transcript.jsonl");
+  if (resolve(explicitTranscript) === resolve(expected)) return true;
+  if (!/[\\/]\.system_generated[\\/]logs[\\/]transcript\.jsonl$/.test(explicitTranscript)) return false;
+  try {
+    return realpathSync(dirname(dirname(dirname(explicitTranscript)))) === realpathSync(artifactDirectory);
+  } catch {
+    return false;
+  }
 }
 
 function absolutePath(value) {

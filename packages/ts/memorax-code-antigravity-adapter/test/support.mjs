@@ -29,7 +29,10 @@ export async function fixture(t, { install = true, server = false } = {}) {
       if (request.url === "/health") reply = { ok: value.healthy, service: "memorax-code-backend" };
       if (request.url === "/memory/turn-start") reply = { ok: true, recorded: value.recorded, userNotice: value.notice, repoMemoryWorktree: value.repoMemoryWorktree };
       if (request.url === "/memory/search-guidance") reply = value.searchGuidance ?? { ok: true, decision: "skip" };
-      if (request.url === "/memory/writeback") reply = { ok: true, scheduled: body?.status === "completed" };
+      if (request.url === "/memory/writeback") {
+        reply = value.writebackReply?.(body)
+          ?? (body?.status === "completed" ? { ok: true, scheduled: true } : { ok: true, scheduled: false, reason: "interrupted" });
+      }
       response.writeHead(200, { "content-type": "application/json" });
       response.end(JSON.stringify(reply));
     });

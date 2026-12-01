@@ -36,6 +36,7 @@ function antigravityApplicationCandidates({ env, home, platform }) {
     return [
       env.LOCALAPPDATA && win32.join(env.LOCALAPPDATA, "Programs", "Antigravity", "Antigravity.exe"),
       env.LOCALAPPDATA && win32.join(env.LOCALAPPDATA, "Programs", "antigravity", "Antigravity.exe"),
+      env.LOCALAPPDATA && win32.join(env.LOCALAPPDATA, "agy", "bin", "agy.exe"),
       env.ProgramFiles && win32.join(env.ProgramFiles, "Antigravity", "Antigravity.exe"),
       win32.join(home, ".local", "bin", "agy.exe"),
     ].filter(Boolean);

@@ -19,6 +19,12 @@ test("configuration roots preserve spaces and discovery recognizes the IDE, App,
     ["win32", win32.join(home, ".local", "bin", "agy.exe")], ["linux", join(home, ".gemini", "antigravity-ide")]]) {
     assert.equal(antigravityInstallationDetected({ env: {}, home, platform, pathExists: path => native === path }), true);
   }
+  const localAppData = "C:\\Users\\dev\\AppData\\Local";
+  const officialWinCli = win32.join(localAppData, "agy", "bin", "agy.exe");
+  assert.equal(antigravityInstallationDetected({
+    env: { LOCALAPPDATA: localAppData }, home: "C:\\Users\\dev", platform: "win32",
+    pathExists: path => path === officialWinCli,
+  }), true);
   assert.equal(antigravityInstallationDetected({ env: {}, home, platform: "linux", pathExists: () => false }), false);
 });
 
@@ -59,6 +65,19 @@ test("install, reconcile, disable and remove own a single Hook bundle and only t
   const agent = await readFile(installed.antigravityRepoMemoryAgent.path, "utf8");
   assert.match(agent, /subagent: true\nmainAgent: false\ntools: \[read_file, edit_file, write_file, run_command\]/);
   assert.match(agent, /<!-- memorax-code-antigravity-repo-memory-agent-v1 -->/);
+  assert.equal((await enableAntigravityAdapter(f.options)).changed, false);
+  // Key reordering inside the managed Hook bundle must remain equivalent and idempotent.
+  const reordered = {
+    ...sibling,
+    "memorax-code": {
+      Stop: [{ timeout: 40, command, type: "command" }],
+      PreInvocation: [{ timeout: 150, command, type: "command" }],
+      SessionStart: [{ timeout: 120, command, type: "command" }],
+      enabled: true,
+    },
+  };
+  await writeFile(hooks, JSON.stringify(reordered, null, 2));
+  assert.equal((await readAntigravityAdapterStatus(f.options)).enabled, true);
   assert.equal((await enableAntigravityAdapter(f.options)).changed, false);
   if (process.platform !== "win32") assert.equal((await stat(installed.statePath)).mode & 0o777, 0o600);
   assert.equal((await disableAntigravityAdapter(f.options)).ok, true);
@@ -126,6 +145,19 @@ test("user Skill, native agent and installation scope are protected; missing age
   assert.equal((await enableAntigravityAdapter(f.options)).reason, "skill_conflict");
   assert.equal(await readFile(skill, "utf8"), "user skill");
   assert.deepEqual(await json(f.installed.hooksPath), {});
+});
+
+test("symlinked Skill package metadata marker is rejected as skill_conflict", async t => {
+  if (process.platform === "win32") return t.skip("file symlink creation unavailable");
+  const f = await fixture(t);
+  const marker = join(f.installed.skillPath, ".memorax-code-package.json");
+  const outside = join(f.root, "external-marker.json");
+  await writeFile(outside, await readFile(marker, "utf8"));
+  await rm(marker);
+  await symlink(outside, marker, "file");
+  assert.equal((await readAntigravityAdapterStatus(f.options)).enabled, false);
+  assert.equal((await enableAntigravityAdapter(f.options)).reason, "skill_conflict");
+  assert.equal((await removeAntigravityAdapter(f.options)).reason, "skill_conflict");
 });
 
 test("status and doctor inspect space-suffixed homes and reject lifecycle mutations", async t => {

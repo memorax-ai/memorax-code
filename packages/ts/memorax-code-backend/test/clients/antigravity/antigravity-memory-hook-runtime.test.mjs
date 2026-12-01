@@ -1,11 +1,14 @@
 import assert from "node:assert/strict";
+import { createServer } from "node:http";
 import { mkdir, mkdtemp, open, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { buildAntigravityTurnId } from "../../../../memorax-code-adapter-common/src/clients/antigravity-turn-id.mjs";
 import { createAntigravityMemoryHookRuntime } from "../../../dist/clients/antigravity/memory-hook-runtime.js";
+import { runMemoryCli } from "../../../dist/memory/cli.js";
 import { readCurrentTraceTurn, readOpenTraceTurn } from "../../../dist/trace/store.js";
+import { listen } from "../../support/helpers.mjs";
 
 async function fixture(t, { projectless = false, ...options } = {}) {
   const root = await mkdtemp(join(tmpdir(), "antigravity-runtime-"));
@@ -44,7 +47,7 @@ async function fixture(t, { projectless = false, ...options } = {}) {
     await writeFile(transcriptPath, records.map((r) => JSON.stringify(r)).join("\n") + "\n");
   };
   const bridge = { client: "antigravity", memoraxCodeHome: home, expectedSessionId: sessionId };
-  return { cwd, root, runtime, writes, start, finish, native, bridge, transcriptPath };
+  return { cwd, env, home, root, runtime, writes, start, finish, native, bridge, sessionId, transcriptPath };
 }
 
 for (const projectless of [true, false]) {
@@ -141,4 +144,76 @@ test("re-registering an existing session refreshes LRU recency before evicting o
   await f.native(1, "A1", "Answer A1.");
   assert.equal((await f.runtime.writeback(f.finish(a1))).scheduled, true);
   assert.equal((await f.runtime.writeback(f.finish(turn("session-b", 0, "B0")))).reason, "turn_metadata_missing");
+});
+
+test("workspace_scope_mismatch preserves the bound current-turn record and blocks CLI Search and Add with zero provider requests", async (t) => {
+  let providerRequests = 0;
+  const server = createServer((req, res) => {
+    providerRequests += 1;
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({ success: true, data: { data: [] } }));
+  });
+  const baseUrl = await listen(server);
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+
+  for (const completeBeforeSwitch of [false, true]) {
+    const f = await fixture(t);
+    const repoB = join(f.root, "repo-b");
+    const gitB = join(repoB, ".git");
+    await mkdir(join(gitB, "objects"), { recursive: true });
+    await mkdir(join(gitB, "refs"));
+    await writeFile(join(gitB, "HEAD"), "ref: refs/heads/main\n");
+    await writeFile(join(gitB, "config"), '[core]\nrepositoryformatversion = 0\n[remote "origin"]\nurl = https://example.test/owner/repo-b.git\n');
+
+    const turn0 = f.start(0, "Turn in Repo A.");
+    assert.equal((await f.runtime.recordTurnStart(turn0)).recorded, true);
+    if (completeBeforeSwitch) {
+      await f.native(0, turn0.prompt, "Done in Repo A.");
+      assert.equal((await f.runtime.writeback(f.finish(turn0))).scheduled, true);
+    }
+
+    const turn1InB = { ...f.start(5, "Switch to Repo B."), cwd: repoB };
+    const rejected = await f.runtime.recordTurnStart(turn1InB);
+    assert.deepEqual(rejected, { ok: true, recorded: false, reason: "workspace_scope_mismatch" });
+
+    // Operational CLI bridge must still hold Repo A (never overwritten with B, never deleted).
+    const current = await readCurrentTraceTurn(f.bridge);
+    assert.equal(current.ok, true);
+    assert.equal(current.traceContext.cwd, f.cwd);
+
+    const cliEnv = { ...f.env, MEMORAX_CODE_MEMORAX_ENDPOINT: baseUrl };
+    const beforeRequests = providerRequests;
+    for (const bindingEnv of [
+      { ...cliEnv, ANTIGRAVITY_CONVERSATION_ID: f.sessionId },
+      { ...cliEnv, MEMORAX_CODE_MEMORY_CLI_TRACE_CLIENT: "antigravity", MEMORAX_CODE_MEMORY_CLI_TRACE_SESSION_ID: f.sessionId },
+    ]) {
+      const search = await runMemoryCli(["search", "--query", "query in B"], { cwd: repoB, env: bindingEnv });
+      assert.equal(search.ok, false);
+      assert.equal(search.errorCode, "MEMORY_SCOPE_MISMATCH");
+      assert.equal(search.workspaceScopeReason, "workspace_scope_mismatch");
+      const add = await runMemoryCli(["add", "--memory", "fact in B", "--type", "preference", "--reason", "scope guard"], { cwd: repoB, env: bindingEnv });
+      assert.equal(add.ok, false);
+      assert.equal(add.errorCode, "MEMORY_SCOPE_MISMATCH");
+      assert.equal(add.workspaceScopeReason, "workspace_scope_mismatch");
+    }
+    assert.equal(providerRequests, beforeRequests, "conflicted session must send zero provider requests");
+
+    // A fresh session bound in Repo B works normally.
+    const freshSessionId = `fresh-repo-b-${completeBeforeSwitch}`;
+    const freshStart = await f.runtime.recordTurnStart({ ...turn1InB, sessionId: freshSessionId });
+    assert.equal(freshStart.recorded, true);
+    const freshSearch = await runMemoryCli(["search", "--query", "query in B"], {
+      cwd: repoB,
+      env: { ...cliEnv, ANTIGRAVITY_CONVERSATION_ID: freshSessionId },
+    });
+    assert.equal(freshSearch.ok, true);
+    assert.equal(providerRequests, beforeRequests + 1);
+  }
+});
+
+test("monotonic step indices accept high step numbers without a fixed turn-history cap", async (t) => {
+  const f = await fixture(t);
+  assert.equal((await f.runtime.recordTurnStart(f.start(5000, "High step."))).recorded, true);
+  assert.equal((await f.runtime.recordTurnStart(f.start(4999, "Older step."))).reason, "turn_already_observed");
+  assert.equal((await f.runtime.recordTurnStart(f.start(5001, "Next high step."))).recorded, true);
 });

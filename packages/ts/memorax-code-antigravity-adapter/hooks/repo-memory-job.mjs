@@ -36,7 +36,8 @@ function installedOptions() {
       const state = JSON.parse(readFileSync(join(home, "adapters", "antigravity", "state.json"), "utf8"));
       const generation = join(home, "adapters", "antigravity", "runtime", "generations", metadata.runtimeDigest);
       if (state.version !== 1 || state.runtime !== "antigravity" || state.integration !== "hooks"
-        || state.enabled !== true || state.installPending === true || state.antigravityHome !== antigravityHome
+        || state.enabled !== true || (state.installPending !== undefined && state.installPending !== false)
+        || state.antigravityHome !== antigravityHome
         || state.runtimeDigest !== metadata.runtimeDigest || state.runtimePath !== join(generation, "hooks", "runtime-hook.mjs")
         || realpathSync(join(generation, "hooks", "repo-memory-job.mjs")) !== helperPath) throw new Error("Antigravity Repo Memory helper is disabled or superseded");
       if (!/^[a-f0-9]{64}$/.test(state.agentDigest)

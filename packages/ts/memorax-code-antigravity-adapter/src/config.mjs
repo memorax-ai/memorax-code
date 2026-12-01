@@ -5,6 +5,7 @@ import {
 } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { isDeepStrictEqual } from "node:util";
 import {
   readJsonFile, withJsonFileLock, withJsonFileLockAsync,
 } from "../../memorax-code-adapter-common/src/config-utils.mjs";
@@ -58,7 +59,7 @@ export async function enableAntigravityAdapter(options = {}) {
         ...metadata, owner: OWNER, skillDigest,
       };
       delete skillMetadata.npmExecPath;
-      const skillCurrent = sameJson(readJsonFile(join(paths.skillPath, PACKAGE_METADATA))?.value, skillMetadata)
+      const skillCurrent = sameJson(readRegularJsonFile(join(paths.skillPath, PACKAGE_METADATA)), skillMetadata)
         && directoryDigestIfPresent(paths.skillPath) === skillDigest;
       const agentCurrent = fileDigest(paths.agentPath) === agentDigest;
       const current = previous?.enabled === true && previous.installPending !== true && previous.runtimeDigest === runtimeDigest
@@ -78,7 +79,7 @@ export async function enableAntigravityAdapter(options = {}) {
       // upgrade can recover without adopting an unrelated or user-edited Skill.
       writeRecord(paths.statePath, {
         ...state, enabled: false, installPending: true,
-        skillDigest: readJsonFile(join(paths.skillPath, PACKAGE_METADATA))?.value?.skillDigest
+        skillDigest: readRegularJsonFile(join(paths.skillPath, PACKAGE_METADATA))?.skillDigest
           ?? previous?.skillDigest ?? skillDigest,
         pendingSkillDigest: skillDigest,
         agentDigest: fileDigest(paths.agentPath) ?? previous?.agentDigest ?? agentDigest,
@@ -181,7 +182,7 @@ async function status(paths, extra = {}) {
   const configured = hooksConfigured(manifest, state.hook);
   const runtimeMetadata = readCurrentRuntimeMetadata(paths, state);
   const runtimeCurrent = runtimeMetadata !== undefined;
-  const skillMetadata = readJsonFile(join(paths.skillPath, PACKAGE_METADATA))?.value;
+  const skillMetadata = readRegularJsonFile(join(paths.skillPath, PACKAGE_METADATA));
   const skillCurrent = !skillConflict(state, paths)
     && directoryDigestIfPresent(paths.skillPath) === state.skillDigest
     && nonBlankPath(runtimeMetadata?.memoraxCodeCommand) !== undefined
@@ -264,7 +265,7 @@ function validateState(state, paths) {
 
 function skillConflict(state, paths) {
   if (!entryExists(paths.skillPath)) return undefined;
-  const metadata = readJsonFile(join(paths.skillPath, PACKAGE_METADATA))?.value;
+  const metadata = readRegularJsonFile(join(paths.skillPath, PACKAGE_METADATA));
   const owned = state && regularDirectory(paths.skillPath) && metadata?.version === 1
     && metadata.owner === OWNER && metadata.antigravityHome === paths.antigravityHome
     && metadata.memoraxCodeHome === paths.memoraxCodeHome
@@ -499,6 +500,10 @@ function isRecord(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
+function readRegularJsonFile(path) {
+  return regularFile(path) ? readJsonFile(path)?.value : undefined;
+}
+
 function sameJson(left, right) {
-  return JSON.stringify(left) === JSON.stringify(right);
+  return isDeepStrictEqual(left, right);
 }

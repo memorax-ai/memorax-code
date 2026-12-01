@@ -1,4 +1,4 @@
-import { isAbsolute } from "node:path";
+import { basename, isAbsolute } from "node:path";
 import { isWireClientId, type ClientDescriptor } from "../../../memorax-code-adapter-common/src/clients/client-descriptors.mjs";
 import { isRecord } from "../shared/record.js";
 import { parseNativeMessageTimestamp } from "../shared/message-time.js";
@@ -719,7 +719,8 @@ function antigravityCommandIdentity(
     || !/^[A-Za-z0-9._:-]{1,256}$/.test(base.sessionId) || base.sessionId.includes("..")
     || !validExclusiveWorkspace(base) || base.cwd?.split(/[\\/]/).includes("..")
     || !transcriptPath || !isAbsolute(transcriptPath) || transcriptPath.includes("\0")
-    || transcriptPath.split(/[\\/]/).includes("..")) return undefined;
+    || transcriptPath.split(/[\\/]/).includes("..")
+    || basename(transcriptPath) !== "transcript.jsonl") return undefined;
   const cid = /[\\/]brain[\\/]([^\\/]+)[\\/]\.system_generated[\\/]logs[\\/]transcript\.jsonl$/.exec(transcriptPath)?.[1];
   if (cid !== undefined && cid !== base.sessionId) return undefined;
   return { turnId, transcriptPath };

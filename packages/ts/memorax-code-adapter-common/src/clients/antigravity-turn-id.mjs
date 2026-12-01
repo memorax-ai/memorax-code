@@ -18,12 +18,23 @@ export function parseAntigravityTurnId(turnId, prompt) {
 export function extractAntigravityUserPrompt(rawContent) {
   if (typeof rawContent !== "string") return undefined;
   let text = rawContent.replace(/^<CONTEXT_SUMMARY>[\s\S]*?<\/CONTEXT_SUMMARY>\s*/, "");
+  if (text.startsWith("<USER_REQUEST>")) {
+    if (/<\/ADDITIONAL_METADATA>\s*$/.test(text)) {
+      const closeTag = "</USER_REQUEST>";
+      const closeIndex = text.lastIndexOf(closeTag);
+      if (closeIndex >= 0) {
+        const afterClose = text.slice(closeIndex + closeTag.length);
+        if (/^\s*<ADDITIONAL_METADATA>[\s\S]*<\/ADDITIONAL_METADATA>\s*$/.test(afterClose)) {
+          text = text.slice(0, closeIndex + closeTag.length);
+        }
+      }
+    }
+    return /^<USER_REQUEST>(?:\r?\n)?([\s\S]*?)(?:\r?\n)?<\/USER_REQUEST>$/.exec(text)?.[1];
+  }
   if (/<\/ADDITIONAL_METADATA>\s*$/.test(text)) {
     const start = text.lastIndexOf("<ADDITIONAL_METADATA>");
     if (start >= 0) text = text.slice(0, start).replace(/\r?\n$/, "");
   }
-  if (text.startsWith("<USER_REQUEST>") || text.endsWith("</USER_REQUEST>")) {
-    return /^<USER_REQUEST>(?:\r?\n)?([\s\S]*?)(?:\r?\n)?<\/USER_REQUEST>$/.exec(text)?.[1];
-  }
+  if (text.endsWith("</USER_REQUEST>")) return undefined;
   return text;
 }

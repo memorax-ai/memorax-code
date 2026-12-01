@@ -754,11 +754,19 @@ For Skill-driven Search and Add, use the command environment supplied in the
 conversation: the installation's `MEMORAX_CODE_HOME`,
 `MEMORAX_CODE_MEMORY_CLI_TRACE_CLIENT=antigravity`, and
 `MEMORAX_CODE_MEMORY_CLI_TRACE_SESSION_ID` set to the exact conversation ID.
-The CLI can then match its working directory to that conversation. In a
-no-folder chat, run the command from a readable, non-Git directory to use
-`General`; a Git directory belongs to a different scope. Shell tools need
-not inherit the Hook environment. A standalone CLI without the conversation
-binding uses its working directory.
+When explicit trace variables are absent, `memorax-cli` also binds to the
+native `ANTIGRAVITY_CONVERSATION_ID` injected by Antigravity shell tools.
+Session-binding precedence is `DSH_SHELL=1` (`DSH_SESSION_ID`), then the
+explicit `MEMORAX_CODE_MEMORY_CLI_TRACE_CLIENT` and
+`MEMORAX_CODE_MEMORY_CLI_TRACE_SESSION_ID` pair, then `CODEBUDDY_SESSION_ID`,
+then `CODEX_THREAD_ID`, and finally `ANTIGRAVITY_CONVERSATION_ID`. Precedence
+terminates fail-closed: an incomplete DSH identity (`DSH_SHELL=1` without
+`DSH_SESSION_ID`) or an invalid or incomplete explicit trace pair does not fall
+through to lower-priority native variables. The CLI can then match its working
+directory to that conversation. In a no-folder chat, run the command from a
+readable, non-Git directory to use `General`; a Git directory belongs to a
+different scope. Shell tools need not inherit the Hook environment. A
+standalone CLI without the conversation binding uses its working directory.
 
 A new explicit user step starts a turn. Later model calls in its tool loop
 reuse that turn; a subagent transcript without explicit user input starts none.
@@ -766,7 +774,8 @@ A checkpoint or `/compact` restores supplemental reminders on the next
 eligible prompt. Quota notices appear in the user's Markdown channel, separate
 from the model's reminders. Only `NO_TOOL_CALL` completion qualifies for
 automatic Add. The Backend matches the user step, prompt, and final model text
-in the native log, using the sibling full transcript for truncated records.
+in the native log, using the sibling full transcript only for fields marked
+truncated in the compact record.
 See [Antigravity troubleshooting](troubleshooting.md#antigravity-hooks-or-writeback-is-inactive).
 
 ## MemoraX connection
@@ -826,7 +835,7 @@ workspaces. Recognized default chat directories instead share
 | WorkBuddy | A valid `YYYY-MM-DD-HH-mm-ss` direct child of `~/WorkBuddy`, or of WorkBuddy's configured `defaultWorkspacePath`. |
 | OpenCode | The exact `Default Project` directory under the system Documents directory, including supported Documents redirection. |
 | Cursor | A conversation with no selected workspace or folder (`workspace_roots: []`); no physical directory is required. |
-| Antigravity | A conversation with an explicitly empty `workspacePaths` list; the Hook omits `cwd`. Otherwise it requires an absolute workspace path. |
+| Antigravity | A conversation with an explicitly empty `workspacePaths` list, or with both `workspacePaths` and `cwd` omitted by protojson; the Hook omits `cwd`. Otherwise it requires an absolute workspace path. |
 | Qoder | The exact generated `~/Documents/Qoder/<YYYY-MM-DD>/<session-key>` task directory, with a valid date and native session key; real-path containment is required. |
 
 A verified Git repository takes precedence over default-directory detection.

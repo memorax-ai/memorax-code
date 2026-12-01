@@ -16,8 +16,7 @@ type Turn = {
   command: AntigravityTurnStartCommand; metadata: MemoryTurnState; stepIndex: number;
   outcome?: "completed" | "interrupted";
 };
-type Session = { current: Turn; seenTurnIds: Set<string> };
-const MAX_SESSION_TURNS = 4096;
+type Session = { current: Turn };
 type RuntimeOptions = HarnessMemoryRuntimeOptions & { transcriptReadAttempts?: number; transcriptRetryDelayMs?: number };
 
 export function createAntigravityMemoryHookRuntime(options: RuntimeOptions = {}) {
@@ -90,11 +89,25 @@ export function createAntigravityMemoryHookRuntime(options: RuntimeOptions = {})
         }
         // The transcript's monotonic step index also excludes an out-of-order
         // arrival whose ID was never seen (or whose digest was changed).
-        if (session && (session.seenTurnIds.has(command.turnId) || identity.stepIndex <= session.current.stepIndex)) {
+        if (session && identity.stepIndex <= session.current.stepIndex) {
           return { ok: true, recorded: false, reason: "turn_already_observed" };
         }
-        if (session && session.seenTurnIds.size >= MAX_SESSION_TURNS) {
-          return { ok: true, recorded: false, reason: "session_turn_history_full" };
+        // Validate workspace scope before superseding the prior turn or
+        // publishing a new operational CLI bridge record, so a cross-repository
+        // turn cannot overwrite the session's bound scope for memorax-cli.
+        const repositoryMemory = await memory.resolveRepositoryMemory({
+          sessionId: command.sessionId,
+          cwd: command.cwd,
+          workspaceKind: command.workspaceKind,
+        });
+        if (!repositoryMemory.ok && repositoryMemory.reason !== "config_missing") {
+          options.diagnosticLogger?.("antigravity_memory.turn_start", {
+            sessionId: command.sessionId,
+            turnId: command.turnId,
+            recorded: false,
+            workspaceScopeReason: repositoryMemory.reason,
+          });
+          return { ok: true, recorded: false, reason: repositoryMemory.reason };
         }
         if (previous && !previous.outcome) {
           memory.turnCoordinator.discardTurn(previous.metadata, "superseded");
@@ -108,12 +121,10 @@ export function createAntigravityMemoryHookRuntime(options: RuntimeOptions = {})
         const traceContext = traceContextFromAntigravityHookBody(command, new Date(createdAt).toISOString());
         const result = await memory.recordTurnStart({
           sessionId: command.sessionId, clientTurnId: command.turnId, cwd: command.cwd, workspaceKind: command.workspaceKind,
-          transcriptPath: command.transcriptPath, createdAt, traceContext, prompt: command.prompt,
+          transcriptPath: command.transcriptPath, createdAt, traceContext, prompt: command.prompt, repositoryMemory,
           onTurnRegistered(metadata) {
-            const seenTurnIds = session?.seenTurnIds ?? new Set<string>();
-            seenTurnIds.add(command.turnId);
             sessions.delete(command.sessionId);
-            sessions.set(command.sessionId, { current: { command, metadata, stepIndex: identity.stepIndex }, seenTurnIds });
+            sessions.set(command.sessionId, { current: { command, metadata, stepIndex: identity.stepIndex } });
             if (sessions.size > limit) sessions.delete(sessions.keys().next().value!);
           },
         });

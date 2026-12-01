@@ -60,6 +60,34 @@ test("truncation requires the exact full record and cannot hide tool calls", asy
   }
 });
 
+test("field-scoped truncation skips full log for thinking-only truncation and merges only marked fields", async (t) => {
+  const f = await fixture(t);
+  await writeFile(f.transcriptPath, jsonl([
+    { ...user, truncated_fields: ["attachments"] },
+    { ...answer, truncated_fields: ["thinking"] },
+  ]));
+  const result = await f.read();
+  assert.equal(result.ok, true);
+  assert.equal(result.turn.userPrompt, prompt);
+  assert.equal(result.turn.assistantReply, answer.content);
+
+  // tool_calls-only truncation merges tool_calls while preserving compact content.
+  await writeFile(f.transcriptPath, jsonl([user, { ...answer, truncated_fields: ["tool_calls"], content: "Compact visible answer." }]));
+  await writeFile(f.fullPath, jsonl([user, { ...answer, tool_calls: [], content: "Ignored full text." }]));
+  const merged = await f.read();
+  assert.equal(merged.ok, true);
+  assert.equal(merged.turn.assistantReply, "Compact visible answer.");
+
+  // Full tool_calls non-empty or still truncated rejects as turn_incomplete.
+  for (const fullAnswer of [
+    { ...answer, tool_calls: [{ name: "read" }] },
+    { ...answer, truncated_fields: ["tool_calls"] },
+  ]) {
+    await writeFile(f.fullPath, jsonl([user, fullAnswer]));
+    assert.equal((await f.read()).reason, "turn_incomplete");
+  }
+});
+
 test("malformed, background and unfinished native turns fail closed", async (t) => {
   const f = await fixture(t);
   for (const [reason, records] of [
@@ -104,6 +132,23 @@ test("symlinked compact, full, and parent paths cannot supply native content", a
   const realLogs = join(dirname(f.logs), "elsewhere");
   await rename(f.logs, realLogs);
   await symlink(realLogs, f.logs, process.platform === "win32" ? "junction" : "dir");
+  assert.equal((await f.read()).reason, "transcript_unavailable");
+
+  // Restore logs/ as a real directory, then test symlinked .system_generated and <cid> directories.
+  await rm(f.logs);
+  await rename(realLogs, f.logs);
+  const sysGen = dirname(f.logs);
+  const realSysGen = join(dirname(sysGen), "real-sysgen");
+  await rename(sysGen, realSysGen);
+  await symlink(realSysGen, sysGen, process.platform === "win32" ? "junction" : "dir");
+  assert.equal((await f.read()).reason, "transcript_unavailable");
+  await rm(sysGen);
+  await rename(realSysGen, sysGen);
+
+  const sessionDir = dirname(sysGen);
+  const realSessionDir = join(dirname(sessionDir), "other-session-dir");
+  await rename(sessionDir, realSessionDir);
+  await symlink(realSessionDir, sessionDir, process.platform === "win32" ? "junction" : "dir");
   assert.equal((await f.read()).reason, "transcript_unavailable");
 });
 

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
 import {
   parsePreCompactCommand,
@@ -316,7 +317,11 @@ test("Antigravity requires a native transcript and exactly one workspace identit
     [parseTurnStartCommand, start], [parseWritebackCommand, writeback],
     [parseSkillReminderCommand, { ...identity, content: "A reminder.", triggers: ["cadence"] }],
   ]) {
-    const command = { ...cmd, cwd: cmd.cwd + " ", transcriptPath: cmd.transcriptPath + " " };
+    const command = {
+      ...cmd,
+      cwd: cmd.cwd + " ",
+      transcriptPath: join(dirname(cmd.transcriptPath) + " ", "transcript.jsonl"),
+    };
     assert.deepEqual(parse(command), { ok: true, command });
     const { cwd, ...noCwd } = command;
     const classified = { ...noCwd, workspaceKind: "projectless" };
@@ -324,6 +329,8 @@ test("Antigravity requires a native transcript and exactly one workspace identit
     for (const fields of [
       { workspaceKind: "projectless" }, { workspaceKind: "project" }, { cwd: " " }, { cwd: "relative" },
       { sessionId: "../x" }, { transcriptPath: " " }, { transcriptPath: "relative" }, { transcriptPath: "x\0y" },
+      { transcriptPath: cmd.transcriptPath + " " },
+      { transcriptPath: join(dirname(cmd.transcriptPath), "other.jsonl") },
     ]) assert.deepEqual(parse({ ...command, ...fields }), INVALID);
     assert.deepEqual(parse(noCwd), INVALID);
   }

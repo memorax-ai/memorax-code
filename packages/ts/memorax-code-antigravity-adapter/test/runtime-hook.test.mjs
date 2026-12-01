@@ -55,7 +55,9 @@ test("new native user steps register once, preserve path and prompt spaces, and 
   await appendFile(log, JSON.stringify(step(1, "PLANNER_RESPONSE", "MODEL")) + "\n");
   assert.deepEqual(await result(f, input), {});
   assert.equal(f.requests.length, count);
-  assert.deepEqual(await result(f, { ...input, hookEventName: "Stop", terminationReason: "NO_TOOL_CALL", lastUserInput: "not writeback content" }), { decision: "stop" });
+  assert.deepEqual(await result(f, { ...input, hookEventName: "Stop", terminationReason: "NO_TOOL_CALL", lastUserInput: "not matching active turn" }), { decision: "stop" });
+  assert.equal(f.requests.length, count);
+  assert.deepEqual(await result(f, { ...input, hookEventName: "Stop", terminationReason: "NO_TOOL_CALL" }), { decision: "stop" });
   assert.deepEqual(f.requests.at(-1), { path: "/memory/writeback", body: { version: 1, client: "antigravity", sessionId: input.conversationId,
     transcriptPath: log, cwd, turnId: buildAntigravityTurnId(0, prompt), status: "completed" } });
   assert.deepEqual(await result(f, input), {});
@@ -288,4 +290,101 @@ test("unrecorded or failed turn-start leaves activeTurn unarmed and unwrapped li
   assert.deepEqual(await result(f, { ...input, hookEventName: "Stop", terminationReason: "NO_TOOL_CALL" }), { decision: "stop" });
   assert.equal(f.requests.at(-1).path, "/memory/writeback");
   assert.equal(f.requests.at(-1).body.turnId, buildAntigravityTurnId(3, literal));
+});
+
+test("late Stop cannot abort or consume a superseding turn; retained rejection allows Hook retry", async t => {
+  const f = await fixture(t, { server: true });
+  const input = hookInput(f);
+
+  // Turn 0 starts and stays open (no Stop yet); Turn 1 supersedes with a different prompt.
+  await transcript(input.transcriptPath, user(0, "First prompt"));
+  await result(f, { ...input, lastUserInput: "First prompt" });
+  await appendFile(input.transcriptPath, JSON.stringify(user(1, "Second prompt")) + "\n");
+  await result(f, { ...input, lastUserInput: "Second prompt" });
+  const afterTurn1Start = f.requests.length;
+
+  // Late Stop for Turn 0 (different prompt) and Stop missing lastUserInput must leave Turn 1 intact.
+  assert.deepEqual(await result(f, { ...input, hookEventName: "Stop", terminationReason: "USER_CANCELED", lastUserInput: "First prompt" }), { decision: "stop" });
+  assert.deepEqual(await result(f, { ...input, hookEventName: "Stop", terminationReason: "USER_CANCELED" }), { decision: "stop" });
+  assert.equal(f.requests.length, afterTurn1Start);
+
+  // Turn 1 Stop hits retained decision_error, keeps activeTurn, then succeeds on retry.
+  f.writebackReply = () => ({ ok: true, scheduled: false, reason: "decision_error" });
+  assert.deepEqual(await result(f, { ...input, hookEventName: "Stop", terminationReason: "NO_TOOL_CALL", lastUserInput: "Second prompt" }), { decision: "stop" });
+  assert.equal(f.requests.at(-1).path, "/memory/writeback");
+  assert.equal(f.requests.at(-1).body.turnId, buildAntigravityTurnId(1, "Second prompt"));
+
+  f.writebackReply = undefined;
+  assert.deepEqual(await result(f, { ...input, hookEventName: "Stop", terminationReason: "NO_TOOL_CALL", lastUserInput: "Second prompt" }), { decision: "stop" });
+  const afterRetrySuccess = f.requests.length;
+  assert.equal(f.requests.at(-1).path, "/memory/writeback");
+  assert.equal(f.requests.at(-1).body.turnId, buildAntigravityTurnId(1, "Second prompt"));
+
+  // Once accepted, a duplicate Stop is a no-op.
+  assert.deepEqual(await result(f, { ...input, hookEventName: "Stop", terminationReason: "NO_TOOL_CALL", lastUserInput: "Second prompt" }), { decision: "stop" });
+  assert.equal(f.requests.length, afterRetrySuccess);
+
+  // Same-prompt supersede: Turn 2 ("Continue") stays open, Turn 3 ("Continue") supersedes it.
+  // Stop with "Continue" or omitted lastUserInput cannot disambiguate Turn 2 vs Turn 3.
+  await appendFile(input.transcriptPath, JSON.stringify(user(2, "Continue")) + "\n");
+  await result(f, { ...input, lastUserInput: "Continue" });
+  await appendFile(input.transcriptPath, JSON.stringify(user(3, "Continue")) + "\n");
+  await result(f, { ...input, lastUserInput: "Continue" });
+  const afterSamePromptSupersede = f.requests.length;
+  assert.deepEqual(await result(f, { ...input, hookEventName: "Stop", terminationReason: "NO_TOOL_CALL", lastUserInput: "Continue" }), { decision: "stop" });
+  assert.deepEqual(await result(f, { ...input, hookEventName: "Stop", terminationReason: "USER_CANCELED" }), { decision: "stop" });
+  assert.equal(f.requests.length, afterSamePromptSupersede);
+});
+
+test("mismatched artifact/transcript roots, symlinked session dirs, non-content truncation, and corrupt installPending", async t => {
+  const f = await fixture(t, { server: true });
+  const brainA = join(f.root, "a", "brain", "session-1");
+  const brainB = join(f.root, "b", "brain", "session-1");
+  const logA = join(brainA, ".system_generated", "logs", "transcript.jsonl");
+  const logB = join(brainB, ".system_generated", "logs", "transcript.jsonl");
+  await transcript(logA, { ...user(0, "Non-content truncated prompt"), truncated_fields: ["attachments"] });
+  await transcript(logB, user(0, "Other root prompt"));
+
+  // Mismatched explicit artifactDirectoryPath vs transcriptPath or foreign brain session must fail before transport.
+  assert.deepEqual(await result(f, hookInput(f, {
+    artifactDirectoryPath: join(f.root, "a", "brain", "other-session"),
+    transcriptPath: logA,
+  })), {});
+  assert.deepEqual(await result(f, hookInput(f, {
+    artifactDirectoryPath: brainA,
+    transcriptPath: logB,
+  })), {});
+  assert.deepEqual(f.requests, []);
+
+  // Symlinked native <cid> directory is rejected even when logs/ and transcript.jsonl are regular.
+  if (process.platform !== "win32") {
+    const linkedBrain = join(f.root, "c", "brain", "session-1");
+    await mkdir(dirname(linkedBrain), { recursive: true });
+    await symlink(brainA, linkedBrain, "dir");
+    assert.deepEqual(await result(f, hookInput(f, {
+      artifactDirectoryPath: linkedBrain,
+      transcriptPath: join(linkedBrain, ".system_generated", "logs", "transcript.jsonl"),
+    })), {});
+    assert.deepEqual(f.requests, []);
+  }
+
+  // Consistent brain/<cid> with non-content truncated_fields succeeds without transcript_full.jsonl.
+  const ok = await result(f, hookInput(f, { artifactDirectoryPath: brainA, transcriptPath: logA }));
+  assert.ok(ok.injectSteps?.length);
+  assert.equal(f.requests.find(entry => entry.path === "/memory/turn-start")?.body.prompt, "Non-content truncated prompt");
+
+  // Non-boolean installPending blocks both the Hook and the Repo Memory helper.
+  const state = await json(f.installed.statePath);
+  await writeFile(f.installed.statePath, JSON.stringify({ ...state, installPending: "yes" }));
+  const countBeforeCorrupt = f.requests.length;
+  await appendFile(logA, JSON.stringify(user(1, "Blocked by corrupt state")) + "\n");
+  assert.deepEqual(await result(f, hookInput(f, { artifactDirectoryPath: brainA, transcriptPath: logA })), {});
+  assert.equal(f.requests.length, countBeforeCorrupt);
+
+  const helper = join(dirname(f.runtimePath), "repo-memory-job.mjs");
+  const worker = await runNode([helper, "maintain", "--repo", f.root], {
+    cwd: f.root,
+    env: { PATH: process.env.PATH, HOME: f.home, USERPROFILE: f.home, MEMORAX_CODE_HOME: f.memoraxCodeHome },
+  });
+  assert.equal(worker.status, 1);
 });

@@ -1,3 +1,4 @@
+import { lstat } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import {
   extractAntigravityUserPrompt, parseAntigravityTurnId,
@@ -32,6 +33,8 @@ export async function readAntigravityTranscriptTurn(input: {
   if (cid !== undefined && cid !== sessionId) return { ok: false, reason: "transcript_session_mismatch" };
   const identity = parseAntigravityTurnId(turnId);
   if (!identity) return { ok: false, reason: "turn_metadata_mismatch" };
+  const sessionDirs = cid !== undefined ? await snapshotRegularDirs(nativeSessionDirs(transcriptPath)) : undefined;
+  if (cid !== undefined && !sessionDirs) return { ok: false, reason: "transcript_unavailable" };
 
   const compact = await readSteps(transcriptPath);
   if (!compact.ok) return compact;
@@ -44,21 +47,28 @@ export async function readAntigravityTranscriptTurn(input: {
   }
 
   // The compact log defines order and Turn boundaries. Its sibling can expand
-  // only a specifically marked record with the same native identity.
+  // only the specifically marked fields of a record with the same native identity.
   let full: Awaited<ReturnType<typeof readSteps>> | undefined;
-  async function expanded(step: Step): Promise<Failure | { ok: true; step: Step }> {
-    if (!step.truncated_fields?.length) return { ok: true, step };
+  async function expanded(step: Step, fields: readonly ("content" | "tool_calls")[]): Promise<Failure | { ok: true; step: Step }> {
+    const needed = fields.filter((field) => step.truncated_fields?.includes(field));
+    if (needed.length === 0) return { ok: true, step };
     full ??= await readSteps(join(dirname(transcriptPath), "transcript_full.jsonl"));
     if (!full.ok) return full;
     const exact = full.steps.find((entry) => entry.step_index === step.step_index);
     if (!exact || exact.type !== step.type || exact.source !== step.source || exact.status !== step.status
-      || exact.created_at !== step.created_at || exact.truncated_fields?.includes("content")) {
+      || exact.created_at !== step.created_at
+      || (needed.includes("content") && exact.truncated_fields?.includes("content"))) {
       return { ok: false, reason: "malformed_transcript" };
     }
-    return { ok: true, step: exact };
+    if (fields.includes("tool_calls") && (hasToolCalls(exact.tool_calls) || exact.truncated_fields?.includes("tool_calls"))) {
+      return { ok: false, reason: "turn_incomplete" };
+    }
+    const merged: Step = { ...step };
+    for (const field of needed) merged[field] = exact[field];
+    return { ok: true, step: merged };
   }
 
-  const user = await expanded(human);
+  const user = await expanded(human, ["content"]);
   if (!user.ok) return user;
   const userPrompt = extractAntigravityUserPrompt(user.step.content);
   if (userPrompt === undefined) return { ok: false, reason: "malformed_transcript" };
@@ -82,14 +92,11 @@ export async function readAntigravityTranscriptTurn(input: {
     return { ok: false, reason: "turn_incomplete" };
   }
   const compactFinal = steps[lastPlanner]!;
-  const final = await expanded(compactFinal);
+  if (hasToolCalls(compactFinal.tool_calls)) return { ok: false, reason: "turn_incomplete" };
+  const final = await expanded(compactFinal, ["content", "tool_calls"]);
   if (!final.ok) return final;
-  for (const record of [compactFinal, final.step]) {
-    if ((record.tool_calls !== undefined && (!Array.isArray(record.tool_calls) || record.tool_calls.length))
-      || (record === final.step && record.truncated_fields?.includes("tool_calls"))) {
-      return { ok: false, reason: "turn_incomplete" };
-    }
-  }
+  if (hasToolCalls(final.step.tool_calls)) return { ok: false, reason: "turn_incomplete" };
+  if (sessionDirs && !await sameRegularDirs(sessionDirs)) return { ok: false, reason: "transcript_changed" };
   const assistantReply = final.step.content;
   if (typeof assistantReply !== "string" || !assistantReply.trim()) return { ok: false, reason: "assistant_message_missing" };
   return { ok: true, turn: {
@@ -97,6 +104,41 @@ export async function readAntigravityTranscriptTurn(input: {
     userTimestamp: parseNativeMessageTimestamp(human.created_at),
     assistantTimestamp: parseNativeMessageTimestamp(final.step.created_at),
   } };
+}
+
+function hasToolCalls(value: unknown): boolean {
+  return value !== undefined && (!Array.isArray(value) || value.length > 0);
+}
+
+function nativeSessionDirs(transcriptPath: string): [string, string] {
+  const systemGenerated = dirname(dirname(transcriptPath));
+  return [systemGenerated, dirname(systemGenerated)];
+}
+
+async function snapshotRegularDirs(paths: readonly string[]) {
+  try {
+    const snapshots: Array<{ path: string; dev: number; ino: number }> = [];
+    for (const path of paths) {
+      const info = await lstat(path);
+      if (!info.isDirectory()) return undefined;
+      snapshots.push({ path, dev: info.dev, ino: info.ino });
+    }
+    return snapshots;
+  } catch {
+    return undefined;
+  }
+}
+
+async function sameRegularDirs(snapshots: ReadonlyArray<{ path: string; dev: number; ino: number }>): Promise<boolean> {
+  try {
+    for (const entry of snapshots) {
+      const info = await lstat(entry.path);
+      if (!info.isDirectory() || info.dev !== entry.dev || info.ino !== entry.ino) return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 async function readSteps(path: string): Promise<Failure | { ok: true; steps: Step[] }> {
