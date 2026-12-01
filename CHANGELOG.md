@@ -6,12 +6,30 @@ behavior.
 
 ## Unreleased
 
+## [0.1.25] - 2026-12-01
+
 ### Added
 
-- Added Antigravity integration for the app, IDE, and `agy`: shared Skill
-  Search/Add, turn reminders, automatic writeback from completed native
-  transcripts, and supervised Repo Memory jobs. See
-  [Antigravity configuration](docs/configuration.md#antigravity-integration-paths).
+- Added Antigravity integration for the app, IDE, and `agy`, packaged as a
+  native `plugins/memorax-code` plugin bundle with `plugin.json`, logo, managed
+  Hooks, shared Skill Search/Add, turn reminders, automatic writeback from
+  completed native transcripts, and the `memorax-repo-memory` subagent.
+  Upgrading from a standalone Antigravity install migrates managed files into
+  `plugins/memorax-code/` while preserving unrelated user Hooks, and status
+  reads `config.json` read-only to report when `memorax-code` is disabled in
+  Antigravity. See
+  [Antigravity configuration](docs/configuration.md#antigravity-integration-paths)
+  and
+  [Antigravity troubleshooting](docs/troubleshooting.md#antigravity-hooks-or-writeback-is-inactive).
+
+### Fixed
+
+- Preserved explicit leading and trailing spaces in `--home` and
+  `MEMORAX_CODE_HOME` paths across adapters and reminders, and rolled back newly
+  enabled adapters if a `start` attempt fails midway.
+- Prevented disabled Cursor, Trae, Codex, and Claude Code Hooks from restarting
+  a stopped Backend, and hardened linked-worktree Git scope verification and
+  stale Repo Memory lock recovery.
 
 ## [0.1.24] - 2026-11-24
 
