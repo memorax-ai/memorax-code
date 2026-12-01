@@ -1,9 +1,13 @@
-import { basename, isAbsolute } from "node:path";
+import { isAbsolute } from "node:path";
 import { isWireClientId, type ClientDescriptor } from "../../../memorax-code-adapter-common/src/clients/client-descriptors.mjs";
 import { isRecord } from "../shared/record.js";
 import { parseNativeMessageTimestamp } from "../shared/message-time.js";
 import { parseSyntheticTurnId } from "../../../memorax-code-adapter-common/src/hooks/synthetic-turn-id.mjs";
-import { parseAntigravityTurnId } from "../../../memorax-code-adapter-common/src/clients/antigravity-turn-id.mjs";
+import {
+  antigravityNativeTranscriptSessionId,
+  isAntigravityTranscriptPath,
+  parseAntigravityTurnId,
+} from "../../../memorax-code-adapter-common/src/clients/antigravity-turn-id.mjs";
 
 export const MEMORY_HOOK_COMMAND_VERSION = 1 as const;
 export const INVALID_MEMORY_HOOK_COMMAND = "invalid memory Hook command";
@@ -720,8 +724,8 @@ function antigravityCommandIdentity(
     || !validExclusiveWorkspace(base) || base.cwd?.split(/[\\/]/).includes("..")
     || !transcriptPath || !isAbsolute(transcriptPath) || transcriptPath.includes("\0")
     || transcriptPath.split(/[\\/]/).includes("..")
-    || basename(transcriptPath) !== "transcript.jsonl") return undefined;
-  const cid = /[\\/]brain[\\/]([^\\/]+)[\\/]\.system_generated[\\/]logs[\\/]transcript\.jsonl$/.exec(transcriptPath)?.[1];
+    || !isAntigravityTranscriptPath(transcriptPath)) return undefined;
+  const cid = antigravityNativeTranscriptSessionId(transcriptPath);
   if (cid !== undefined && cid !== base.sessionId) return undefined;
   return { turnId, transcriptPath };
 }

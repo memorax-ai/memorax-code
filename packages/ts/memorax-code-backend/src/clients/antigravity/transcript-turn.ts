@@ -1,7 +1,10 @@
 import { lstat } from "node:fs/promises";
-import { basename, dirname, isAbsolute, join } from "node:path";
+import { basename, dirname, isAbsolute, join, normalize } from "node:path";
 import {
-  extractAntigravityUserPrompt, parseAntigravityTurnId,
+  antigravityNativeTranscriptSessionId,
+  extractAntigravityUserPrompt,
+  isAntigravityTranscriptPath,
+  parseAntigravityTurnId,
 } from "../../../../memorax-code-adapter-common/src/clients/antigravity-turn-id.mjs";
 import { readStableRegularUtf8File } from "../../../../memorax-code-adapter-common/src/stable-regular-file.mjs";
 import { parseNativeMessageTimestamp } from "../../shared/message-time.js";
@@ -28,15 +31,41 @@ export async function readAntigravityTranscriptTurn(input: {
 }): Promise<AntigravityTranscriptTurnResult> {
   const { transcriptPath, turnId, sessionId } = input;
   if (!isAbsolute(transcriptPath) || transcriptPath.includes("\0") || transcriptPath.split(/[\\/]/).includes("..")
-    || basename(transcriptPath) !== "transcript.jsonl") return { ok: false, reason: "transcript_unavailable" };
-  const cid = /[\\/]brain[\\/]([^\\/]+)[\\/]\.system_generated[\\/]logs[\\/]transcript\.jsonl$/.exec(transcriptPath)?.[1];
+    || !isAntigravityTranscriptPath(transcriptPath)) return { ok: false, reason: "transcript_unavailable" };
+  const normalizedPath = normalize(transcriptPath);
+  const cid = antigravityNativeTranscriptSessionId(normalizedPath);
   if (cid !== undefined && cid !== sessionId) return { ok: false, reason: "transcript_session_mismatch" };
   const identity = parseAntigravityTurnId(turnId);
   if (!identity) return { ok: false, reason: "turn_metadata_mismatch" };
-  const sessionDirs = cid !== undefined ? await snapshotRegularDirs(nativeSessionDirs(transcriptPath)) : undefined;
+  const sessionDirs = cid !== undefined ? await snapshotRegularDirs(nativeSessionDirs(normalizedPath)) : undefined;
   if (cid !== undefined && !sessionDirs) return { ok: false, reason: "transcript_unavailable" };
 
-  const compact = await readSteps(transcriptPath);
+  // Real Antigravity hosts may pass transcript_full.jsonl in transcriptPath.
+  // Prefer the compact sibling when present so large full logs are opened only
+  // for specifically marked truncated fields, while still rejecting symlinks.
+  let compactPath = normalizedPath;
+  let fullPath: string | undefined = join(dirname(normalizedPath), "transcript_full.jsonl");
+  if (basename(normalizedPath) === "transcript_full.jsonl") {
+    try {
+      if (!(await lstat(normalizedPath)).isFile()) return { ok: false, reason: "transcript_unavailable" };
+    } catch {
+      return { ok: false, reason: "transcript_unavailable" };
+    }
+    const siblingCompact = join(dirname(normalizedPath), "transcript.jsonl");
+    try {
+      await lstat(siblingCompact);
+      compactPath = siblingCompact;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code === "ENOENT") {
+        compactPath = normalizedPath;
+        fullPath = undefined;
+      } else {
+        return { ok: false, reason: "transcript_unavailable" };
+      }
+    }
+  }
+
+  const compact = await readSteps(compactPath);
   if (!compact.ok) return compact;
   const steps = compact.steps;
   const start = steps.findIndex((step) => step.step_index === identity.stepIndex);
@@ -52,7 +81,10 @@ export async function readAntigravityTranscriptTurn(input: {
   async function expanded(step: Step, fields: readonly ("content" | "tool_calls")[]): Promise<Failure | { ok: true; step: Step }> {
     const needed = fields.filter((field) => step.truncated_fields?.includes(field));
     if (needed.length === 0) return { ok: true, step };
-    full ??= await readSteps(join(dirname(transcriptPath), "transcript_full.jsonl"));
+    if (!fullPath) {
+      return { ok: false, reason: needed.includes("content") ? "malformed_transcript" : "turn_incomplete" };
+    }
+    full ??= await readSteps(fullPath);
     if (!full.ok) return full;
     const exact = full.steps.find((entry) => entry.step_index === step.step_index);
     if (!exact || exact.type !== step.type || exact.source !== step.source || exact.status !== step.status
@@ -80,15 +112,17 @@ export async function readAntigravityTranscriptTurn(input: {
   for (; end < steps.length; end++) {
     const record = steps[end]!;
     if (record.type === "CHECKPOINT" || (record.type === "USER_INPUT" && record.source === "USER_EXPLICIT")) break;
-    if (record.status !== "DONE") return { ok: false, reason: "turn_incomplete" };
     if (record.type === "ERROR_MESSAGE") return { ok: false, reason: "assistant_message_missing" };
     if (record.type === "PLANNER_RESPONSE") {
       if (record.source !== "MODEL") return { ok: false, reason: "malformed_transcript" };
+      if (record.status !== "DONE") return { ok: false, reason: "turn_incomplete" };
       lastPlanner = end;
+    } else if (record.status !== "DONE" && !(record.type === "GENERIC" && (record.status === "ERROR" || record.status === "RUNNING"))) {
+      return { ok: false, reason: "turn_incomplete" };
     }
   }
   if (lastPlanner === -1) return { ok: false, reason: "assistant_message_missing" };
-  if (steps.slice(lastPlanner + 1, end).some((record) => record.type !== "GENERIC")) {
+  if (steps.slice(lastPlanner + 1, end).some((record) => record.type !== "GENERIC" || record.status !== "DONE")) {
     return { ok: false, reason: "turn_incomplete" };
   }
   const compactFinal = steps[lastPlanner]!;

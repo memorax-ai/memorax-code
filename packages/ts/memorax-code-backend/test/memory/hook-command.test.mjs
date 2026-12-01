@@ -323,6 +323,12 @@ test("Antigravity requires a native transcript and exactly one workspace identit
       transcriptPath: join(dirname(cmd.transcriptPath) + " ", "transcript.jsonl"),
     };
     assert.deepEqual(parse(command), { ok: true, command });
+    const fullCommand = {
+      ...cmd,
+      cwd: cmd.cwd + " ",
+      transcriptPath: join(dirname(cmd.transcriptPath) + " ", "transcript_full.jsonl"),
+    };
+    assert.deepEqual(parse(fullCommand), { ok: true, command: fullCommand });
     const { cwd, ...noCwd } = command;
     const classified = { ...noCwd, workspaceKind: "projectless" };
     assert.deepEqual(parse(classified), { ok: true, command: classified });
@@ -330,7 +336,9 @@ test("Antigravity requires a native transcript and exactly one workspace identit
       { workspaceKind: "projectless" }, { workspaceKind: "project" }, { cwd: " " }, { cwd: "relative" },
       { sessionId: "../x" }, { transcriptPath: " " }, { transcriptPath: "relative" }, { transcriptPath: "x\0y" },
       { transcriptPath: cmd.transcriptPath + " " },
+      { transcriptPath: join(dirname(cmd.transcriptPath), "transcript_full.jsonl ") },
       { transcriptPath: join(dirname(cmd.transcriptPath), "other.jsonl") },
+      { transcriptPath: "/brain/other-session/./.system_generated/logs/transcript_full.jsonl" },
     ]) assert.deepEqual(parse({ ...command, ...fields }), INVALID);
     assert.deepEqual(parse(noCwd), INVALID);
   }

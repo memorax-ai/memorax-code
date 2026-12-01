@@ -373,11 +373,24 @@ test("mismatched artifact/transcript roots, symlinked session dirs, non-content 
   assert.ok(ok.injectSteps?.length);
   assert.equal(f.requests.find(entry => entry.path === "/memory/turn-start")?.body.prompt, "Non-content truncated prompt");
 
+  // Real agy hosts pass transcript_full.jsonl alongside artifactDirectoryPath: accepts and prefers compact sibling.
+  const fullA = join(brainA, ".system_generated", "logs", "transcript_full.jsonl");
+  await transcript(fullA, user(0, "Non-content truncated prompt"), user(1, "Full path prompt"));
+  await appendFile(logA, JSON.stringify(user(1, "Full path prompt")) + "\n");
+  await result(f, hookInput(f, { artifactDirectoryPath: brainA, transcriptPath: fullA, lastUserInput: "Full path prompt" }));
+  assert.equal(f.requests.find(entry => entry.path === "/memory/turn-start" && entry.body.prompt === "Full path prompt")?.body.transcriptPath, fullA);
+  assert.deepEqual(await result(f, hookInput(f, {
+    hookEventName: "Stop", artifactDirectoryPath: brainA, transcriptPath: fullA,
+    terminationReason: "NO_TOOL_CALL", lastUserInput: "Full path prompt",
+  })), { decision: "stop" });
+  assert.equal(f.requests.at(-1).path, "/memory/writeback");
+  assert.equal(f.requests.at(-1).body.transcriptPath, fullA);
+
   // Non-boolean installPending blocks both the Hook and the Repo Memory helper.
   const state = await json(f.installed.statePath);
   await writeFile(f.installed.statePath, JSON.stringify({ ...state, installPending: "yes" }));
   const countBeforeCorrupt = f.requests.length;
-  await appendFile(logA, JSON.stringify(user(1, "Blocked by corrupt state")) + "\n");
+  await appendFile(logA, JSON.stringify(user(2, "Blocked by corrupt state")) + "\n");
   assert.deepEqual(await result(f, hookInput(f, { artifactDirectoryPath: brainA, transcriptPath: logA })), {});
   assert.equal(f.requests.length, countBeforeCorrupt);
 

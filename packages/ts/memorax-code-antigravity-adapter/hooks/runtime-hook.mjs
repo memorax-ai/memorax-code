@@ -2,12 +2,19 @@
 import { createHash } from "node:crypto";
 import { existsSync, realpathSync } from "node:fs";
 import { lstat, readFile } from "node:fs/promises";
-import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, normalize, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { antigravityRepoMemoryAgentPath, nonBlankPath } from "../src/adapter-paths.mjs";
 import { runAntigravityRepoMemoryJob } from "../src/native-repo-memory.mjs";
 import { readAntigravityRuntimeObservation, writeAntigravityRuntimeObservation } from "../src/runtime-observation.mjs";
-import { buildAntigravityTurnId, extractAntigravityUserPrompt, parseAntigravityTurnId, readAntigravityInvocation } from "../src/transcript-envelope.mjs";
+import {
+  antigravityNativeTranscriptSessionId,
+  buildAntigravityTurnId,
+  extractAntigravityUserPrompt,
+  isAntigravityTranscriptPath,
+  parseAntigravityTurnId,
+  readAntigravityInvocation,
+} from "../src/transcript-envelope.mjs";
 
 const runtimePath = fileURLToPath(import.meta.url);
 const runtimeRoot = dirname(dirname(runtimePath));
@@ -57,13 +64,14 @@ async function run(input) {
   const transcriptPath = explicitTranscript
     ?? (artifactDirectory && join(artifactDirectory, ".system_generated", "logs", "transcript.jsonl"));
   if (hasTranscriptInput || event !== "SessionStart") {
-    if (!transcriptPath || basename(transcriptPath) !== "transcript.jsonl") return;
-    const pathSession = /[\\/]brain[\\/]([^\\/]+)[\\/]\.system_generated[\\/]logs[\\/]transcript\.jsonl$/.exec(transcriptPath)?.[1];
+    if (!transcriptPath || !isAntigravityTranscriptPath(transcriptPath)) return;
+    const pathSession = antigravityNativeTranscriptSessionId(transcriptPath);
     if (pathSession !== undefined && pathSession !== sessionId) return;
-    const artifactSession = artifactDirectory && /[\\/]brain[\\/]([^\\/]+)(?:[\\/]|$)/.exec(artifactDirectory)?.[1];
+    const normalizedArtifact = artifactDirectory && normalize(artifactDirectory);
+    const artifactSession = normalizedArtifact && /[\\/]brain[\\/]([^\\/]+)(?:[\\/]|$)/.exec(normalizedArtifact)?.[1];
     if (artifactSession !== undefined && artifactSession !== sessionId) return;
-    if (explicitTranscript && artifactDirectory && /[\\/]brain[\\/]([^\\/]+)[\\/]?$/.test(artifactDirectory)
-      && (pathSession === undefined || !sameBrainTranscript(explicitTranscript, artifactDirectory))) return;
+    if (explicitTranscript && normalizedArtifact && /[\\/]brain[\\/]([^\\/]+)[\\/]?$/.test(normalizedArtifact)
+      && (pathSession === undefined || !sameBrainTranscript(explicitTranscript, normalizedArtifact))) return;
   }
   const metadata = readAdapterState(join(runtimeRoot, ".memorax-code-package.json"));
   const home = absolutePath(metadata?.memoraxCodeHome), antigravityHome = absolutePath(metadata?.antigravityHome);
@@ -298,11 +306,15 @@ function matchesUserInput(turnId, userInput) {
 }
 
 function sameBrainTranscript(explicitTranscript, artifactDirectory) {
-  const expected = join(artifactDirectory, ".system_generated", "logs", "transcript.jsonl");
-  if (resolve(explicitTranscript) === resolve(expected)) return true;
-  if (!/[\\/]\.system_generated[\\/]logs[\\/]transcript\.jsonl$/.test(explicitTranscript)) return false;
+  const normalized = normalize(explicitTranscript);
+  const expected = [
+    join(artifactDirectory, ".system_generated", "logs", "transcript.jsonl"),
+    join(artifactDirectory, ".system_generated", "logs", "transcript_full.jsonl"),
+  ];
+  if (expected.some(candidate => resolve(normalized) === resolve(candidate))) return true;
+  if (!/[\\/]\.system_generated[\\/]logs[\\/]transcript(?:_full)?\.jsonl$/.test(normalized)) return false;
   try {
-    return realpathSync(dirname(dirname(dirname(explicitTranscript)))) === realpathSync(artifactDirectory);
+    return realpathSync(dirname(dirname(dirname(normalized)))) === realpathSync(artifactDirectory);
   } catch {
     return false;
   }

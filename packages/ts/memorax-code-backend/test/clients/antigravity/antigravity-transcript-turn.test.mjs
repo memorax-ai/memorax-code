@@ -88,6 +88,53 @@ test("field-scoped truncation skips full log for thinking-only truncation and me
   }
 });
 
+test("transcript_full.jsonl host input prefers compact sibling, expands marked fields, and normalizes dot segments", async (t) => {
+  const f = await fixture(t);
+  await writeFile(f.transcriptPath, jsonl([user, { ...answer, truncated_fields: ["thinking"] }]));
+  await writeFile(f.fullPath, jsonl([user, { ...answer, content: "Ignored full override." }]));
+  // Host passes transcript_full.jsonl: prefers compact sibling without taking untruncated full content.
+  const viaFull = await f.read({ transcriptPath: f.fullPath });
+  assert.equal(viaFull.ok, true);
+  assert.equal(viaFull.turn.assistantReply, answer.content);
+
+  // Equivalent dot-segment path for another session is still caught as transcript_session_mismatch.
+  const dotPath = join(dirname(dirname(dirname(f.logs))), "other-session", ".", ".system_generated", "logs", "transcript_full.jsonl");
+  assert.equal((await f.read({ transcriptPath: dotPath })).reason, "transcript_session_mismatch");
+
+  // When only transcript_full.jsonl exists (compact sibling absent), reads full directly.
+  await rm(f.transcriptPath);
+  await writeFile(f.fullPath, jsonl([user, answer]));
+  const fullOnly = await f.read({ transcriptPath: f.fullPath });
+  assert.equal(fullOnly.ok, true);
+  assert.equal(fullOnly.turn.assistantReply, answer.content);
+});
+
+test("recovered intermediate tool errors and background GENERIC steps before final DONE planner response still write back", async (t) => {
+  const f = await fixture(t);
+  // Intermediate GENERIC:ERROR (recovered tool failure) and GENERIC:RUNNING (background task) before final DONE answer.
+  await writeFile(f.transcriptPath, jsonl([
+    user,
+    { ...answer, step_index: 4, content: "Calling tool.", tool_calls: [{ name: "run_command" }] },
+    { step_index: 5, type: "GENERIC", source: "MODEL", status: "ERROR", content: "tool error" },
+    { step_index: 6, type: "GENERIC", source: "MODEL", status: "RUNNING", content: "background task" },
+    answer,
+  ]));
+  const recovered = await f.read();
+  assert.equal(recovered.ok, true);
+  assert.equal(recovered.turn.assistantReply, answer.content);
+
+  // Trailing non-DONE GENERIC after lastPlanner or ERROR planner response still fails closed.
+  for (const records of [
+    [user, answer, { step_index: 8, type: "GENERIC", source: "MODEL", status: "ERROR" }],
+    [user, answer, { step_index: 8, type: "GENERIC", source: "MODEL", status: "RUNNING" }],
+    [user, { ...answer, status: "ERROR" }],
+    [user, { step_index: 4, type: "GENERIC", source: "MODEL", status: "PENDING" }, answer],
+  ]) {
+    await writeFile(f.transcriptPath, jsonl(records));
+    assert.equal((await f.read()).reason, "turn_incomplete", JSON.stringify(records));
+  }
+});
+
 test("malformed, background and unfinished native turns fail closed", async (t) => {
   const f = await fixture(t);
   for (const [reason, records] of [
