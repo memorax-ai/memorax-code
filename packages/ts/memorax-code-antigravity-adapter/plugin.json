@@ -2,7 +2,7 @@
   "name": "memorax-code",
   "displayName": "MemoraX Code",
   "description": "Persistent coding memory, automatic writeback, and repository memory for Antigravity.",
-  "version": "0.1.24",
+  "version": "0.1.25",
   "author": {
     "name": "MemoraX AI",
     "url": "https://code.memorax.net/"
