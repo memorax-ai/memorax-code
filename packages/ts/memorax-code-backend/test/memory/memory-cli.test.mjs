@@ -1720,6 +1720,71 @@ test("memory CLI search tolerates missing or stale current-turn state", async ()
   }
 });
 
+test("memory CLI binds native ANTIGRAVITY_CONVERSATION_ID for projectless scope and trace while yielding to explicit or Codex bindings", async () => {
+  const seenUsers = [];
+  const fetchImpl = async (_url, init) => {
+    const body = JSON.parse(String(init?.body ?? "{}"));
+    seenUsers.push(body.user_id);
+    return new Response(
+      JSON.stringify({ success: true, data: { data: [] } }),
+      { status: 200, headers: { "content-type": "application/json" } },
+    );
+  };
+  const root = await mkdtemp(join(tmpdir(), "memorax-code-cli-antigravity-native-"));
+  const stateHome = join(root, "state");
+  const plainDir = join(root, "scratch");
+  await mkdir(plainDir, { recursive: true });
+  const agySession = "agy-conv-native-1";
+  const codexSession = "codex-thread-nested-1";
+  await writeCurrentTraceTurn(traceContextFromAntigravityHookBody({
+    client: "antigravity",
+    sessionId: agySession,
+    turnId: "0:" + "a".repeat(64),
+    transcriptPath: join(root, "transcript.jsonl"),
+    workspaceKind: "projectless",
+  }), { client: "antigravity", memoraxCodeHome: stateHome });
+  await writeCurrentCodexTurn(traceContextFromHookBody({
+    session_id: codexSession,
+    turn_id: "turn-codex-1",
+    cwd: plainDir,
+  }), { memoraxCodeHome: stateHome });
+
+  const baseEnv = {
+    MEMORAX_CODE_HOME: stateHome,
+    MEMORAX_CODE_ANTIGRAVITY_TRACE_ENABLED: "true",
+    MEMORAX_CODE_CODEX_TRACE_ENABLED: "true",
+    MEMORAX_CODE_MEMORAX_ENDPOINT: "http://memorax.test",
+    MEMORAX_CODE_MEMORAX_API_KEY: "secret",
+    MEMORAX_CODE_MEMORAX_USER_ID: "user-1",
+  };
+  try {
+    const native = await runMemoryCli(["search", "--query", "antigravity general recall"], {
+      cwd: plainDir,
+      env: { ...baseEnv, ANTIGRAVITY_CONVERSATION_ID: agySession },
+      fetchImpl,
+    });
+    assert.equal(native.ok, true);
+    assert.equal(native.scopeKind, "general");
+    assert.equal(native.effectiveUserId, "user-1@General");
+    assert.equal(seenUsers[0], "user-1@General");
+    const agyTrace = await readFile(clientTracePaths("antigravity", stateHome).eventsJsonl(agySession), "utf8");
+    assert.match(agyTrace, /memory_cli_search/);
+
+    // Codex inside an Antigravity terminal keeps its own CODEX_THREAD_ID binding.
+    const nestedCodex = await runMemoryCli(["search", "--query", "codex beats inherited agy"], {
+      cwd: plainDir,
+      env: { ...baseEnv, ANTIGRAVITY_CONVERSATION_ID: agySession, CODEX_THREAD_ID: codexSession },
+      fetchImpl,
+    });
+    assert.equal(nestedCodex.ok, true);
+    assert.equal(nestedCodex.scopeKind, "local-directory");
+    const codexTrace = await readFile(tracePaths(stateHome).eventsJsonl(codexSession), "utf8");
+    assert.match(codexTrace, /memory_cli_search/);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 async function createRepositoryMetadata(workspace, repositoryName) {
   const gitDir = join(workspace, ".git");
   await mkdir(join(gitDir, "objects"), { recursive: true });

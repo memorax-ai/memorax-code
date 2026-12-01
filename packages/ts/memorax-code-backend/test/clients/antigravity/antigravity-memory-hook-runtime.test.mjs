@@ -128,3 +128,17 @@ test("scope, transcript, prompt and enqueue rejection retain metadata without wr
   assert.equal((await f.runtime.writeback(end)).scheduled, true);
   assert.equal(f.runtime.size(), 0);
 });
+
+test("re-registering an existing session refreshes LRU recency before evicting oldest sessions", async (t) => {
+  const f = await fixture(t, { maxEntries: 2 });
+  const turn = (sessionId, index, prompt) => ({ ...f.start(index, prompt), sessionId });
+  await f.runtime.recordTurnStart(turn("session-a", 0, "A0"));
+  await f.runtime.recordTurnStart(turn("session-b", 0, "B0"));
+  // Updating session-a must refresh its recency so session-c evicts session-b, not session-a.
+  const a1 = turn("session-a", 1, "A1");
+  await f.runtime.recordTurnStart(a1);
+  await f.runtime.recordTurnStart(turn("session-c", 0, "C0"));
+  await f.native(1, "A1", "Answer A1.");
+  assert.equal((await f.runtime.writeback(f.finish(a1))).scheduled, true);
+  assert.equal((await f.runtime.writeback(f.finish(turn("session-b", 0, "B0")))).reason, "turn_metadata_missing");
+});

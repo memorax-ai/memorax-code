@@ -41,15 +41,15 @@ async function run(input) {
   if (!["SessionStart", "PreInvocation", "Stop"].includes(event)) return;
   const sessionId = input.conversationId;
   if (typeof sessionId !== "string" || !/^[A-Za-z0-9._:-]{1,256}$/.test(sessionId) || sessionId.includes("..")) return;
+  const hasTranscriptInput = input.transcriptPath !== undefined || input.artifactDirectoryPath !== undefined;
   const artifactDirectory = absolutePath(input.artifactDirectoryPath);
   const transcriptPath = absolutePath(input.transcriptPath)
     ?? (artifactDirectory && join(artifactDirectory, ".system_generated", "logs", "transcript.jsonl"));
-  if (!transcriptPath || basename(transcriptPath) !== "transcript.jsonl") return;
-  const pathSession = /[\\/]brain[\\/]([^\\/]+)[\\/]\.system_generated[\\/]logs[\\/]transcript\.jsonl$/.exec(transcriptPath)?.[1];
-  if (pathSession !== undefined && pathSession !== sessionId) return;
-  const workspaces = Array.isArray(input.workspacePaths) ? input.workspacePaths : undefined;
-  const workspace = workspaces?.length === 0 ? { workspaceKind: "projectless" } : { cwd: absolutePath(input.cwd) ?? absolutePath(workspaces?.[0]) };
-  if (!workspace.cwd && !workspace.workspaceKind) return;
+  if (hasTranscriptInput || event !== "SessionStart") {
+    if (!transcriptPath || basename(transcriptPath) !== "transcript.jsonl") return;
+    const pathSession = /[\\/]brain[\\/]([^\\/]+)[\\/]\.system_generated[\\/]logs[\\/]transcript\.jsonl$/.exec(transcriptPath)?.[1];
+    if (pathSession !== undefined && pathSession !== sessionId) return;
+  }
   const metadata = readAdapterState(join(runtimeRoot, ".memorax-code-package.json"));
   const home = absolutePath(metadata?.memoraxCodeHome), antigravityHome = absolutePath(metadata?.antigravityHome);
   if (metadata?.version !== 1 || !home || !antigravityHome || !/^[a-f0-9]{64}$/.test(metadata.runtimeDigest)) return;
@@ -74,6 +74,9 @@ async function run(input) {
     await ensureBackend();
     return;
   }
+
+  const workspace = resolveWorkspace(input);
+  if (!workspace) return;
 
   const statePath = join(home, "adapters", "antigravity", "sessions", createHash("sha256").update(sessionId).digest("hex") + ".json");
   const command = { version: 1, client: "antigravity", sessionId, transcriptPath, ...workspace };
@@ -124,7 +127,8 @@ async function run(input) {
     }
     const turnId = prompt === undefined ? undefined : buildAntigravityTurnId(stepIndex, prompt);
     if (!turnId || (typeof input.lastUserInput === "string" && input.lastUserInput.trim()
-      && !parseAntigravityTurnId(turnId, extractAntigravityUserPrompt(input.lastUserInput) ?? ""))) {
+      && !(parseAntigravityTurnId(turnId, input.lastUserInput)
+        || parseAntigravityTurnId(turnId, extractAntigravityUserPrompt(input.lastUserInput) ?? "")))) {
       // Stop has no native turn ID. Never let an uncorrelated new prompt
       // complete the previous active turn.
       if (state.activeTurn) { delete state.activeTurn; save(state); }
@@ -133,10 +137,14 @@ async function run(input) {
     await ensureBackend();
     if (!active()) return;
     state.lastHandledStepIndex = stepIndex;
-    const turnStart = { ...command, turnId, prompt };
-    state.activeTurn = { turnId, stepIndex, transcriptPath, ...workspace };
+    delete state.activeTurn;
     save(state);
+    const turnStart = { ...command, turnId, prompt };
     const response = await post(home, "/memory/turn-start", turnStart);
+    if (active() && response?.ok === true && response.recorded === true) {
+      state.activeTurn = { turnId, stepIndex, transcriptPath, ...workspace };
+      save(state);
+    }
     return { turnStart, response };
   }, { timeoutMs: 25_000 });
   if (!registration || !active()) return;
@@ -235,6 +243,20 @@ async function post(home, path, body, timeoutMs = 12_000) {
     if (!response.ok) { await response.body?.cancel(); return undefined; }
     return await response.json();
   } catch (error) { debug(error); return undefined; }
+}
+
+function resolveWorkspace(input) {
+  if (input.workspacePaths !== undefined && !Array.isArray(input.workspacePaths)) return undefined;
+  const workspaces = input.workspacePaths;
+  if (Array.isArray(workspaces) && workspaces.length === 0) return { workspaceKind: "projectless" };
+  // Proto3 protojson omits empty repeated workspacePaths and empty cwd in no-workspace chats.
+  if (workspaces === undefined && input.cwd === undefined) return { workspaceKind: "projectless" };
+  if (input.cwd !== undefined) {
+    const cwd = absolutePath(input.cwd);
+    return cwd ? { cwd } : undefined;
+  }
+  const first = absolutePath(workspaces?.[0]);
+  return first ? { cwd: first } : undefined;
 }
 
 function absolutePath(value) {

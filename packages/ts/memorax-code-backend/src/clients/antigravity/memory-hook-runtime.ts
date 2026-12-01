@@ -112,6 +112,7 @@ export function createAntigravityMemoryHookRuntime(options: RuntimeOptions = {})
           onTurnRegistered(metadata) {
             const seenTurnIds = session?.seenTurnIds ?? new Set<string>();
             seenTurnIds.add(command.turnId);
+            sessions.delete(command.sessionId);
             sessions.set(command.sessionId, { current: { command, metadata, stepIndex: identity.stepIndex }, seenTurnIds });
             if (sessions.size > limit) sessions.delete(sessions.keys().next().value!);
           },

@@ -788,7 +788,8 @@ In an integrated client, the CLI validates the exact current-Turn context to
 reuse its workspace kind, including `projectless`, so explicit Add/Search and
 automatic writeback resolve the same General scope. WorkBuddy/CodeBuddy tools
 can supply native `CODEBUDDY_SESSION_ID` when the SessionStart environment-file
-bridge is unavailable. The trace Store checks the global current-Turn record
+bridge is unavailable, and Antigravity tools can supply native
+`ANTIGRAVITY_CONVERSATION_ID` when explicit trace variables are absent. The trace Store checks the global current-Turn record
 only when the session file is missing. An unreadable, malformed, or conflicting
 session record stops the command before a provider request. An expired session
 record or the absence of a matching current Turn allows the CLI to resolve its

@@ -481,9 +481,12 @@ function memoryCliTraceBinding(
   const codeBuddySessionId = env.CODEBUDDY_SESSION_ID?.trim();
   if (codeBuddySessionId) return { client: "codebuddy-native", expectedSessionId: codeBuddySessionId };
 
-  const expectedSessionId = env.CODEX_THREAD_ID?.trim();
-  return expectedSessionId
-    ? { client: "codex", expectedSessionId }
+  const codexSessionId = env.CODEX_THREAD_ID?.trim();
+  if (codexSessionId) return { client: "codex", expectedSessionId: codexSessionId };
+
+  const antigravitySessionId = env.ANTIGRAVITY_CONVERSATION_ID?.trim();
+  return antigravitySessionId
+    ? { client: "antigravity", expectedSessionId: antigravitySessionId }
     : undefined;
 }
 

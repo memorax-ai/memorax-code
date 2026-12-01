@@ -151,8 +151,10 @@ test("malformed, system-only, worker, conflicting and unreadable native inputs f
   assert.deepEqual(await result(f, input, worker), {});
   assert.deepEqual(await result(f, { ...input, hookEventName: "Stop", terminationReason: "ERROR" }, worker), { decision: "stop" });
   for (const overrides of [{ conversationId: "a/../b" }, { conversationId: "a..b" }, { conversationId: "not valid" },
-    { cwd: "relative" }, { transcriptPath: join(f.root, "brain", "other-session", ".system_generated", "logs", "transcript.jsonl") },
+    { cwd: "relative" }, { cwd: "" }, { workspacePaths: "not-an-array" }, { cwd: undefined, workspacePaths: ["relative"] },
+    { transcriptPath: join(f.root, "brain", "other-session", ".system_generated", "logs", "transcript.jsonl") },
     { transcriptPath: f.root + "/../transcript.jsonl" }, { transcriptPath: f.root + "/transcript.jsonl\0" },
+    { hookEventName: "SessionStart", transcriptPath: join(f.root, "brain", "other-session", ".system_generated", "logs", "transcript.jsonl") },
     { hookEventName: "PreToolUse" }, { lastUserInput: "different" }]) assert.deepEqual(await result(f, { ...input, ...overrides }), {});
   await transcript(input.transcriptPath, user(0, "<USER_REQUEST>incomplete"));
   assert.deepEqual(await result(f, input), {});
@@ -221,4 +223,69 @@ test("only an intact installed subagent gets a missing-bundle ticket, which neve
   const traffic = JSON.stringify(f.requests);
   assert.equal(traffic.includes(claim.args[claim.args.indexOf("--ticket") + 1]), false);
   assert.equal(traffic.includes("--ticket"), false);
+});
+
+test("protojson-omitted SessionStart and projectless fields recover and bind General scope", async t => {
+  const f = await fixture(t, { server: true });
+  f.healthy = false;
+  const seen = join(f.root, "session-start-recovery.json");
+  await writeFile(f.options.memoraxCodeCommand, `import {writeFileSync} from "node:fs";writeFileSync(${JSON.stringify(seen)},JSON.stringify(process.argv.slice(2)));console.log('{"ok":true}');\n`);
+  const env = { MEMORAX_CODE_ANTIGRAVITY_ENSURE_TIMEOUT_MS: "200", MEMORAX_CODE_ANTIGRAVITY_START_TIMEOUT_MS: "3000" };
+  assert.deepEqual(await result(f, { hookEventName: "SessionStart", conversationId: "session-protojson" }, env), {});
+  assert.ok(existsSync(seen));
+  assert.equal((await readAntigravityAdapterStatus(f.options)).antigravityHooks.runtimeObserved, true);
+
+  f.healthy = true;
+  const log = join(f.root, "protojson", "transcript.jsonl");
+  await transcript(log, user(0, "No workspace prompt."));
+  const omittedWorkspace = { hookEventName: "PreInvocation", conversationId: "session-protojson", transcriptPath: log };
+  const pre = await result(f, omittedWorkspace);
+  assert.ok(pre.injectSteps?.length);
+  const startReq = f.requests.find(entry => entry.path === "/memory/turn-start");
+  assert.equal(startReq.body.cwd, undefined);
+  assert.equal(startReq.body.workspaceKind, "projectless");
+  assert.deepEqual(await result(f, { ...omittedWorkspace, hookEventName: "Stop", terminationReason: "NO_TOOL_CALL" }), { decision: "stop" });
+  const writebackReq = f.requests.at(-1);
+  assert.equal(writebackReq.path, "/memory/writeback");
+  assert.equal(writebackReq.body.cwd, undefined);
+  assert.equal(writebackReq.body.workspaceKind, "projectless");
+  assert.equal(writebackReq.body.status, "completed");
+});
+
+test("unrecorded or failed turn-start leaves activeTurn unarmed and unwrapped literal <USER_REQUEST> correlates", async t => {
+  const f = await fixture(t, { server: true });
+  const input = hookInput(f);
+  await transcript(input.transcriptPath, user(0, "Turn 0"));
+  assert.ok((await result(f, input)).injectSteps?.length);
+  assert.deepEqual(await result(f, { ...input, hookEventName: "Stop", terminationReason: "NO_TOOL_CALL" }), { decision: "stop" });
+  assert.equal(f.requests.at(-1).path, "/memory/writeback");
+
+  // Turn 1: Backend returns recorded: false -> Stop must not send /memory/writeback.
+  f.recorded = false;
+  await appendFile(input.transcriptPath, JSON.stringify(user(1, "Turn 1 unrecorded")) + "\n");
+  await result(f, input);
+  const afterUnrecorded = f.requests.length;
+  assert.deepEqual(await result(f, { ...input, hookEventName: "Stop", terminationReason: "NO_TOOL_CALL" }), { decision: "stop" });
+  assert.equal(f.requests.length, afterUnrecorded);
+
+  // Turn 2: /memory/turn-start transport failure -> Stop must not send /memory/writeback.
+  f.recorded = true;
+  f.beforeReply = async ({ path }) => { if (path === "/memory/turn-start") throw new Error("boom"); };
+  await appendFile(input.transcriptPath, JSON.stringify(user(2, "Turn 2 transport error")) + "\n");
+  const unreachable = await result(f, input, { MEMORAX_CODE_BACKEND_URL: "http://127.0.0.1:1" });
+  assert.ok(unreachable.injectSteps === undefined || Array.isArray(unreachable.injectSteps));
+  f.beforeReply = undefined;
+  const afterFailed = f.requests.length;
+  assert.deepEqual(await result(f, { ...input, hookEventName: "Stop", terminationReason: "NO_TOOL_CALL" }), { decision: "stop" });
+  assert.equal(f.requests.length, afterFailed);
+
+  // Turn 3: raw unwrapped lastUserInput starting literally with <USER_REQUEST>.
+  const literal = "<USER_REQUEST> example literal prompt";
+  await appendFile(input.transcriptPath, JSON.stringify(user(3, `<USER_REQUEST>\n${literal}\n</USER_REQUEST>`)) + "\n");
+  await result(f, { ...input, lastUserInput: literal });
+  const turn3Start = f.requests.find(entry => entry.path === "/memory/turn-start" && entry.body.prompt === literal);
+  assert.ok(turn3Start);
+  assert.deepEqual(await result(f, { ...input, hookEventName: "Stop", terminationReason: "NO_TOOL_CALL" }), { decision: "stop" });
+  assert.equal(f.requests.at(-1).path, "/memory/writeback");
+  assert.equal(f.requests.at(-1).body.turnId, buildAntigravityTurnId(3, literal));
 });
