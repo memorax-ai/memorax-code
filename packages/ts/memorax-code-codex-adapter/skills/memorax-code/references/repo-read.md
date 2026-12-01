@@ -135,6 +135,8 @@ If the selected helper returns `job.delegation`, hand its exact prompt to the na
 - In Cursor, use the Cursor native background subagent through the Task tool.
 - In Qoder, use the native Agent tool with `subagent_type: "memorax-repo-memory"`,
   `run_in_background: true`, and the returned `prompt` unchanged.
+- In Antigravity, use the native `invoke_subagent` tool with `TypeName: "memorax-repo-memory"`,
+  the returned `Role`, and the returned `Prompt` unchanged.
 
 This is the helper's supervised execution path. Launch it once, then continue
 the foreground task without waiting. The child must claim the

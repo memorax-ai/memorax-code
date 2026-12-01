@@ -13,6 +13,7 @@ const REPORT_FIELDS = {
   trae: { skillKey: "traeSkills", hookKey: "traeHooks" },
   cursor: { skillKey: "cursorSkills", hookKey: "cursorHooks" },
   qoder: { skillKey: "qoderSkills", hookKey: "qoderHooks" },
+  antigravity: { skillKey: "antigravitySkills", hookKey: "antigravityHooks" },
 } as const satisfies Record<ClientDescriptor["id"], { skillKey?: keyof AdapterReport; hookKey?: keyof AdapterReport }>;
 
 export const LIFECYCLE_CLIENTS = Object.freeze(CLIENT_DESCRIPTORS.map(({ id, displayName }) => ({

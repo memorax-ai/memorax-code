@@ -632,7 +632,8 @@ function requestedMemoraxCodeHome(args) {
     if (split) firstSplit ??= value;
     else firstInline ??= value;
   }
-  return resolve(firstSplit ?? firstInline ?? (process.env.MEMORAX_CODE_HOME || join(homedir(), ".memorax-code")));
+  const envHome = process.env.MEMORAX_CODE_HOME;
+  return resolve(firstSplit ?? firstInline ?? (envHome?.trim() ? envHome : join(homedir(), ".memorax-code")));
 }
 
 function truthyEnv(value) {

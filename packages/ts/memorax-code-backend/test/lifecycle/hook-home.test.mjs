@@ -10,6 +10,7 @@ import test from "node:test";
 import { promisify } from "node:util";
 import { writeBackendConnectionAuthority } from "../../../memorax-code-adapter-common/src/backend-connection.mjs";
 import { codeBuddyAdapterLifecycle, workBuddyAdapterLifecycle } from "../../dist/clients/codebuddy/lifecycle.js";
+import { antigravityAdapterLifecycle } from "../../dist/clients/antigravity/lifecycle.js";
 import { cursorAdapterLifecycle } from "../../dist/clients/cursor/lifecycle.js";
 import { traeAdapterLifecycle } from "../../dist/clients/trae/lifecycle.js";
 import { backendServiceHome } from "../../dist/lifecycle/lock.js";
@@ -67,17 +68,24 @@ test("lifecycle participants and deployed prompt Hooks share the environment hom
     TRAE_CN_HOME: join(root, "trae"), CURSOR_HOME: join(root, "cursor"),
     MEMORAX_CODE_CODEBUDDY_COMMAND: process.execPath, MEMORAX_CODE_WORKBUDDY_COMMAND: process.execPath,
     MEMORAX_CODE_CODEBUDDY_ENSURE_BACKEND: "false", MEMORAX_CODE_TRAE_ENSURE_BACKEND: "false",
-    MEMORAX_CODE_CURSOR_ENSURE_BACKEND: "false",
+    MEMORAX_CODE_CURSOR_ENSURE_BACKEND: "false", MEMORAX_CODE_ANTIGRAVITY_ENSURE_BACKEND: "false",
+    ANTIGRAVITY_CONFIG_DIR: join(root, "antigravity"),
   };
   t.mock.property(process, "env", env);
   const transcript = join(root, "fixture.jsonl");
   await writeFile(transcript, "");
+  const antigravityTranscript = join(root, "transcript.jsonl");
+  await writeFile(antigravityTranscript, JSON.stringify({ step_index: 0, type: "USER_INPUT", source: "USER_EXPLICIT", status: "DONE", content: "fixture" }) + "\n");
   const sessionId = randomUUID();
   const prompt = { hook_event_name: "UserPromptSubmit", session_id: sessionId, prompt: "fixture", cwd: root };
   for (const [client, lifecycle, mode, input] of [
     ["codebuddy", codeBuddyAdapterLifecycle, "managed-user-prompt", { ...prompt, transcript_path: transcript }],
     ["workbuddy", workBuddyAdapterLifecycle, "managed-user-prompt", { ...prompt, transcript_path: transcript }],
     ["trae", traeAdapterLifecycle, "--memorax-code-trae-hook-v1", prompt],
+    ["antigravity", antigravityAdapterLifecycle, "--memorax-code-antigravity-hook-v1", {
+      hookEventName: "PreInvocation", conversationId: sessionId, cwd: root, workspacePaths: [root],
+      transcriptPath: antigravityTranscript, lastUserInput: "fixture",
+    }],
     ["cursor", cursorAdapterLifecycle, "--memorax-code-cursor-hook-v1", {
       hook_event_name: "beforeSubmitPrompt", conversation_id: sessionId, generation_id: randomUUID(), workspace_roots: [root], prompt: "fixture",
     }],

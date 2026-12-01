@@ -19,6 +19,7 @@ test("single npm package layout accepts declared paths and rejects unknown trees
   assert.equal(isAllowedNpmPackPath("bin/memorax-code-setup.mjs"), true);
   assert.equal(isAllowedNpmPackPath("bin/memorax-code-opencode.mjs"), true);
   assert.equal(isAllowedNpmPackPath("bin/memorax-code-trae.mjs"), true);
+  assert.equal(isAllowedNpmPackPath("bin/memorax-code-antigravity.mjs"), true);
   assert.equal(isAllowedNpmPackPath("lib/automatic-update.mjs"), true);
   assert.equal(isAllowedNpmPackPath("lib/client-discovery.mjs"), true);
   assert.equal(isAllowedNpmPackPath("lib/update-diagnostics.mjs"), true);
@@ -75,10 +76,14 @@ test("Qoder adapter ships the canonical MemoraX skill and Hook runtime", () => {
   assert.equal(isAllowedNpmPackPath("lib/memorax-code-qoder-adapter/hooks/runtime-hook.mjs"), true);
 });
 
-test("Cursor native Repo Memory agent must be included in the npm package", () => {
+test("Cursor and Antigravity native Repo Memory agents must be included in the npm package", () => {
   for (const path of [
     "lib/memorax-code-cursor-adapter/agents/memorax-repo-memory.md",
     "lib/memorax-code-cursor-adapter/src/native-repo-memory.mjs",
+    "lib/memorax-code-antigravity-adapter/hooks/runtime-hook.mjs",
+    "lib/memorax-code-antigravity-adapter/hooks/repo-memory-job.mjs",
+    "lib/memorax-code-antigravity-adapter/src/native-repo-memory.mjs",
+    "lib/memorax-code-antigravity-adapter/agents/memorax-repo-memory.md",
   ]) {
     assert.equal(isAllowedNpmPackFilePath(path), true);
     assert.ok(requiredNpmPackagePaths({ bin: { "memorax-code": "bin/memorax-code.mjs" } }).includes(path));
@@ -86,7 +91,7 @@ test("Cursor native Repo Memory agent must be included in the npm package", () =
 });
 
 test("runtime package accepts the User Profile launcher and rejects Python artifacts", () => {
-  for (const adapter of ["codex", "claude", "dsh", "opencode", "codebuddy", "trae", "cursor", "qoder"]) {
+  for (const adapter of ["codex", "claude", "dsh", "opencode", "codebuddy", "trae", "cursor", "qoder", "antigravity"]) {
     const scripts = `lib/memorax-code-${adapter}-adapter/skills/memorax-code/scripts`;
     assert.equal(isAllowedNpmPackFilePath(`${scripts}/user-profile-memory.mjs`), true);
     for (const suffix of ["py", "pyc", "pyo"]) {

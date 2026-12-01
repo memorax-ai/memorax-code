@@ -26,7 +26,7 @@ authoritative.
 ## 2. System Shape and Package Ownership
 
 MemoraX Code integrates Codex, Claude Code, DeepSeek Harness (DSH), OpenCode,
-CodeBuddy CLI, WorkBuddy, Trae, Cursor, and Qoder with one local Backend. The Backend is a
+CodeBuddy CLI, WorkBuddy, Trae, Cursor, Qoder, and Antigravity with one local Backend. The Backend is a
 capability-oriented modular monolith. The clients retain ownership of models,
 model-provider credentials, native tools, model-provider traffic, and native
 transcript, message, or Hook-event creation. The Backend has one explicit
@@ -36,7 +36,7 @@ model-provider traffic.
 
 Around the Backend are:
 
-- eight client deployment adapters;
+- nine client deployment adapters;
 - one lower-level shared runtime source layer;
 - one npm assembly and installed-CLI layer; and
 - repository automation that builds, validates, stages, and tests artifacts.
@@ -53,6 +53,7 @@ flowchart LR
     Trae["Trae"]
     Cursor["Cursor"]
     Qoder["Qoder"]
+    Antigravity["Antigravity"]
   end
 
   subgraph Adapters["Client integrations"]
@@ -64,6 +65,7 @@ flowchart LR
     TraeAdapter["Trae adapter<br/>Global Hooks, skill"]
     CursorAdapter["Cursor adapter<br/>native Hooks, skill"]
     QoderAdapter["Qoder adapter<br/>native Hooks, skill"]
+    AntigravityAdapter["Antigravity adapter<br/>native Hooks, skill"]
   end
 
   Common["adapter-common<br/>records, locks, Hook and Repo Memory helpers"]
@@ -89,6 +91,7 @@ flowchart LR
   TraeAdapter -. "artifact source" .-> Build
   CursorAdapter -. "artifact source" .-> Build
   QoderAdapter -. "artifact source" .-> Build
+  AntigravityAdapter -. "artifact source" .-> Build
   Build -->|"assembles"| Artifact
   Artifact -->|"lifecycle start"| Service
   Artifact -->|"memory command"| MemoryCLI
@@ -103,6 +106,7 @@ flowchart LR
   TraeAdapter --> Common
   CursorAdapter --> Common
   QoderAdapter --> Common
+  AntigravityAdapter --> Common
 
   Codex --> CodexAdapter
   Claude --> ClaudeAdapter
@@ -113,6 +117,7 @@ flowchart LR
   Trae --> TraeAdapter
   Cursor --> CursorAdapter
   Qoder --> QoderAdapter
+  Antigravity --> AntigravityAdapter
   CodexAdapter -. "versioned local Hook HTTP" .-> Service
   ClaudeAdapter -. "versioned local Hook HTTP" .-> Service
   DshAdapter -. "versioned local plugin HTTP" .-> Service
@@ -121,6 +126,7 @@ flowchart LR
   TraeAdapter -. "versioned local Hook HTTP" .-> Service
   CursorAdapter -. "versioned local Hook HTTP" .-> Service
   QoderAdapter -. "versioned local Hook HTTP" .-> Service
+  AntigravityAdapter -. "versioned local Hook HTTP" .-> Service
 
   Clients -->|"shared Skill via client shell"| MemoryCLI
   Service -->|"automatic Add"| MemoraX
@@ -153,18 +159,19 @@ owns only normalized semantic evaluation requests.
 | [Trae adapter](packages/ts/memorax-code-trae-adapter) | Managed Global Hooks, versioned runtime and Skill deployment, and Hook observation | Global Hooks activation, provider settings, or guessed native Sessions |
 | [Cursor adapter](packages/ts/memorax-code-cursor-adapter) | Marker-owned native Hooks, versioned runtime, and independent shared Skill deployment | Native transcript interpretation or third-party import settings |
 | [Qoder adapter](packages/ts/memorax-code-qoder-adapter) | Marker-owned user settings Hooks, private runtime generations, canonical Skill and native Repo Memory subagent deployment, runtime observation, and native job coordination | Qoder plugin registry, provider settings, or native transcript interpretation |
+| [Antigravity adapter](packages/ts/memorax-code-antigravity-adapter) | Named Hook bundle, immutable runtime, per-conversation step tracking, shared Skill, and native subagent delegation | Language-server configuration, tool approval, or final answer selection |
 | [npm package](packages/npm/memorax-code) | Installed wrappers, setup and update reconciliation, trial provisioning, and package replacement | Backend lifecycle semantics, uninstall orchestration, or artifact staging |
 | [scripts](scripts) | Build, staging/materialization, and repository/artifact checks | Product runtime authority |
 | [.github](.github) | Contribution templates and CI workflows | Product runtime behavior |
 
 `memorax-code-adapter-common` is a source layer consumed by the Backend and all
-eight adapters; it is not an independently deployed service. The npm artifact
+nine adapters; it is not an independently deployed service. The npm artifact
 assembles all runtime trees, but package assembly does not make the npm wrapper
 the owner of their behavior.
 
 ### 2.2 Physical dependency directions
 
-- The Backend and the Codex, Claude Code, DSH, OpenCode, CodeBuddy, Trae, Cursor, and Qoder deployment adapters
+- The Backend and the Codex, Claude Code, DSH, OpenCode, CodeBuddy, Trae, Cursor, Qoder, and Antigravity deployment adapters
   may import adapter-common. Adapter-common must not import those higher-level
   components back.
 - Adapter Hook and plugin runtimes do not import Backend implementation. They
@@ -179,6 +186,9 @@ the owner of their behavior.
   with Backend ingress and native readers. The prompt digest covers the trimmed
   prompt. The numeric component is a nonnegative transcript byte offset for
   CodeBuddy/WorkBuddy and a positive observation timestamp for Trae.
+  Antigravity uses a native step index and prompt digest within the named
+  conversation. Its Hook and Backend share the envelope and turn-ID primitives;
+  only the Backend selects assistant content for writeback.
 - Backend lifecycle may load adapter configuration or installers through
   lifecycle participants. Request-time memory processing must not depend on
   plugin installation or install-watchdog behavior.
@@ -192,7 +202,7 @@ the owner of their behavior.
   stdin decode it with `adapter-common/src/config-utils.mjs` before dispatch.
   `scripts` owns how source is materialized into the staged layout.
 - The canonical user-facing `memorax-code` skill lives in the Codex adapter.
-  Packaging materializes the Claude Code, DSH, OpenCode, CodeBuddy, Trae, Cursor, and Qoder
+  Packaging materializes the Claude Code, DSH, OpenCode, CodeBuddy, Trae, Cursor, Qoder, and Antigravity
   artifacts from that source; do not maintain independent skill copies.
 
 Client integration is deliberately not physically symmetric. Codex plugin
@@ -218,7 +228,7 @@ selection is recognized from owned installation metadata, and explicit new
 client choices take precedence. Lifecycle cleanup never treats the other
 client's directory as stale installation data. Hook recovery preserves the
 active client selection and each installation's recorded root and command.
-Cursor, Trae, and Qoder Hooks check the enabled generation at entry and again
+Cursor, Trae, Qoder, and Antigravity Hooks check the enabled generation at entry and again
 under the recovery lock, so cached Hooks cannot restart the Backend after a full stop.
 The Trae adapter merges only marker-owned Global Hooks and
 materializes the shared Skill without changing provider settings. The Cursor
@@ -491,7 +501,7 @@ or enabled adapter on a healthy Backend and rechecks its state inside the lock.
 If adapter preparation fails during start, the Backend disables newly enabled
 adapters in reverse order. It identifies them from each participant's status
 before preparation. A completed installation's persisted enabled state keeps
-Trae, Cursor and Qoder enabled when their managed files need a refresh. A pending
+Trae, Cursor, Qoder, and Antigravity enabled when their managed files need a refresh. A pending
 installation can still be rolled back. The managed-client record retains the
 scope for a later cleanup. DSH retains its separate quiesce and activation sequence.
 Saved child diagnostics are reused for every recognized
@@ -575,6 +585,15 @@ native Repo Memory coordinator reuses common maintenance policy, locks, snapshot
 and publication; it does not invoke a Qoder CLI or edit the internal plugin registry.
 See [Qoder configuration](docs/configuration.md#qoder-integration-paths).
 
+The Antigravity adapter owns one named bundle in `hooks.json`, a Skill, and
+a subagent definition in the customization root shared by the app, IDE, and
+`agy`. It never reads or writes the language server's `config.json`.
+`SessionStart` observes the active generation. On `PreInvocation`, the Hook
+reads the latest completed explicit user input and locks its conversation
+record before accepting a new step. Tool-loop calls, subagent-only transcripts,
+and wakeups after Stop do not start another turn. Checkpoints restore reminders
+on the next eligible input. Stop allows termination even when writeback fails.
+
 Account-free setup creates or restores versioned trial credentials through
 adapter-common's secure credential port and calls MemoraX provisioning to
 complete an unprovisioned record. Existing-account setup and reuse of ready
@@ -642,7 +661,7 @@ Important distinctions:
 - The [native authority map](#native-writeback-authority) identifies each
   client's exact writeback source and owning tests.
 - Required client/session/turn identity and repository scope fail closed when
-  incomplete, conflicting, or unprovable. Cursor ingress preserves the bytes of
+  incomplete, conflicting, or unprovable. Cursor and Antigravity ingress preserve the bytes of
   validated workspace, database, and transcript paths, including meaningful
   trailing whitespace, so parsing cannot redirect them to another path.
 - Adapters identify supported default chat directories or contexts as `projectless`;
@@ -651,9 +670,9 @@ Important distinctions:
   precedence. Recognition is client-owned; scope derivation stays shared.
   General sharing does not merge client/session identity or physical workspace
   keys. The [directory rules](docs/configuration.md#memory-scope) apply to Codex,
-  WorkBuddy, OpenCode, Cursor, and Qoder. Cursor reports a no-folder conversation
+  WorkBuddy, OpenCode, Cursor, Qoder, and Antigravity. Cursor and Antigravity report no-folder conversations
   as `workspaceKind: projectless` without a `cwd`, so no physical workspace root
-  is required. Cursor ingress rejects an identity containing both `cwd` and
+  is required. Both reject an identity containing both `cwd` and
   `workspaceKind: projectless`. Qoder still requires `cwd`; its Hook identifies
   only the exact generated default task directory, and its Backend runtime
   independently validates the convention and real-path containment before
@@ -769,7 +788,8 @@ In an integrated client, the CLI validates the exact current-Turn context to
 reuse its workspace kind, including `projectless`, so explicit Add/Search and
 automatic writeback resolve the same General scope. WorkBuddy/CodeBuddy tools
 can supply native `CODEBUDDY_SESSION_ID` when the SessionStart environment-file
-bridge is unavailable. The trace Store checks the global current-Turn record
+bridge is unavailable, and Antigravity tools can supply native
+`ANTIGRAVITY_CONVERSATION_ID` when explicit trace variables are absent. The trace Store checks the global current-Turn record
 only when the session file is missing. An unreadable, malformed, or conflicting
 session record stops the command before a provider request. An expired session
 record or the absence of a matching current Turn allows the CLI to resolve its
@@ -930,6 +950,9 @@ Qoder also returns a supervised missing-bundle delegation after accepted turn-st
 with a Backend-authorized Git worktree. Its foreground agent launches
 `memorax-repo-memory` through Qoder's native Agent tool with
 `run_in_background: true`; no separate Qoder CLI installation or login is required.
+Antigravity hands the foreground agent the exact `TypeName`, `Role`, and
+`Prompt` for `invoke_subagent`. The child claims the ticket and finishes or
+aborts the job through its runtime-generation helper.
 
 Adapter-common coordinates jobs by the canonical Git common directory, resolved
 from local metadata without running Git for identity. Linked worktrees share
@@ -954,7 +977,7 @@ The shared baseline commit and publication time feed the existing update policy.
 Mainline history replacement defers automatic updates but does not invalidate
 historical guidance for reading. An attempt record limits repeated failed jobs.
 
-For authoring, the common supervisor and Cursor and Qoder native launchers prepare a private
+For authoring, the common supervisor and the Cursor, Qoder, and Antigravity native launchers prepare a private
 local clone at the fixed target commit in the job directory. The clone borrows
 local Git objects, preserves the provider remote identity, disables checkout
 hooks, and never registers a linked worktree or changes source Git state.
@@ -1038,7 +1061,7 @@ completion and Hook delivery alone do not authorize it. This path does not promi
 immediate restoration inside a continuing long-running task.
 Repository Memory builders still require a Backend-resolved worktree. Global User
 Profile and Procedure Memory builders require neither repository scope nor an
-accepted turn-start: Claude Code, Codex, CodeBuddy/WorkBuddy, OpenCode, and Qoder read
+accepted turn-start: Claude Code, Codex, CodeBuddy/WorkBuddy, OpenCode, Qoder, and Antigravity read
 them from `MEMORAX_CODE_HOME` on the normal reminder cadence even when turn-start
 fails, while search guidance, reminder traces, and Backend user notices keep
 their Backend conditions. Trae and Cursor evaluate all reminders only after an
@@ -1063,7 +1086,7 @@ database and close it afterward. HTTP/session-response failures and later
 prompt failures do not select this fallback.
 Desktop-only installations with a reachable server do not require a standalone
 OpenCode CLI. Trae remains outside this supervised path until it exposes a
-suitable headless execution authority. Cursor and Qoder reuse the common maintenance
+suitable headless execution authority. Cursor, Qoder, and Antigravity reuse the common maintenance
 decision, policy, authoring instructions, and bundle validator with a native
 execution coordinator in each adapter. A versioned private job and bounded lease
 use the common repository marker and startup lock, so other runners also
@@ -1091,7 +1114,7 @@ The maintenance ticket authorizes local job operations, not native conversation
 identity; parent/child writeback authority remains in the Backend database reader.
 
 For Skill-driven maintenance, a helper supplied by the current native session
-takes precedence over the Skill's package-relative helper. Cursor and Qoder supply
+takes precedence over the Skill's package-relative helper. Cursor, Qoder, and Antigravity supply
 their runtime generation's helper, executable, and explicit MemoraX home environment
 through native context so an imported Skill uses the current client's runner. A supplied
 entrypoint that is missing or fails does not authorize a fallback to another
@@ -1326,6 +1349,13 @@ contract coverage, not real-client E2E results.
 | Trae | Validated Turn-ID and correlated `UserPromptSubmit`/`Stop` Hook pair | [Trae](packages/ts/memorax-code-backend/test/clients/trae) | [Trae adapter](packages/ts/memorax-code-trae-adapter/test) |
 | Cursor | Correlated native SQLite turn/steps, completed Stop, and matching final-response digest | [Cursor](packages/ts/memorax-code-backend/test/clients/cursor) | [Cursor adapter](packages/ts/memorax-code-cursor-adapter/test) |
 | Qoder | Exact human `uuid`/`requestSetId`, matching `parentUuid` branch, and final assistant `end_turn` in native transcript JSONL | [Qoder](packages/ts/memorax-code-backend/test/clients/qoder) | [Qoder adapter](packages/ts/memorax-code-qoder-adapter/test) |
+| Antigravity | Correlated explicit user step and final model text in native transcript JSONL, with `NO_TOOL_CALL` Stop | [Antigravity](packages/ts/memorax-code-backend/test/clients/antigravity) | [Antigravity adapter](packages/ts/memorax-code-antigravity-adapter/test) |
+
+Antigravity registers a `USER_INPUT:USER_EXPLICIT` step. On completed Stop,
+the Backend verifies the step and registered prompt before selecting the last
+completed, non-tool `PLANNER_RESPONSE:MODEL` ahead of the next explicit input
+or checkpoint. It reads truncated content only from the matching step in the
+sibling full transcript. Neither Hook stdin nor trace supplies content.
 
 Qoder requires a non-meta human record whose UUID and request-set ID both
 match the registered turn, using `humanInput.text` as prompt authority. It
@@ -1642,11 +1672,11 @@ Placement rules:
   final-message delivery, canonical-validator wiring, Hook context injection,
   and Backend-authorized worktree selection.
 - Backend, adapter-common, and shared Skill suites discover nested tests
-  recursively. The eight adapter suites currently discover only flat
+  recursively. The adapter suites currently discover only flat
   `test/*.test.mjs`; their package scripts must change before tests are nested.
 - Adapter-common and shared Skill suites have independent Make targets without
   separate package manifests. Common changes also require affected consumer
-  coverage: Backend, shared Skill, all eight adapters, and package checks when
+  coverage: Backend, shared Skill, all nine adapters, and package checks when
   staged runtime layout is involved.
 - Before moving, splitting, or renaming tests, search `scripts` and `.github`
   for explicit paths and test-name patterns.
@@ -1669,7 +1699,7 @@ contracts without introducing a separate adapter test framework.
 | Hook HTTP or adapter-visible command schema | `test/transport/http` and affected adapter suites | Backend source boundaries and package shape when staged | Backend + Adapter-common/shared Hook; add Install/artifacts when staged package shape changes |
 | Backend root entrypoint or compatibility facade | Entrypoint, architecture, and npm package tests | Source boundaries and package shape | Backend + Install/artifacts |
 | Client-native parsing or identity | `test/clients/<client>` | Source boundaries | Backend |
-| Client adapter plugin or Hook deployment | Matching adapter suite and affected Backend contract tests | Package shape when staged | Codex, Claude Code, DSH, OpenCode, CodeBuddy/WorkBuddy, Trae, Cursor, or Qoder; add Adapter-common/shared Hook for shared Hook source and Install/artifacts for staged package shape |
+| Client adapter plugin or Hook deployment | Matching adapter suite and affected Backend contract tests | Package shape when staged | Codex, Claude Code, DSH, OpenCode, CodeBuddy/WorkBuddy, Trae, Cursor, Qoder, or Antigravity; add Adapter-common/shared Hook for shared Hook source and Install/artifacts for staged package shape |
 | Adapter-common | Direct common contracts and affected Backend, shared Skill, and adapter tests | Package shape when staged layout changes | Adapter-common/shared Hook; add Install/artifacts when staged runtime or package layout changes |
 | MemoraX or Jev provider, trace, or outbound transport | Matching Backend tests | Local-only trace boundary | Backend + Trace/local-only boundary |
 | Test relocation | Moved owning suite | Platform-specific consumers | Matching named profile |

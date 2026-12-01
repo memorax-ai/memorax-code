@@ -16,6 +16,7 @@ export const CLIENT_DESCRIPTORS: readonly [
   Descriptor<"trae", "Trae">,
   Descriptor<"cursor", "Cursor">,
   Descriptor<"qoder", "Qoder">,
+  Descriptor<"antigravity", "Antigravity">,
 ];
 export type ClientDescriptor = typeof CLIENT_DESCRIPTORS[number];
 

@@ -53,6 +53,7 @@ const FILES = {
   "packages/ts/memorax-code-opencode-adapter/src/plugin-install.mjs": "",
   "packages/ts/memorax-code-opencode-adapter/src/plugin.mjs": "",
   "packages/ts/memorax-code-trae-adapter/src/config.mjs": "",
+  "packages/ts/memorax-code-antigravity-adapter/src/config.mjs": "",
   "scripts/lib/shared.mjs": "",
   "scripts/npm-package-check.sh": "node test/package-fixture.mjs\n",
   "test/package-fixture.mjs": "",
@@ -68,6 +69,7 @@ const FILES = {
   "scripts/ci/codebuddy-workbuddy/workbuddy-parser.test.mjs": "",
   "scripts/ci/cursor/cursor-app-check.mjs": "import '../../../test/cursor-fixture.mjs';\n",
   "scripts/ci/dsh/dsh-check.mjs": "",
+  "scripts/ci/antigravity/antigravity-check.mjs": "",
 };
 const synthetic = (changed) => selectClients({ changed, files: Object.keys(FILES), read: (file) => FILES[file] ?? "",
   workflow: WORKFLOW_TEXT });
@@ -90,6 +92,7 @@ test("each changed file selects the clients whose native steps can run it", () =
     ["packages/ts/memorax-code-codex-adapter/hooks/runtime-hook.mjs", ["codex"], "its own native step or client file"],
     ["packages/ts/memorax-code-codebuddy-adapter/src/cli.mjs", ["codebuddy", "workbuddy"], "its own native step or client file"],
     ["packages/ts/memorax-code-trae-adapter/src/config.mjs", [], "no native step runs it"],
+    ["packages/ts/memorax-code-antigravity-adapter/src/config.mjs", [], "no native step runs it"],
     // The canonical Skill and the Hook runtime in the Codex and Claude adapters are shared, and so is an adapter file that
     // shared code loads.
     ["packages/ts/memorax-code-codex-adapter/skills/memorax-code/SKILL.md", CLIENTS, "shared or unclassified"],
@@ -107,6 +110,7 @@ test("each changed file selects the clients whose native steps can run it", () =
     ["test/package-fixture.mjs", CLIENTS, "named by shared or unclassified scripts/npm-package-check.sh"],
     // DSH has no native matrix here, and a deleted client file still selects its client.
     ["scripts/ci/dsh/dsh-check.mjs", [], "no native step runs it"],
+    ["scripts/ci/antigravity/antigravity-check.mjs", [], "no native step runs it"],
     ["scripts/ci/cursor/cursor-removed.mjs", ["cursor"], "its own native step or client file"],
   ];
   const { files } = synthetic(expected.map(([file]) => file));

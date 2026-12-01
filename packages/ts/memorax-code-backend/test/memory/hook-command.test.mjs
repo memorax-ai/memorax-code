@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
 import {
   parsePreCompactCommand,
@@ -46,6 +47,22 @@ test("Cursor pre-compact accepts only native identity and absolute local paths",
 });
 
 const invalidFields = {
+  antigravity: {
+    start: [
+      ["prompt-mismatched digest", { prompt: "Different prompt." }],
+      ["negative step", { turnId: `-1:${"a".repeat(64)}` }],
+      ["invalid session", { sessionId: "task..else" }],
+      ["missing workspace identity", { cwd: undefined }],
+      ["conflicting workspace identity", { workspaceKind: "projectless" }],
+    ],
+    writeback: [
+      ["foreign content", { lastAssistantMessage: "Injected answer." }],
+      ["unknown termination", { status: "error" }],
+      ["noncanonical step", { turnId: `01:${"a".repeat(64)}` }],
+      ["path traversal", { transcriptPath: "/logs/../other/transcript.jsonl" }],
+      ["foreign session in native path", { transcriptPath: "/brain/else/.system_generated/logs/transcript.jsonl" }],
+    ],
+  },
   qoder: {
     start: [
       ["missing turn", { turnId: undefined }],
@@ -291,4 +308,38 @@ test("Cursor Hook commands require exactly one workspace identity", () => {
     commands.map(([name, parse, command]) => [name, parse({ ...command, workspaceKind: "projectless" })]),
     commands.map(([name]) => [name, INVALID]),
   );
+});
+
+test("Antigravity requires a native transcript and exactly one workspace identity in every command", () => {
+  const { start, writeback } = memoryHookCommands().find(({ start }) => start.client === "antigravity");
+  const { prompt, ...identity } = start;
+  for (const [parse, cmd] of [
+    [parseTurnStartCommand, start], [parseWritebackCommand, writeback],
+    [parseSkillReminderCommand, { ...identity, content: "A reminder.", triggers: ["cadence"] }],
+  ]) {
+    const command = {
+      ...cmd,
+      cwd: cmd.cwd + " ",
+      transcriptPath: join(dirname(cmd.transcriptPath) + " ", "transcript.jsonl"),
+    };
+    assert.deepEqual(parse(command), { ok: true, command });
+    const fullCommand = {
+      ...cmd,
+      cwd: cmd.cwd + " ",
+      transcriptPath: join(dirname(cmd.transcriptPath) + " ", "transcript_full.jsonl"),
+    };
+    assert.deepEqual(parse(fullCommand), { ok: true, command: fullCommand });
+    const { cwd, ...noCwd } = command;
+    const classified = { ...noCwd, workspaceKind: "projectless" };
+    assert.deepEqual(parse(classified), { ok: true, command: classified });
+    for (const fields of [
+      { workspaceKind: "projectless" }, { workspaceKind: "project" }, { cwd: " " }, { cwd: "relative" },
+      { sessionId: "../x" }, { transcriptPath: " " }, { transcriptPath: "relative" }, { transcriptPath: "x\0y" },
+      { transcriptPath: cmd.transcriptPath + " " },
+      { transcriptPath: join(dirname(cmd.transcriptPath), "transcript_full.jsonl ") },
+      { transcriptPath: join(dirname(cmd.transcriptPath), "other.jsonl") },
+      { transcriptPath: "/brain/other-session/./.system_generated/logs/transcript_full.jsonl" },
+    ]) assert.deepEqual(parse({ ...command, ...fields }), INVALID);
+    assert.deepEqual(parse(noCwd), INVALID);
+  }
 });

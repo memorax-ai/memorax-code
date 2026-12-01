@@ -17,6 +17,7 @@ const REMINDER_SOURCES = {
   trae: "trae-hook",
   cursor: "cursor-hook",
   qoder: "qoder-hook",
+  antigravity: "antigravity-hook",
 } satisfies Record<SkillReminderCommand["client"], string>;
 
 export type MemoryReminderTraceRecorderOptions = {

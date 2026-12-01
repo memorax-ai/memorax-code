@@ -55,6 +55,7 @@ export type AdapterReport = {
   traeSkills?: { ok?: boolean; status?: string };
   cursorSkills?: { ok?: boolean; status?: string };
   qoderSkills?: { ok?: boolean; status?: string };
+  antigravitySkills?: { ok?: boolean; status?: string };
   codebuddyHooks?: {
     ok?: boolean;
     status?: string;
@@ -83,6 +84,14 @@ export type AdapterReport = {
     runtimeObserved?: boolean;
     observationPath?: string;
   };
+  antigravityHooks?: {
+    ok?: boolean;
+    status?: string;
+    configured?: boolean;
+    runtimeObserved?: boolean;
+    observationPath?: string;
+  };
+  antigravityRepoMemoryAgent?: { ok?: boolean; status?: string; path?: string };
   globalHooksActivationRequired?: boolean;
   pluginInstall?: AdapterPluginLifecycleReport;
   pluginRemove?: AdapterPluginLifecycleReport;
@@ -116,6 +125,7 @@ export type ClientPluginRemovalOptions = {
   traeHome?: string;
   cursorHome?: string;
   qoderHome?: string;
+  antigravityHome?: string;
   codexCommand?: string;
   claudeCommand?: string;
   dshCommand?: string;
