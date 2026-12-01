@@ -175,14 +175,10 @@ function disable(paths) {
   if (problem) return { ...problem, action: "disable" };
   if (!state) return absent(paths, "disable");
   const legacyState = isLegacyState(state, paths);
-  if (!legacyState) {
-    const containerProblem = pluginContainerConflict(paths);
-    if (containerProblem) return { ...containerProblem, action: "disable" };
-  }
   let stage = "state-write";
   try {
-    // Disable authority before editing the native manifest. A Hook already loaded by
-    // Antigravity must not restart the Backend after lifecycle disablement.
+    // Disable authority before inspecting or editing native plugin paths. A Hook
+    // already loaded by Antigravity must not restart the Backend after disablement.
     const disabled = { ...state, enabled: false, disabledAt: new Date().toISOString() };
     delete disabled.installPending;
     writeRecord(paths.statePath, disabled);
@@ -190,6 +186,8 @@ function disable(paths) {
     if (legacyState) {
       updateManagedHooks(paths.legacyHooksPath);
     } else {
+      const containerProblem = pluginContainerConflict(paths);
+      if (containerProblem) return { ...containerProblem, action: "disable" };
       updateManagedHooks(paths.hooksPath);
       if (state.legacyMigration) updateManagedHooks(paths.legacyHooksPath);
     }

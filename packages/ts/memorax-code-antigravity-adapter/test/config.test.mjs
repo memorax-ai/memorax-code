@@ -10,7 +10,7 @@ import {
   defaultAntigravityHome, defaultMemoraxCodeHome,
 } from "../src/adapter-paths.mjs";
 import { antigravityHookCommand, disableAntigravityAdapter, enableAntigravityAdapter, readAntigravityAdapterStatus, removeAntigravityAdapter } from "../src/config.mjs";
-import { fixture, json, runNode } from "./support.mjs";
+import { fixture, hook, hookInput, json, runNode } from "./support.mjs";
 
 const ADAPTER_ROOT = fileURLToPath(new URL("..", import.meta.url));
 
@@ -179,6 +179,31 @@ test("disable revokes even pending authority before a conflicting native Hook pr
   const state = await json(f.installed.statePath);
   assert.equal(state.enabled, false); assert.equal(state.installPending, undefined);
   assert.deepEqual(await json(path), manifest);
+});
+
+test("disable revokes Hook authority before failing on a conflicting plugin container", async t => {
+  const f = await fixture(t, { server: true });
+  const assetsDir = join(f.installed.pluginPath, "assets");
+  const hooksBefore = await readFile(f.installed.hooksPath, "utf8");
+  await rm(assetsDir, { recursive: true, force: true });
+  await writeFile(assetsDir, "not a directory");
+  await writeFile(f.installed.statePath, JSON.stringify({ ...await json(f.installed.statePath), installPending: true }));
+
+  const disabled = await disableAntigravityAdapter(f.options);
+  assert.equal(disabled.ok, false);
+  assert.equal(disabled.reason, "plugin_conflict");
+
+  const state = await json(f.installed.statePath);
+  assert.equal(state.enabled, false);
+  assert.equal(state.installPending, undefined);
+  assert.equal(await readFile(f.installed.hooksPath, "utf8"), hooksBefore);
+  assert.equal(await readFile(assetsDir, "utf8"), "not a directory");
+
+  // A cached Hook must remain inert and never contact or restart the Backend.
+  const cachedSessionStart = await hook(f, hookInput(f, { hookEventName: "SessionStart" }));
+  assert.equal(cachedSessionStart.status, 0, cachedSessionStart.stderr);
+  assert.deepEqual(JSON.parse(cachedSessionStart.stdout), {});
+  assert.deepEqual(f.requests, []);
 });
 
 test("user plugin manifest, logo, Skill, native agent and installation scope are protected; missing artifacts keep rollback authority", async t => {
