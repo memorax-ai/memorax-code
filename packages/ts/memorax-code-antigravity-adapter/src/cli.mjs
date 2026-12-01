@@ -37,9 +37,11 @@ try {
     }
     if (json) console.log(JSON.stringify(result, null, 2));
     else {
-      console.log(`${command}: ${result.ok ? "ok" : "needs attention"}\nAntigravity home: ${status.antigravityHome}\nHooks: ${status.antigravityHooks?.status ?? status.reason}`);
+      console.log(`${command}: ${result.ok ? "ok" : "needs attention"}\nAntigravity home: ${status.antigravityHome}\nPlugin: ${status.antigravityPlugin?.status ?? status.reason} (${status.pluginPath})\nHooks: ${status.antigravityHooks?.status ?? status.reason}`);
       if (command === "doctor") console.log(`Backend: ${result.backend.ok ? "healthy" : "unreachable"}`);
-      if (!ready) console.log(lifecycle);
+      if (status.reason === "plugin_disabled_in_antigravity") {
+        console.log("Enable the MemoraX Code plugin in Antigravity Plugins settings or run `agy plugin enable memorax-code`.");
+      } else if (!ready) console.log(lifecycle);
     }
     process.exitCode = result.ok ? 0 : 1;
   }

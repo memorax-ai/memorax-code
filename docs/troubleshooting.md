@@ -809,12 +809,21 @@ as setup. If the Hooks are configured but unobserved, restart the app, IDE, or
 `agy` and send a prompt in a new conversation. A resumed conversation can also
 observe the installed generation on its next explicit prompt.
 
-For `hooks_conflict`, inspect the **named** `memorax-code` entry in
-`hooks.json`: an unmanaged handler prevents replacement. Back up and rename
-your own entry before rerunning setup. Resolve `skill_conflict` or
-`agent_conflict` the same way at the path shown by status. For invalid JSON,
-repair `hooks.json` without removing other named bundles. Leave
-`config.json` to Antigravity.
+For `plugin_disabled_in_antigravity`, the plugin bundle is installed but
+disabled in Antigravity's `config.json`. Enable **MemoraX Code** in Antigravity
+Plugins settings or run `agy plugin enable memorax-code`, then rerun
+`memorax-code-antigravity status --json`. For `plugin_migration_required`, run
+`memorax-code start --clients antigravity` to move a prior standalone
+installation into `plugins/memorax-code/`.
+
+For `plugin_conflict`, inspect `plugins/memorax-code/` (`plugin.json`,
+`assets/logo.png`, or symlinked plugin directories): unmanaged or edited files
+prevent replacement. For `hooks_conflict`, inspect the **named** `memorax-code`
+entry in `plugins/memorax-code/hooks.json`: an unmanaged handler prevents
+replacement. Back up and rename your own entry before rerunning setup. Resolve
+`skill_conflict` or `agent_conflict` the same way at the path shown by status.
+For invalid JSON, repair `hooks.json` without removing other named bundles.
+Leave `config.json` writes to Antigravity.
 
 If Hooks ran but automatic Add did not, check that the turn ended normally
 with a final text answer. A cancellation, error, tool-only response, or

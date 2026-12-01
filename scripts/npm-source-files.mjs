@@ -26,7 +26,7 @@ export const npmMainSourceTrees = Object.freeze([
     source: `packages/ts/memorax-code-qoder-adapter/${name}`,
     destination: `lib/memorax-code-qoder-adapter/${name}`,
   })),
-  ...["src", "hooks", "agents"].map((name) => ({
+  ...["src", "hooks", "agents", "assets"].map((name) => ({
     source: `packages/ts/memorax-code-antigravity-adapter/${name}`,
     destination: `lib/memorax-code-antigravity-adapter/${name}`,
   })),

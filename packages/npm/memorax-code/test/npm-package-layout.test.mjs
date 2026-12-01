@@ -80,6 +80,8 @@ test("Cursor and Antigravity native Repo Memory agents must be included in the n
   for (const path of [
     "lib/memorax-code-cursor-adapter/agents/memorax-repo-memory.md",
     "lib/memorax-code-cursor-adapter/src/native-repo-memory.mjs",
+    "lib/memorax-code-antigravity-adapter/plugin.json",
+    "lib/memorax-code-antigravity-adapter/assets/logo.png",
     "lib/memorax-code-antigravity-adapter/hooks/runtime-hook.mjs",
     "lib/memorax-code-antigravity-adapter/hooks/repo-memory-job.mjs",
     "lib/memorax-code-antigravity-adapter/src/native-repo-memory.mjs",

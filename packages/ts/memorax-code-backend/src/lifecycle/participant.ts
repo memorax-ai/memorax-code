@@ -91,6 +91,13 @@ export type AdapterReport = {
     runtimeObserved?: boolean;
     observationPath?: string;
   };
+  antigravityPlugin?: {
+    ok?: boolean;
+    status?: string;
+    path?: string;
+    manifestPath?: string;
+    disabledInClientConfig?: boolean;
+  };
   antigravityRepoMemoryAgent?: { ok?: boolean; status?: string; path?: string };
   globalHooksActivationRequired?: boolean;
   pluginInstall?: AdapterPluginLifecycleReport;

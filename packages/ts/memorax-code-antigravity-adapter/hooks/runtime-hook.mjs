@@ -4,7 +4,7 @@ import { existsSync, realpathSync } from "node:fs";
 import { lstat, readFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, normalize, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { antigravityRepoMemoryAgentPath, nonBlankPath } from "../src/adapter-paths.mjs";
+import { antigravityRepoMemoryAgentPath, antigravitySkillPath, nonBlankPath } from "../src/adapter-paths.mjs";
 import { runAntigravityRepoMemoryJob } from "../src/native-repo-memory.mjs";
 import { readAntigravityRuntimeObservation, writeAntigravityRuntimeObservation } from "../src/runtime-observation.mjs";
 import {
@@ -206,7 +206,7 @@ async function reminderOutput({ turnStart, response, home, antigravityHome, acti
           memoraxCodeHome: home, sessionId,
           assertEnabled: () => { if (!active()) throw new Error("Antigravity Repo Memory runtime disabled"); },
           helperPath: join(runtimeRoot, "hooks", "repo-memory-job.mjs"),
-          validatorPath: join(antigravityHome, "skills", "memorax-code", "scripts", "repo-memory.mjs"),
+          validatorPath: join(antigravitySkillPath(antigravityHome), "scripts", "repo-memory.mjs"),
         });
         delegation = decision.job?.delegation;
       }

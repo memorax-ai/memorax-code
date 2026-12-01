@@ -140,6 +140,10 @@ async function stageMainPackage(destination) {
     "packages/ts/memorax-code-antigravity-adapter/package.json",
     join(destination, "lib/memorax-code-antigravity-adapter/package.json"),
   );
+  await copyFile(
+    "packages/ts/memorax-code-antigravity-adapter/plugin.json",
+    join(destination, "lib/memorax-code-antigravity-adapter/plugin.json"),
+  );
 
   await buildClaudeMarketplace({
     outputDir: join(destination, "lib/memorax-code-claude-marketplace"),

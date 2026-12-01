@@ -65,7 +65,7 @@ flowchart LR
     TraeAdapter["Trae adapter<br/>Global Hooks, skill"]
     CursorAdapter["Cursor adapter<br/>native Hooks, skill"]
     QoderAdapter["Qoder adapter<br/>native Hooks, skill"]
-    AntigravityAdapter["Antigravity adapter<br/>native Hooks, skill"]
+    AntigravityAdapter["Antigravity adapter<br/>plugin, Hooks, skill"]
   end
 
   Common["adapter-common<br/>records, locks, Hook and Repo Memory helpers"]
@@ -159,7 +159,7 @@ owns only normalized semantic evaluation requests.
 | [Trae adapter](packages/ts/memorax-code-trae-adapter) | Managed Global Hooks, versioned runtime and Skill deployment, and Hook observation | Global Hooks activation, provider settings, or guessed native Sessions |
 | [Cursor adapter](packages/ts/memorax-code-cursor-adapter) | Marker-owned native Hooks, versioned runtime, and independent shared Skill deployment | Native transcript interpretation or third-party import settings |
 | [Qoder adapter](packages/ts/memorax-code-qoder-adapter) | Marker-owned user settings Hooks, private runtime generations, canonical Skill and native Repo Memory subagent deployment, runtime observation, and native job coordination | Qoder plugin registry, provider settings, or native transcript interpretation |
-| [Antigravity adapter](packages/ts/memorax-code-antigravity-adapter) | Named Hook bundle, immutable runtime, per-conversation step tracking, shared Skill, and native subagent delegation | Language-server configuration, tool approval, or final answer selection |
+| [Antigravity adapter](packages/ts/memorax-code-antigravity-adapter) | Native plugin bundle (`plugin.json`, logo, named Hook bundle, shared Skill, and Repo Memory subagent), immutable runtime, per-conversation step tracking, and native subagent delegation | Language-server configuration, tool approval, or final answer selection |
 | [npm package](packages/npm/memorax-code) | Installed wrappers, setup and update reconciliation, trial provisioning, and package replacement | Backend lifecycle semantics, uninstall orchestration, or artifact staging |
 | [scripts](scripts) | Build, staging/materialization, and repository/artifact checks | Product runtime authority |
 | [.github](.github) | Contribution templates and CI workflows | Product runtime behavior |
@@ -585,9 +585,12 @@ native Repo Memory coordinator reuses common maintenance policy, locks, snapshot
 and publication; it does not invoke a Qoder CLI or edit the internal plugin registry.
 See [Qoder configuration](docs/configuration.md#qoder-integration-paths).
 
-The Antigravity adapter owns one named bundle in `hooks.json`, a Skill, and
-a subagent definition in the customization root shared by the app, IDE, and
-`agy`. It never reads or writes the language server's `config.json`.
+The Antigravity adapter deploys a native plugin bundle under
+`plugins/memorax-code/` (`plugin.json`, logo, one named bundle in `hooks.json`,
+the shared Skill, and the subagent definition) in the customization root shared
+by the app, IDE, and `agy`, and migrates prior standalone installations cleanly.
+It never writes the language server's `config.json`; status inspects
+`config.json` read-only to report client-side plugin disablement.
 `SessionStart` observes the active generation. On `PreInvocation`, the Hook
 reads the latest completed explicit user input and locks its conversation
 record before accepting a new step. Tool-loop calls, subagent-only transcripts,

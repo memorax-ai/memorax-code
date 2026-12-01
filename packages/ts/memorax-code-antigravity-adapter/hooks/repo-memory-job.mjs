@@ -3,6 +3,7 @@ import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { antigravityRepoMemoryAgentPath, antigravitySkillPath } from "../src/adapter-paths.mjs";
 import { holdAntigravityRepoMemoryLease, runAntigravityRepoMemoryJob } from "../src/native-repo-memory.mjs";
 
 const helperPath = fileURLToPath(import.meta.url);
@@ -31,7 +32,7 @@ function installedOptions() {
   if (metadata.version !== 1 || !absolutePath(home) || !absolutePath(antigravityHome) || !/^[a-f0-9]{64}$/.test(metadata.runtimeDigest)) throw new Error("Antigravity Repo Memory installation is invalid");
   return {
     memoraxCodeHome: home,
-    validatorPath: join(antigravityHome, "skills", "memorax-code", "scripts", "repo-memory.mjs"),
+    validatorPath: join(antigravitySkillPath(antigravityHome), "scripts", "repo-memory.mjs"),
     assertEnabled() {
       const state = JSON.parse(readFileSync(join(home, "adapters", "antigravity", "state.json"), "utf8"));
       const generation = join(home, "adapters", "antigravity", "runtime", "generations", metadata.runtimeDigest);
@@ -41,7 +42,7 @@ function installedOptions() {
         || state.runtimeDigest !== metadata.runtimeDigest || state.runtimePath !== join(generation, "hooks", "runtime-hook.mjs")
         || realpathSync(join(generation, "hooks", "repo-memory-job.mjs")) !== helperPath) throw new Error("Antigravity Repo Memory helper is disabled or superseded");
       if (!/^[a-f0-9]{64}$/.test(state.agentDigest)
-        || digest(join(antigravityHome, "agents", "memorax-repo-memory.md")) !== state.agentDigest
+        || digest(antigravityRepoMemoryAgentPath(antigravityHome)) !== state.agentDigest
         || digest(join(generation, "agents", "memorax-repo-memory.md")) !== state.agentDigest) throw new Error("Antigravity Repo Memory agent is unavailable or changed");
     },
   };
