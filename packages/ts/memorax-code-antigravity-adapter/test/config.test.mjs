@@ -1,13 +1,18 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
-import { join, win32 } from "node:path";
+import { mkdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { dirname, join, win32 } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { antigravityInstallationDetected, defaultAntigravityHome, defaultMemoraxCodeHome } from "../src/adapter-paths.mjs";
+import {
+  antigravityInstallationDetected, antigravityPluginPath,
+  defaultAntigravityHome, defaultMemoraxCodeHome,
+} from "../src/adapter-paths.mjs";
 import { antigravityHookCommand, disableAntigravityAdapter, enableAntigravityAdapter, readAntigravityAdapterStatus, removeAntigravityAdapter } from "../src/config.mjs";
-import { fixture, json, runNode } from "./support.mjs";
+import { fixture, hook, hookInput, json, runNode } from "./support.mjs";
+
+const ADAPTER_ROOT = fileURLToPath(new URL("..", import.meta.url));
 
 test("configuration roots preserve spaces and discovery recognizes the IDE, App, and CLI on each platform", () => {
   const home = process.cwd(), agy = join(home, "native "), gemini = join(home, "cli ");
@@ -46,29 +51,45 @@ test("the shell command quotes paths as arguments and preserves UTF-8 Hook input
   assert.match(script, /UTF8Encoding/);
 });
 
-test("install, reconcile, disable and remove own a single Hook bundle and only their files", async t => {
+test("install, reconcile, disable and remove own a native Antigravity plugin bundle and leave global hooks untouched", async t => {
   const f = await fixture(t, { install: false });
-  const hooks = join(f.antigravityHome, "hooks.json");
+  const topLevelHooks = join(f.antigravityHome, "hooks.json");
   const sibling = { "post-compact-rehydrate": { enabled: true, PreInvocation: [{ type: "command", command: "user-hook", timeout: 10 }] } };
-  await writeFile(hooks, JSON.stringify(sibling));
+  await writeFile(topLevelHooks, JSON.stringify(sibling));
   const installed = await enableAntigravityAdapter(f.options);
   assert.equal(installed.enabled, true, JSON.stringify(installed));
+  assert.equal(installed.pluginPath, antigravityPluginPath(f.antigravityHome));
+  assert.equal(installed.antigravityPlugin.ok, true);
+  assert.equal(installed.antigravityPlugin.status, "installed");
+  assert.equal(installed.antigravityPlugin.disabledInClientConfig, false);
   assert.equal(installed.antigravityHooks.runtimeObserved, false);
+  assert.deepEqual(await json(topLevelHooks), sibling);
+
+  const pluginManifest = await json(installed.antigravityPlugin.manifestPath);
+  assert.equal(pluginManifest.name, "memorax-code");
+  assert.equal(pluginManifest.displayName, "MemoraX Code");
+  assert.equal(pluginManifest.logo, "assets/logo.png");
+  assert.deepEqual(
+    await readFile(join(installed.pluginPath, "assets", "logo.png")),
+    await readFile(join(ADAPTER_ROOT, "assets", "logo.png")),
+  );
+
+  const hooks = installed.hooksPath;
+  assert.equal(hooks, join(installed.pluginPath, "hooks.json"));
   const manifest = await json(hooks), bundle = manifest["memorax-code"];
   assert.deepEqual(Object.keys(bundle), ["enabled", "SessionStart", "PreInvocation", "Stop"]);
   const command = antigravityHookCommand(installed.runtimePath);
   for (const [event, timeout] of [["SessionStart", 120], ["PreInvocation", 150], ["Stop", 40]]) {
     assert.deepEqual(bundle[event], [{ type: "command", command, timeout }]);
   }
-  assert.deepEqual(manifest["post-compact-rehydrate"], sibling["post-compact-rehydrate"]);
   assert.equal(await readFile(join(installed.skillPath, "SKILL.md"), "utf8"), await readFile(join(f.options.skillSourcePath, "SKILL.md"), "utf8"));
   const agent = await readFile(installed.antigravityRepoMemoryAgent.path, "utf8");
   assert.match(agent, /subagent: true\r?\nmainAgent: false\r?\ntools: \[read_file, edit_file, write_file, run_command\]/);
   assert.match(agent, /<!-- memorax-code-antigravity-repo-memory-agent-v1 -->/);
   assert.equal((await enableAntigravityAdapter(f.options)).changed, false);
+
   // Key reordering inside the managed Hook bundle must remain equivalent and idempotent.
   const reordered = {
-    ...sibling,
     "memorax-code": {
       Stop: [{ timeout: 40, command, type: "command" }],
       PreInvocation: [{ timeout: 150, command, type: "command" }],
@@ -80,18 +101,37 @@ test("install, reconcile, disable and remove own a single Hook bundle and only t
   assert.equal((await readAntigravityAdapterStatus(f.options)).enabled, true);
   assert.equal((await enableAntigravityAdapter(f.options)).changed, false);
   if (process.platform !== "win32") assert.equal((await stat(installed.statePath)).mode & 0o777, 0o600);
+
   assert.equal((await disableAntigravityAdapter(f.options)).ok, true);
-  assert.deepEqual(await json(hooks), sibling);
+  assert.deepEqual(await json(hooks), {});
+  assert.equal(existsSync(installed.antigravityPlugin.manifestPath), true);
   assert.equal(existsSync(installed.skillPath), true);
+
   assert.equal((await removeAntigravityAdapter(f.options)).removed, true);
-  assert.deepEqual(await json(hooks), sibling);
+  assert.deepEqual(await json(topLevelHooks), sibling);
+  assert.equal(existsSync(installed.pluginPath), false);
   assert.equal(existsSync(installed.antigravityRepoMemoryAgent.path) || existsSync(installed.skillPath), false);
   assert.equal(existsSync(join(f.antigravityHome, "config.json")), false);
 });
 
-test("invalid manifests and unmanaged named bundles are not changed or adopted", async t => {
+test("remove preserves extra user files inside the plugin directory without deleting them", async t => {
+  const f = await fixture(t);
+  const extraFile = join(f.installed.pluginPath, "notes.txt");
+  await writeFile(extraFile, "user note");
+  const removed = await removeAntigravityAdapter(f.options);
+  assert.equal(removed.ok, true);
+  assert.equal(removed.removed, true);
+  assert.equal(await readFile(extraFile, "utf8"), "user note");
+  assert.equal(existsSync(f.installed.antigravityPlugin.manifestPath), false);
+  assert.equal(existsSync(f.installed.hooksPath), false);
+  assert.equal(existsSync(f.installed.skillPath), false);
+});
+
+test("invalid plugin manifests, unmanaged hook bundles, and symlinked plugin containers are rejected", async t => {
   const f = await fixture(t, { install: false });
-  const path = join(f.antigravityHome, "hooks.json");
+  const pluginDir = antigravityPluginPath(f.antigravityHome);
+  const path = join(pluginDir, "hooks.json");
+  await mkdir(pluginDir, { recursive: true });
   for (const text of ["null", "[]", "{ broken"]) {
     await writeFile(path, text);
     const rejected = await enableAntigravityAdapter(f.options);
@@ -105,11 +145,26 @@ test("invalid manifests and unmanaged named bundles are not changed or adopted",
     assert.equal((await enableAntigravityAdapter(f.options)).reason, "hooks_conflict");
     assert.equal(await readFile(path, "utf8"), text);
   }
+  await rm(path);
+  await writeFile(join(pluginDir, "plugin.json"), '{"name":"user-plugin"}');
+  assert.equal((await enableAntigravityAdapter(f.options)).reason, "plugin_conflict");
+  assert.equal(await readFile(join(pluginDir, "plugin.json"), "utf8"), '{"name":"user-plugin"}');
+  await rm(join(pluginDir, "plugin.json"));
+
   if (process.platform !== "win32") {
     const outside = join(f.root, "outside");
-    await writeFile(outside, "{}"); await rm(path); await symlink(outside, path);
+    await writeFile(outside, "{}");
+    await symlink(outside, path);
     assert.equal((await enableAntigravityAdapter(f.options)).ok, false);
     assert.equal(await readFile(outside, "utf8"), "{}");
+    await rm(path);
+
+    const outsideDir = join(f.root, "outside-dir");
+    await mkdir(outsideDir);
+    await rm(pluginDir, { recursive: true, force: true });
+    await symlink(outsideDir, pluginDir, "dir");
+    assert.equal((await enableAntigravityAdapter(f.options)).reason, "plugin_conflict");
+    assert.equal((await readAntigravityAdapterStatus(f.options)).reason, "plugin_conflict");
   }
 });
 
@@ -126,11 +181,59 @@ test("disable revokes even pending authority before a conflicting native Hook pr
   assert.deepEqual(await json(path), manifest);
 });
 
-test("user Skill, native agent and installation scope are protected; missing agent keeps rollback authority", async t => {
+test("disable revokes Hook authority before failing on a conflicting plugin container", async t => {
+  const f = await fixture(t, { server: true });
+  const assetsDir = join(f.installed.pluginPath, "assets");
+  const hooksBefore = await readFile(f.installed.hooksPath, "utf8");
+  await rm(assetsDir, { recursive: true, force: true });
+  await writeFile(assetsDir, "not a directory");
+  await writeFile(f.installed.statePath, JSON.stringify({ ...await json(f.installed.statePath), installPending: true }));
+
+  const disabled = await disableAntigravityAdapter(f.options);
+  assert.equal(disabled.ok, false);
+  assert.equal(disabled.reason, "plugin_conflict");
+
+  const state = await json(f.installed.statePath);
+  assert.equal(state.enabled, false);
+  assert.equal(state.installPending, undefined);
+  assert.equal(await readFile(f.installed.hooksPath, "utf8"), hooksBefore);
+  assert.equal(await readFile(assetsDir, "utf8"), "not a directory");
+
+  // A cached Hook must remain inert and never contact or restart the Backend.
+  const cachedSessionStart = await hook(f, hookInput(f, { hookEventName: "SessionStart" }));
+  assert.equal(cachedSessionStart.status, 0, cachedSessionStart.stderr);
+  assert.deepEqual(JSON.parse(cachedSessionStart.stdout), {});
+  assert.deepEqual(f.requests, []);
+});
+
+test("user plugin manifest, logo, Skill, native agent and installation scope are protected; missing artifacts keep rollback authority", async t => {
   const f = await fixture(t);
   const state = await readFile(f.installed.statePath, "utf8");
   assert.equal((await enableAntigravityAdapter({ ...f.options, antigravityHome: join(f.root, "other") })).reason, "state_invalid");
   assert.equal(await readFile(f.installed.statePath, "utf8"), state);
+
+  const manifestPath = f.installed.antigravityPlugin.manifestPath;
+  const manifestBytes = await readFile(manifestPath);
+  await rm(manifestPath);
+  const missingManifestStatus = await readAntigravityAdapterStatus(f.options);
+  assert.equal(missingManifestStatus.enabled, false);
+  assert.deepEqual(missingManifestStatus.state, { enabled: true, installPending: false });
+  assert.equal(missingManifestStatus.antigravityPlugin.status, "invalid");
+  await writeFile(manifestPath, '{"name":"edited"}');
+  assert.equal((await enableAntigravityAdapter(f.options)).reason, "plugin_conflict");
+  assert.equal((await removeAntigravityAdapter(f.options)).reason, "plugin_conflict");
+  assert.equal(await readFile(manifestPath, "utf8"), '{"name":"edited"}');
+  await writeFile(manifestPath, manifestBytes);
+  assert.equal((await enableAntigravityAdapter(f.options)).enabled, true);
+
+  const logoPath = join(f.installed.pluginPath, "assets", "logo.png");
+  const logoBytes = await readFile(logoPath);
+  await writeFile(logoPath, "user-logo");
+  assert.equal((await enableAntigravityAdapter(f.options)).reason, "plugin_conflict");
+  assert.equal((await removeAntigravityAdapter(f.options)).reason, "plugin_conflict");
+  await writeFile(logoPath, logoBytes);
+  assert.equal((await enableAntigravityAdapter(f.options)).enabled, true);
+
   const agent = f.installed.antigravityRepoMemoryAgent.path;
   await rm(agent);
   const status = await readAntigravityAdapterStatus(f.options);
@@ -140,11 +243,131 @@ test("user Skill, native agent and installation scope are protected; missing age
   assert.equal((await enableAntigravityAdapter(f.options)).reason, "agent_conflict");
   assert.equal((await removeAntigravityAdapter(f.options)).reason, "agent_conflict");
   assert.equal(await readFile(agent, "utf8"), "user agent");
+
   const skill = join(f.installed.skillPath, "SKILL.md");
   await writeFile(skill, "user skill");
   assert.equal((await enableAntigravityAdapter(f.options)).reason, "skill_conflict");
   assert.equal(await readFile(skill, "utf8"), "user skill");
   assert.deepEqual(await json(f.installed.hooksPath), {});
+});
+
+test("read-only config.json detection reports client-side plugin disablement without modifying config.json", async t => {
+  const f = await fixture(t);
+  const configPath = join(f.antigravityHome, "config.json");
+  const disabledConfig = JSON.stringify({ plugins: { "memorax-code": { enabled: false } } }, null, 2) + "\n";
+  await writeFile(configPath, disabledConfig);
+
+  const disabledStatus = await readAntigravityAdapterStatus(f.options);
+  assert.equal(disabledStatus.ok, true);
+  assert.equal(disabledStatus.installed, true);
+  assert.equal(disabledStatus.enabled, false);
+  assert.equal(disabledStatus.reason, "plugin_disabled_in_antigravity");
+  assert.equal(disabledStatus.antigravityPlugin.ok, false);
+  assert.equal(disabledStatus.antigravityPlugin.status, "disabled_in_client");
+  assert.equal(disabledStatus.antigravityPlugin.disabledInClientConfig, true);
+
+  const reenabled = await enableAntigravityAdapter(f.options);
+  assert.equal(reenabled.ok, true);
+  assert.equal(reenabled.enabled, false);
+  assert.equal(reenabled.reason, "plugin_disabled_in_antigravity");
+  assert.equal(await readFile(configPath, "utf8"), disabledConfig);
+
+  const cli = fileURLToPath(new URL("../src/cli.mjs", import.meta.url));
+  const env = { HOME: f.home, USERPROFILE: f.home, MEMORAX_CODE_HOME: f.memoraxCodeHome };
+  const cliOut = await runNode([cli, "status", "--antigravity-home", f.antigravityHome], { env });
+  assert.equal(cliOut.status, 1);
+  assert.match(cliOut.stdout, /agy plugin enable memorax-code/);
+
+  await writeFile(configPath, JSON.stringify({ plugins: { "memorax-code": { enabled: true } } }));
+  const restored = await readAntigravityAdapterStatus(f.options);
+  assert.equal(restored.enabled, true);
+  assert.equal(restored.antigravityPlugin.ok, true);
+  assert.equal(restored.antigravityPlugin.status, "installed");
+});
+
+test("legacy standalone Antigravity installation migrates cleanly to the native plugin bundle and preserves sibling hooks", async t => {
+  const f = await fixture(t);
+  const state = await json(f.installed.statePath);
+  const legacyHooks = join(f.antigravityHome, "hooks.json");
+  const legacySkill = join(f.antigravityHome, "skills", "memorax-code");
+  const legacyAgent = join(f.antigravityHome, "agents", "memorax-repo-memory.md");
+  const sibling = { "post-compact-rehydrate": { enabled: true, PreInvocation: [{ type: "command", command: "user-hook", timeout: 10 }] } };
+
+  // Convert the freshly installed fixture into an exact legacy standalone layout.
+  const pluginHooks = await json(f.installed.hooksPath);
+  await writeFile(legacyHooks, JSON.stringify({ ...sibling, ...pluginHooks }, null, 2));
+  await mkdir(legacySkill, { recursive: true });
+  await writeFile(join(legacySkill, "SKILL.md"), await readFile(join(f.installed.skillPath, "SKILL.md")));
+  await writeFile(join(legacySkill, ".memorax-code-package.json"), await readFile(join(f.installed.skillPath, ".memorax-code-package.json")));
+  await mkdir(dirname(legacyAgent), { recursive: true });
+  await writeFile(legacyAgent, await readFile(f.installed.antigravityRepoMemoryAgent.path));
+  await rm(f.installed.pluginPath, { recursive: true, force: true });
+
+  const legacyState = { ...state, hooksPath: legacyHooks, skillPath: legacySkill, agentPath: legacyAgent };
+  delete legacyState.pluginPath;
+  delete legacyState.manifestPath;
+  delete legacyState.manifestDigest;
+  delete legacyState.logoPath;
+  delete legacyState.logoDigest;
+  await writeFile(f.installed.statePath, JSON.stringify(legacyState, null, 2));
+
+  const before = await readAntigravityAdapterStatus(f.options);
+  assert.equal(before.ok, true);
+  assert.equal(before.enabled, false);
+  assert.equal(before.reason, "plugin_migration_required");
+  assert.deepEqual(before.state, { enabled: true, installPending: false });
+  assert.equal(before.antigravityPlugin.status, "legacy");
+
+  // User edits to the legacy Skill must stop migration before modifying files.
+  const originalSkill = await readFile(join(legacySkill, "SKILL.md"));
+  await writeFile(join(legacySkill, "SKILL.md"), "user modified legacy skill");
+  assert.equal((await enableAntigravityAdapter(f.options)).reason, "skill_conflict");
+  assert.equal(existsSync(f.installed.pluginPath), false);
+  await writeFile(join(legacySkill, "SKILL.md"), originalSkill);
+
+  const migrated = await enableAntigravityAdapter(f.options);
+  assert.equal(migrated.ok, true, JSON.stringify(migrated));
+  assert.equal(migrated.enabled, true);
+  assert.equal(migrated.changed, true);
+  assert.equal(migrated.antigravityPlugin.status, "installed");
+  assert.deepEqual(await json(legacyHooks), sibling);
+  assert.equal(existsSync(legacySkill), false);
+  assert.equal(existsSync(legacyAgent), false);
+  assert.equal(existsSync(join(migrated.pluginPath, "plugin.json")), true);
+  assert.equal(existsSync(join(migrated.pluginPath, "assets", "logo.png")), true);
+  assert.equal((await enableAntigravityAdapter(f.options)).changed, false);
+});
+
+test("legacy standalone installation can be disabled and removed directly without prior migration", async t => {
+  const f = await fixture(t);
+  const state = await json(f.installed.statePath);
+  const legacyHooks = join(f.antigravityHome, "hooks.json");
+  const legacySkill = join(f.antigravityHome, "skills", "memorax-code");
+  const legacyAgent = join(f.antigravityHome, "agents", "memorax-repo-memory.md");
+  const sibling = { "user-hook": { enabled: true, Stop: [{ type: "command", command: "echo ok", timeout: 5 }] } };
+  const pluginHooks = await json(f.installed.hooksPath);
+
+  await writeFile(legacyHooks, JSON.stringify({ ...sibling, ...pluginHooks }));
+  await mkdir(legacySkill, { recursive: true });
+  await writeFile(join(legacySkill, "SKILL.md"), await readFile(join(f.installed.skillPath, "SKILL.md")));
+  await writeFile(join(legacySkill, ".memorax-code-package.json"), await readFile(join(f.installed.skillPath, ".memorax-code-package.json")));
+  await mkdir(dirname(legacyAgent), { recursive: true });
+  await writeFile(legacyAgent, await readFile(f.installed.antigravityRepoMemoryAgent.path));
+  await rm(f.installed.pluginPath, { recursive: true, force: true });
+
+  const legacyState = { ...state, hooksPath: legacyHooks, skillPath: legacySkill, agentPath: legacyAgent };
+  delete legacyState.pluginPath;
+  delete legacyState.manifestPath;
+  delete legacyState.manifestDigest;
+  delete legacyState.logoPath;
+  delete legacyState.logoDigest;
+  await writeFile(f.installed.statePath, JSON.stringify(legacyState, null, 2));
+
+  assert.equal((await disableAntigravityAdapter(f.options)).ok, true);
+  assert.deepEqual(await json(legacyHooks), sibling);
+  assert.equal((await removeAntigravityAdapter(f.options)).removed, true);
+  assert.deepEqual(await json(legacyHooks), sibling);
+  assert.equal(existsSync(legacySkill) || existsSync(legacyAgent), false);
 });
 
 test("symlinked Skill package metadata marker is rejected as skill_conflict", async t => {

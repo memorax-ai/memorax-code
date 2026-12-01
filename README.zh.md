@@ -145,7 +145,7 @@ memorax-code account --show-mark-id
 | Antigravity | 重启应用、IDE 或 `agy`，新建对话并发送第一条消息，再运行 `memorax-code-antigravity status --json` 检查 Hook 是否生效。 |
 
 Antigravity 的三个客户端共用一个配置目录，默认为 `~/.gemini/config/`。
-setup 在这里安装名为 `memorax-code` 的 Hook 配置、共享 Skill 和原生 Repo Memory 子 Agent。
+setup 会在 `~/.gemini/config/plugins/memorax-code/` 下安装原生 `memorax-code` 插件包（包含插件清单、Hook 配置、共享 Skill 和原生 Repo Memory 子 Agent），安装后可在 Antigravity 的 Plugins 页面直接查看。
 详见 [Antigravity 配置](docs/configuration.md#antigravity-integration-paths)。
 
 Qoder 使用 `~/.qoder/settings.json` 和 `~/.qoder/skills/memorax-code/`，

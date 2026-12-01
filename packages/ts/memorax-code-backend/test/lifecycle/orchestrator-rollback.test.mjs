@@ -170,7 +170,7 @@ test("two failed starts preserve a previously enabled Antigravity adapter even w
   t.mock.method(cursorAdapterLifecycle, "status", async () => ({ ok: true, enabled: false }));
   t.mock.method(cursorAdapterLifecycle, "prepareEnable", async () => ({ ok: false }));
   for (let attempt = 0; attempt < 2; attempt++) {
-    await rm(join(native.antigravityHome, "agents", "memorax-repo-memory.md"));
+    await rm(join(native.antigravityHome, "plugins", "memorax-code", "agents", "memorax-repo-memory.md"));
     const stale = await readAntigravityAdapterStatus(native);
     assert.equal(stale.enabled, false);
     assert.deepEqual(stale.state, { enabled: true, installPending: false });

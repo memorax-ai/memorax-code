@@ -740,15 +740,23 @@ leading and trailing spaces in a nonblank path are significant.
 
 | Relative to the customization root | Managed content |
 | --- | --- |
-| `hooks.json` | Only the named `memorax-code` bundle: `SessionStart`, `PreInvocation`, and `Stop` |
-| `skills/memorax-code/` | The shared Skill for Search, Add, and local memory |
-| `agents/memorax-repo-memory.md` | The native subagent for supervised Repo Memory jobs |
+| `plugins/memorax-code/plugin.json` | Native Antigravity plugin manifest (`MemoraX Code`) |
+| `plugins/memorax-code/assets/logo.png` | Plugin icon shown in Antigravity Plugins settings |
+| `plugins/memorax-code/hooks.json` | Only the named `memorax-code` bundle: `SessionStart`, `PreInvocation`, and `Stop` |
+| `plugins/memorax-code/skills/memorax-code/` | The shared Skill for Search, Add, and local memory |
+| `plugins/memorax-code/agents/memorax-repo-memory.md` | The native subagent for supervised Repo Memory jobs |
 
-Setup does not open or change the language server's `config.json`. Use the
-same customization root for the client and setup. The installed Hook runs
-from a private generation under `$MEMORAX_CODE_HOME/adapters/antigravity/`.
-Stop disables recovery before removing the named Hook bundle. Uninstall removes
-the managed Skill and subagent as well; unrelated Hook bundles are preserved.
+Setup never writes the language server's `config.json`; status reads
+`config.json` read-only to report when `memorax-code` has been disabled in
+Antigravity. Use the same customization root for the client and setup. Upgrading
+from a prior standalone Antigravity install migrates managed files into
+`plugins/memorax-code/` and removes only the old `memorax-code` entries while
+preserving unrelated user Hook bundles in top-level `hooks.json`. The installed
+Hook runs from a private generation under
+`$MEMORAX_CODE_HOME/adapters/antigravity/`. Stop disables recovery before
+removing the named Hook bundle. Uninstall removes the managed plugin files and
+empty plugin directories while leaving unrelated user files and top-level
+`hooks.json` untouched.
 
 For Skill-driven Search and Add, use the command environment supplied in the
 conversation: the installation's `MEMORAX_CODE_HOME`,

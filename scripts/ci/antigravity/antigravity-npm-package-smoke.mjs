@@ -62,24 +62,35 @@ const cli = async (name, args) =>
   JSON.parse((await node(process.execPath, [bin(name), ...args, "--json"], options)).stdout);
 const lifecycle = (action, ...extra) => cli("memorax-code", [action, "--clients", "antigravity", "--home", stateHome,
   "--antigravity-home", antigravityHome, "--port", String(port), ...extra]);
-const hooksPath = join(antigravityHome, "hooks.json");
+const topLevelHooksPath = join(antigravityHome, "hooks.json");
+const pluginDir = join(antigravityHome, "plugins", "memorax-code");
+const pluginHooksPath = join(pluginDir, "hooks.json");
 const userHooks = { "post-compact-rehydrate": { enabled: true, PreInvocation: [{ type: "command", command: "fixture-user-hook", timeout: 10 }] } };
 let needsStop = false;
 try {
   await Promise.all([antigravityHome, workspace, logs].map(path => mkdir(path, { recursive: true })));
-  await writeFile(hooksPath, JSON.stringify(userHooks));
+  await writeFile(topLevelHooksPath, JSON.stringify(userHooks));
   needsStop = true;
   const started = await lifecycle("start");
   assert.equal(started.ok, true);
   assert.equal(started.antigravityAdapter.enabled, true);
-  const hooks = JSON.parse(await readFile(hooksPath, "utf8"));
-  assert.deepEqual(hooks["post-compact-rehydrate"], userHooks["post-compact-rehydrate"]);
+  assert.equal(started.antigravityAdapter.antigravityPlugin.status, "installed");
+  assert.deepEqual(JSON.parse(await readFile(topLevelHooksPath, "utf8")), userHooks);
+  const hooks = JSON.parse(await readFile(pluginHooksPath, "utf8"));
   const bundle = hooks["memorax-code"];
   assert.deepEqual(Object.keys(bundle).sort(), ["PreInvocation", "SessionStart", "Stop", "enabled"]);
   assert.equal(bundle.enabled, true);
-  const skill = join(antigravityHome, "skills", "memorax-code");
-  const agent = join(antigravityHome, "agents", "memorax-repo-memory.md");
+  const skill = join(pluginDir, "skills", "memorax-code");
+  const agent = join(pluginDir, "agents", "memorax-repo-memory.md");
   const lib = join(packageRoot, "lib");
+  assert.deepEqual(
+    JSON.parse(await readFile(join(pluginDir, "plugin.json"), "utf8")),
+    JSON.parse(await readFile(join(lib, "memorax-code-antigravity-adapter", "plugin.json"), "utf8")),
+  );
+  assert.deepEqual(
+    await readFile(join(pluginDir, "assets", "logo.png")),
+    await readFile(join(lib, "memorax-code-antigravity-adapter", "assets", "logo.png")),
+  );
   assert.deepEqual(await readFile(join(skill, "SKILL.md")),
     await readFile(join(lib, "memorax-code-codex-adapter", "skills", "memorax-code", "SKILL.md")));
   assert.deepEqual(await readFile(agent), await readFile(join(lib, "memorax-code-antigravity-adapter", "agents", "memorax-repo-memory.md")));
@@ -110,12 +121,13 @@ try {
 
   assert.equal((await lifecycle("stop")).ok, true);
   needsStop = false;
-  assert.deepEqual(JSON.parse(await readFile(hooksPath, "utf8")), userHooks);
+  assert.deepEqual(JSON.parse(await readFile(topLevelHooksPath, "utf8")), userHooks);
+  assert.deepEqual(JSON.parse(await readFile(pluginHooksPath, "utf8")), {});
   const removed = await lifecycle("uninstall", "--no-npm-uninstall");
   assert.equal(removed.antigravityPlugin.ok, true);
   assert.equal(removed.npmPackageRemoval.skipped, true);
-  assert.deepEqual(JSON.parse(await readFile(hooksPath, "utf8")), userHooks);
-  for (const path of [skill, agent, join(stateHome, "adapters", "antigravity"), join(antigravityHome, "config.json")]) {
+  assert.deepEqual(JSON.parse(await readFile(topLevelHooksPath, "utf8")), userHooks);
+  for (const path of [pluginDir, skill, agent, join(stateHome, "adapters", "antigravity"), join(antigravityHome, "config.json")]) {
     await assert.rejects(stat(path), { code: "ENOENT" });
   }
   console.log("Antigravity installed-package smoke passed: native turn writeback, status, stop and uninstall.");

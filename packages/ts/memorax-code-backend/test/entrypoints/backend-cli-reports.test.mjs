@@ -136,6 +136,17 @@ for (const { key, name } of [
   });
 }
 
+test("Antigravity client-side plugin disablement reports actionable enable guidance", (t) => {
+  const status = captureReport(t, printMemoraxCodeStatus, {
+    ok: false,
+    action: "status",
+    backend,
+    antigravityAdapter: { ...readyAdapter, enabled: false, reason: "plugin_disabled_in_antigravity" },
+  });
+  assert.ok(status.includes("Antigravity adapter is not enabled."));
+  assert.match(status, /agy plugin enable memorax-code/);
+});
+
 for (const action of ["start", "restart", "status"]) {
   for (const mixed of [false, true]) {
     test(`Qoder ${action} guidance distinguishes activation from an unchanged observed runtime${mixed ? " with other clients" : ""}`, (t) => {

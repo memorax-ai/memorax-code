@@ -91,8 +91,9 @@ For Trae, open Settings and enable **Global Hooks** once before starting a new
 Trae session; setup installs the managed Hooks and Skill but cannot switch that
 Trae setting reliably.
 
-Antigravity installs a named Hook bundle, the shared Skill, and its native Repo
-Memory subagent under `~/.gemini/config/`. Set `ANTIGRAVITY_CONFIG_DIR` for a
+Antigravity installs a native `memorax-code` plugin bundle (manifest, logo,
+named Hook bundle, shared Skill, and native Repo Memory subagent) under
+`~/.gemini/config/plugins/memorax-code/`. Set `ANTIGRAVITY_CONFIG_DIR` for a
 custom root. Restart the app, IDE, or `agy`, send a prompt in a new conversation,
 and run `memorax-code-antigravity status --json` to check activation.
 See the Antigravity section in `docs/configuration.md`.

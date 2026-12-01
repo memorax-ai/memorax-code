@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { antigravitySkillPath } from "./adapter-paths.mjs";
 
 const adapterRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const bundled = join(adapterRoot, "memorax-code-adapter-common", "src");
@@ -29,7 +30,7 @@ function installedPaths() {
   const antigravityHome = absolutePath(metadata.antigravityHome);
   return {
     memoraxCodeHome: absolutePath(metadata.memoraxCodeHome),
-    validatorPath: antigravityHome && join(antigravityHome, "skills/memorax-code/scripts/repo-memory.mjs"),
+    validatorPath: antigravityHome && join(antigravitySkillPath(antigravityHome), "scripts", "repo-memory.mjs"),
   };
 }
 

@@ -151,6 +151,8 @@ export function requiredNpmPackagePaths(manifest) {
     "lib/memorax-code-qoder-adapter/src/native-repo-memory.mjs",
     "lib/memorax-code-qoder-adapter/src/repo-memory-events.mjs",
     "lib/memorax-code-qoder-adapter/agents/memorax-repo-memory.md",
+    "lib/memorax-code-antigravity-adapter/plugin.json",
+    "lib/memorax-code-antigravity-adapter/assets/logo.png",
     "lib/memorax-code-antigravity-adapter/hooks/runtime-hook.mjs",
     "lib/memorax-code-antigravity-adapter/hooks/repo-memory-job.mjs",
     "lib/memorax-code-antigravity-adapter/src/native-repo-memory.mjs",

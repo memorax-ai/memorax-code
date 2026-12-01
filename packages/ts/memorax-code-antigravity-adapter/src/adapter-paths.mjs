@@ -14,9 +14,16 @@ export function defaultMemoraxCodeHome(env = process.env, home = homedir()) {
   return resolve(nonBlankPath(env.MEMORAX_CODE_HOME) ?? join(home, ".memorax-code"));
 }
 
-export function antigravityHooksPath(home = defaultAntigravityHome()) { return join(home, "hooks.json"); }
-export function antigravitySkillPath(home = defaultAntigravityHome()) { return join(home, "skills", "memorax-code"); }
-export function antigravityRepoMemoryAgentPath(home = defaultAntigravityHome()) { return join(home, "agents", "memorax-repo-memory.md"); }
+export function antigravityPluginPath(home = defaultAntigravityHome()) { return join(home, "plugins", "memorax-code"); }
+export function antigravityPluginManifestPath(home = defaultAntigravityHome()) { return join(antigravityPluginPath(home), "plugin.json"); }
+export function antigravityPluginLogoPath(home = defaultAntigravityHome()) { return join(antigravityPluginPath(home), "assets", "logo.png"); }
+export function antigravityConfigPath(home = defaultAntigravityHome()) { return join(home, "config.json"); }
+export function antigravityHooksPath(home = defaultAntigravityHome()) { return join(antigravityPluginPath(home), "hooks.json"); }
+export function antigravitySkillPath(home = defaultAntigravityHome()) { return join(antigravityPluginPath(home), "skills", "memorax-code"); }
+export function antigravityRepoMemoryAgentPath(home = defaultAntigravityHome()) { return join(antigravityPluginPath(home), "agents", "memorax-repo-memory.md"); }
+export function antigravityLegacyHooksPath(home = defaultAntigravityHome()) { return join(home, "hooks.json"); }
+export function antigravityLegacySkillPath(home = defaultAntigravityHome()) { return join(home, "skills", "memorax-code"); }
+export function antigravityLegacyRepoMemoryAgentPath(home = defaultAntigravityHome()) { return join(home, "agents", "memorax-repo-memory.md"); }
 export function antigravityAdapterRoot(home = defaultMemoraxCodeHome()) { return join(home, "adapters", "antigravity"); }
 export function antigravityAdapterStatePath(home = defaultMemoraxCodeHome()) { return join(antigravityAdapterRoot(home), "state.json"); }
 export function antigravityRuntimeRoot(home = defaultMemoraxCodeHome()) { return join(antigravityAdapterRoot(home), "runtime", "generations"); }

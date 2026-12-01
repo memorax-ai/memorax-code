@@ -1019,7 +1019,9 @@ function statusGuidance(report: MemoraxCodeStatusReport): string[] {
         ? "Run `memorax-code start`, then retry `memorax-code status`."
         : client.id === "trae"
           ? "Run `memorax-code start --clients trae`, then enable Global Hooks in Trae Settings if this is the first setup."
-          : `Run \`memorax-code start\`, then restart or refresh ${client.name}.`;
+          : client.id === "antigravity" && unavailable.report.reason === "plugin_disabled_in_antigravity"
+            ? "Enable the MemoraX Code plugin in Antigravity Plugins settings (or run `agy plugin enable memorax-code`), then retry `memorax-code status`."
+            : `Run \`memorax-code start\`, then restart or refresh ${client.name}.`;
     return [
       red(`${client.name} adapter is not enabled.`),
       guidance,

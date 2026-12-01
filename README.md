@@ -167,8 +167,10 @@ to exclude one.
 | Antigravity | Restart the app, IDE, or `agy` and open a new conversation. After the first prompt, run `memorax-code-antigravity status --json` to check Hook activation. |
 
 Antigravity shares one customization root across its clients (`~/.gemini/config/`
-by default). Setup installs a named Hook bundle, the shared Skill, and a native
-Repo Memory subagent there. See [Antigravity configuration](docs/configuration.md#antigravity-integration-paths).
+by default). Setup installs a native `memorax-code` plugin bundle under
+`~/.gemini/config/plugins/memorax-code/` containing the plugin manifest, named
+Hook bundle, shared Skill, and native Repo Memory subagent. See
+[Antigravity configuration](docs/configuration.md#antigravity-integration-paths).
 
 Qoder uses `~/.qoder/settings.json` and `~/.qoder/skills/memorax-code/`;
 `QODER_CONFIG_DIR` overrides the root. The tested target is Qoder Desktop 0.4.3
