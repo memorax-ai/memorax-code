@@ -301,7 +301,7 @@ test("Codex plugin personal-memory home follows CLI precedence and repairs boots
   const root = await mkdtemp(join(tmpdir(), "memorax-code-codex-personal-home-"));
   const home = join(root, "home");
   const codexHome = join(root, "codex");
-  const memoraxCodeHome = join(root, "custom memory");
+  const memoraxCodeHome = join(root, "custom memory") + (process.platform === "win32" ? "\u00a0" : " ");
   const env = { HOME: home, CODEX_HOME: codexHome, MEMORAX_CODE_HOME: join(root, "environment memory") };
   try {
     const installed = await runMemoraxCode(["codex-plugin", "install", "--home", memoraxCodeHome, "--json"], env);

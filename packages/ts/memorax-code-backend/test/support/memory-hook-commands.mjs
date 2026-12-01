@@ -16,6 +16,10 @@ export function memoryHookCommands() {
     turnId: contentTurnId("session-codebuddy", 0, prompt),
     transcriptPath,
   };
+  const antigravity = {
+    ...base("antigravity"), turnId: `0:${createHash("sha256").update(prompt.trim()).digest("hex")}`,
+    cwd: resolve("antigravity-workspace"), transcriptPath: resolve("antigravity", "transcript.jsonl"),
+  };
   const workbuddy = { ...codebuddy, client: "workbuddy" };
   const trae = {
     ...base("trae"),
@@ -41,6 +45,7 @@ export function memoryHookCommands() {
       start: { ...base("dsh"), turn: 1, startSeq: 0, cwd, prompt },
       writeback: { ...base("dsh"), turn: 1, startSeq: 0, endSeq: 1, cwd, sessionHeader: {}, events: [] },
     },
+    { start: { ...antigravity, prompt }, writeback: { ...antigravity, status: "completed" } },
     { start: { ...codebuddy, prompt }, writeback: codebuddy },
     { start: { ...workbuddy, prompt }, writeback: workbuddy },
     { start: trae, writeback: { ...trae, lastAssistantMessage: `  ${lastAssistantMessage}  ` } },

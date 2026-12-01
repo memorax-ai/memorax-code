@@ -23,16 +23,9 @@ export type ConfigFileUpdateOptions = {
   platform?: NodeJS.Platform;
 };
 
+export function createConfigFileIfMissingWithLock(path: string, text: string): boolean;
 export function updateConfigFileWithLock(options: ConfigFileUpdateOptions): ConfigFileUpdateResult;
 export function updateConfigFileAtomically(options: ConfigFileUpdateOptions): ConfigFileUpdateResult;
-
-export function ensurePrivateConfigDirectory(
-  path: string,
-  options?: {
-    operations?: Record<string, (...args: any[]) => any>;
-    platform?: NodeJS.Platform;
-  },
-): void;
 
 export function setTomlField(
   text: string,

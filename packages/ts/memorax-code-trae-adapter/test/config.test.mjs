@@ -1,6 +1,6 @@
 import { strict as assert } from "node:assert";
 import fs from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { basename, join, win32 } from "node:path";
@@ -174,6 +174,48 @@ test("Trae install merges managed Hooks and Skill without changing user Hooks", 
   } finally {
     await rm(fixture.root, { recursive: true, force: true });
   }
+});
+
+test("Trae status and enable verify the whole published generation", async (t) => {
+  const common = "memorax-code-adapter-common/src";
+  for (const [name, relativePath, change] of [
+    ["modified Hook", "hooks/runtime-hook.mjs", path => writeFile(path, "// changed\n")],
+    ["missing observation", "src/runtime-observation.mjs", path => rm(path)],
+    ["modified dependency", `${common}/shared.mjs`, path => writeFile(path, "// changed\n")],
+    ["unexpected dependency", `${common}/extra.mjs`, path => writeFile(path, "// extra\n")],
+    ["unexpected file", "extra.txt", path => writeFile(path, "extra\n")],
+    ["invalid generation marker", "generation.json", path => writeFile(path, "{}")],
+    ["extra generation marker field", "generation.json", async path => {
+      const record = JSON.parse(await readFile(path, "utf8"));
+      await writeFile(path, JSON.stringify({ ...record, extra: true }));
+    }],
+    ["modified recovery command", ".memorax-code-package.json", async path => {
+      const metadata = JSON.parse(await readFile(path, "utf8"));
+      await writeFile(path, JSON.stringify({ ...metadata, npmExecPath: process.execPath }));
+    }],
+    ["symlinked common directory", common, async (path, root) => {
+      const target = join(root, "relocated-common");
+      await rename(path, target);
+      await symlink(target, path, process.platform === "win32" ? "junction" : "dir");
+    }],
+  ]) await t.test(name, async (t) => {
+    const fixture = await createFixture("generation-integrity");
+    t.after(() => rm(fixture.root, { recursive: true, force: true }));
+    const installed = await enableTraeAdapter(fixture.options);
+    assert.equal(installed.enabled, true);
+    const before = await readFile(installed.statePath, "utf8");
+    const state = JSON.parse(before);
+    await change(join(state.runtimeRoot, state.runtimeDigest, relativePath), fixture.root);
+    const status = await readTraeAdapterStatus(fixture.options);
+    assert.equal(status.installed, false);
+    assert.equal(status.enabled, false);
+    assert.equal(status.current, false);
+    assert.equal(status.reason, "artifacts_missing");
+    const repeated = await enableTraeAdapter(fixture.options);
+    assert.equal(repeated.ok, false);
+    assert.equal(repeated.failure.failureReason, "invalid_record");
+    assert.equal(await readFile(installed.statePath, "utf8"), before);
+  });
 });
 
 test("Trae runtime generations track recovery metadata without mutating previous generations", async () => {
@@ -486,6 +528,23 @@ test("Trae install fails closed for an invalid user Hook manifest", async () => 
   } finally {
     await rm(fixture.root, { recursive: true, force: true });
   }
+});
+
+test("Trae revokes the generation even when its Hook manifest cannot be cleaned", async (t) => {
+  const fixture = await createFixture("disable-authority");
+  t.after(() => rm(fixture.root, { recursive: true, force: true }));
+  const installed = await enableTraeAdapter(fixture.options);
+  assert.equal(installed.enabled, true);
+  const hooksPath = join(fixture.options.traeHome, "hooks.json");
+  await writeFile(hooksPath, "{");
+  const result = await disableTraeAdapter(fixture.options);
+  assert.equal(result.ok, false);
+  assert.equal(result.action, "disable");
+  assert.equal(result.failure.stage, "config-parse");
+  const state = JSON.parse(await readFile(installed.statePath, "utf8"));
+  assert.equal(state.enabled, false);
+  assert.equal(Object.hasOwn(state, "installPending"), false);
+  assert.equal(await readFile(hooksPath, "utf8"), "{");
 });
 
 async function createFixture(name) {

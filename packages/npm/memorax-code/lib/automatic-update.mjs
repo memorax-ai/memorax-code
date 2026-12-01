@@ -14,6 +14,7 @@ import {
   writeAutomaticUpdateState,
 } from "./memorax-code-adapter-common/src/automatic-update-state.mjs";
 import {
+  nonBlankPath,
   readJsonRuntimeRecord,
   writePrivateJsonRecord,
 } from "./memorax-code-adapter-common/src/runtime-record.mjs";
@@ -39,7 +40,7 @@ export {
 };
 
 export async function runAutomaticUpdate(options) {
-  const memoraxCodeHome = resolve(requiredString(options?.memoraxCodeHome, "memoraxCodeHome"));
+  const memoraxCodeHome = requiredUpdateHome(options?.memoraxCodeHome);
   const packageRoot = resolve(requiredString(options?.packageRoot, "packageRoot"));
   const packageName = requiredString(options?.packageName, "packageName");
   const packageVersion = requiredString(options?.packageVersion, "packageVersion");
@@ -88,7 +89,7 @@ export async function runAutomaticUpdate(options) {
 }
 
 export async function runAutomaticUpdateCore(options) {
-  const memoraxCodeHome = resolve(requiredString(options?.memoraxCodeHome, "memoraxCodeHome"));
+  const memoraxCodeHome = requiredUpdateHome(options?.memoraxCodeHome);
   const installedVersion = requiredString(options?.installedVersion, "installedVersion");
   const completedByVersion = requiredString(options?.completedByVersion, "completedByVersion");
   const channel = options?.channel === "preview" ? "preview" : "latest";
@@ -378,6 +379,12 @@ function currentTime(options) {
 function requiredFunction(value, name) {
   if (typeof value !== "function") throw new TypeError(`automatic update requires ${name}`);
   return value;
+}
+
+function requiredUpdateHome(value) {
+  const home = nonBlankPath(value);
+  if (!home) throw new TypeError("automatic update requires memoraxCodeHome");
+  return resolve(home);
 }
 
 function requiredString(value, name) {

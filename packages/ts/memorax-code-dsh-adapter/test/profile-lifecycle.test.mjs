@@ -31,6 +31,42 @@ const npmCommand = process.platform === "win32"
 
 const HEADLESS_BUNDLE_NAME = "@deepseek-ai/dsh-headless";
 
+test("DSH loads a safe runtime file list from the lifecycle module's own package", async t => {
+  const root = mkdtempSync(join(tmpdir(), "dsh-manifest-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const adapter = join(root, "adapter");
+  mkdirSync(join(adapter, "src"), { recursive: true });
+  for (const name of ["profile-lifecycle.mjs", "runtime-state.mjs", "dsh-version.mjs"]) {
+    cpSync(new URL("../src/" + name, import.meta.url), join(adapter, "src", name));
+  }
+  cpSync(new URL("../../memorax-code-adapter-common/src/", import.meta.url),
+    join(root, "memorax-code-adapter-common", "src"), { recursive: true });
+  const moduleUrl = pathToFileURL(join(adapter, "src", "profile-lifecycle.mjs")).href;
+  const required = [".memorax-code-package.json", "cordis.patch.yml", "src/index.mjs"];
+  const unsafePaths = [0, "", " ", "/absolute", "C:\\absolute", "../outside", "src/../../outside", "src//file",
+    "a\0b", "CON", "src/nul.txt", "COM1/file.mjs"];
+  const invalid = [undefined, [], ...required.map(missing => required.filter(file => file !== missing)),
+    ...unsafePaths.map(file => [...required, file])];
+  for (const [index, files] of invalid.entries()) {
+    writeJson(join(adapter, "package.json"), { files });
+    await assert.rejects(import(moduleUrl + "?invalid=" + index), /invalid runtime bundle file list/);
+  }
+  writeJson(join(adapter, "package.json"), { files: [...required, "src/added-file.mjs"] });
+  assert.equal(typeof (await import(moduleUrl)).withDshPluginLifecycleLock, "function");
+});
+
+test("a custom DSH adapter root must match the authority's ordered runtime file list", async t => {
+  const { root, initialOptions } = await createReconciliationFixture(t);
+  const manifest = JSON.parse(readFileSync(join(initialOptions.adapterRoot, "package.json"), "utf8"));
+  const adapterRoot = join(root, "custom-adapter");
+  mkdirSync(adapterRoot);
+  writeJson(join(adapterRoot, "package.json"), { ...manifest, files: [...manifest.files].reverse() });
+  await assert.rejects(
+    withDshPluginLifecycleLock({ ...initialOptions, adapterRoot }, lifecycle => lifecycle.ensureInstalled()),
+    /adapter source manifest is invalid/,
+  );
+});
+
 test("CLI and Desktop coexist with separate authority, reject version drift, and reconcile upgrades", async (t) => {
   const fixture = await createReconciliationFixture(t);
   const { root, initialOptions, profilesRoot, installAdapter, removeAdapter, statePath } = fixture;
@@ -1421,11 +1457,52 @@ test("uses the DSH runtime already linked by Profiles and refreshes it on reconc
   );
 });
 
-async function createReconciliationFixture(t) {
+test("an installed DSH plugin reads the selected environment home's personal context", async (t) => {
+  const homeName = "selected = env";
+  const suffix = process.platform === "win32" ? "\u00a0" : " ";
+  const { root, memoraxCodeHome, profilesRoot, statePath, priorState } =
+    await createReconciliationFixture(t, homeName + suffix);
+  const neighbor = join(root, homeName);
+  for (const [home, marker] of [[memoraxCodeHome, "selected procedure"], [neighbor, "neighbor procedure"]]) {
+    const directory = join(home, "personal-memory", "procedure-memory");
+    mkdirSync(directory, { recursive: true });
+    writeFileSync(join(directory, "fixture.md"), marker);
+  }
+
+  t.mock.method(globalThis, "fetch", async () => Response.json({ ok: true, service: "memorax-code-backend" }));
+  const installedRoot = join(profilesRoot, "web", "node_modules", "@memorax-code", "dsh-memorax-code");
+  const plugin = await import(pathToFileURL(join(installedRoot, "src", "index.mjs")).href);
+  const listeners = new Map();
+  const context = {
+    sessions: { flush: async () => true },
+    sessionPersistence: { readFrom: async () => ({ events: [] }) },
+    on: (name, listener) => listeners.set(name, listener),
+  };
+  plugin.apply(context);
+  assert.ok(listeners.has("agent/pre-step"), "the installed generation must accept the selected home");
+  const session = { id: "fixture", events: [], header: { version: 0, id: "fixture", createdAt: 1, cwd: root } };
+  listeners.get("session/event")(session, { type: "turn/start", seq: 1, data: { turn: 1 } });
+  const decision = await listeners.get("agent/pre-step")(
+    { agent: { id: session.id, session }, turn: 1, step: 1, signal: new AbortController().signal },
+    async () => ({ kind: "enter", messages: [
+      { id: "prompt", role: "user", source: { kind: "user" }, content: [{ type: "text", text: "fixture" }] },
+    ] }),
+  );
+  const injected = decision.messages.at(-1).content[0].text;
+  assert.match(injected, /selected procedure/);
+  assert.doesNotMatch(injected, /neighbor procedure/);
+
+  writeJson(statePath, { ...priorState, memoraxCodeHome: neighbor });
+  listeners.clear();
+  plugin.apply(context);
+  assert.equal(listeners.size, 0, "state naming the neighboring home must disable the generation");
+});
+
+async function createReconciliationFixture(t, envHomeName) {
   const root = mkdtempSync(join(tmpdir(), "memorax-code-dsh-reconciliation-rollback-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const adapterRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-  const memoraxCodeHome = join(root, "memorax-code-home");
+  const memoraxCodeHome = join(root, envHomeName ?? "memorax-code-home");
   const dshHome = join(root, "dsh-home");
   const profilesRoot = join(dshHome, "profiles");
   const statePath = join(memoraxCodeHome, "adapters", "dsh", "state.json");
@@ -1462,9 +1539,9 @@ async function createReconciliationFixture(t) {
   const initialOptions = {
     adapterRoot,
     dshHome,
-    memoraxCodeHome,
+    ...(envHomeName ? {} : { memoraxCodeHome }),
     homeDir: root,
-    env: { HOME: root, PATH: "" },
+    env: { HOME: root, PATH: "", ...(envHomeName ? { MEMORAX_CODE_HOME: memoraxCodeHome } : {}) },
     memoraxCodeCommand: join(root, "memorax-code-v1.mjs"),
     windowsCliResolution: { resolvedCommand: "fixture-dsh.exe" },
     runDsh(invocation) {

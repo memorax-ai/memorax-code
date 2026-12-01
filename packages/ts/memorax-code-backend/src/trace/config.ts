@@ -1,11 +1,11 @@
 import { createHash } from "node:crypto";
-import { homedir } from "node:os";
 import { join } from "node:path";
-import { loadMemoraxCodeConfig, type MemoraxCodeConfig } from "../config/memorax-code.js";
+import { defaultMemoraxCodeHome, loadMemoraxCodeConfig, type MemoraxCodeConfig } from "../config/memorax-code.js";
+import { CLIENT_DESCRIPTORS } from "../../../memorax-code-adapter-common/src/clients/client-descriptors.mjs";
 import { isTraceClient, type TraceClient } from "./context.js";
 
 export const TRACE_CLIENTS: readonly TraceClient[] = ["codex", "claude", "dsh", "opencode"];
-export const TRACE_RUNTIME_CLIENTS: readonly TraceClient[] = [...TRACE_CLIENTS, "codebuddy", "workbuddy", "trae", "cursor", "qoder"];
+export const TRACE_RUNTIME_CLIENTS = Object.freeze(CLIENT_DESCRIPTORS.map(({ traceClientId }) => traceClientId));
 
 export type ClientTraceConfig = Readonly<{
   enabled: boolean;
@@ -14,13 +14,6 @@ export type ClientTraceConfig = Readonly<{
   maxEventChars: number;
   maxFileBytes: number;
 }>;
-
-export type CodexTraceConfig = ClientTraceConfig;
-export type ClaudeTraceConfig = ClientTraceConfig;
-export type DshTraceConfig = ClientTraceConfig;
-export type OpenCodeTraceConfig = ClientTraceConfig;
-export type CodeBuddyTraceConfig = ClientTraceConfig;
-export type TraeTraceConfig = ClientTraceConfig;
 
 export type ClientTracePaths = Readonly<{
   root: string;
@@ -32,14 +25,7 @@ export type ClientTracePaths = Readonly<{
   eventsJsonl: (sessionId: string) => string;
 }>;
 
-export type CodexTracePaths = ClientTracePaths;
-export type ClaudeTracePaths = ClientTracePaths;
-export type DshTracePaths = ClientTracePaths;
-export type OpenCodeTracePaths = ClientTracePaths;
-export type CodeBuddyTracePaths = ClientTracePaths;
-export type TraeTracePaths = ClientTracePaths;
-
-export const CODEX_TRACE_DEFAULT_CONFIG: CodexTraceConfig = {
+export const CODEX_TRACE_DEFAULT_CONFIG: ClientTraceConfig = {
   enabled: true,
   captureContent: true,
   retentionDays: 7,
@@ -47,7 +33,7 @@ export const CODEX_TRACE_DEFAULT_CONFIG: CodexTraceConfig = {
   maxFileBytes: 52_428_800,
 };
 
-export const CLAUDE_TRACE_DEFAULT_CONFIG: ClaudeTraceConfig = {
+export const CLAUDE_TRACE_DEFAULT_CONFIG: ClientTraceConfig = {
   enabled: true,
   captureContent: true,
   retentionDays: 7,
@@ -55,7 +41,7 @@ export const CLAUDE_TRACE_DEFAULT_CONFIG: ClaudeTraceConfig = {
   maxFileBytes: 52_428_800,
 };
 
-export const DSH_TRACE_DEFAULT_CONFIG: DshTraceConfig = {
+export const DSH_TRACE_DEFAULT_CONFIG: ClientTraceConfig = {
   enabled: true,
   captureContent: true,
   retentionDays: 7,
@@ -63,7 +49,7 @@ export const DSH_TRACE_DEFAULT_CONFIG: DshTraceConfig = {
   maxFileBytes: 52_428_800,
 };
 
-export const OPENCODE_TRACE_DEFAULT_CONFIG: OpenCodeTraceConfig = {
+export const OPENCODE_TRACE_DEFAULT_CONFIG: ClientTraceConfig = {
   enabled: true,
   captureContent: true,
   retentionDays: 7,
@@ -71,11 +57,11 @@ export const OPENCODE_TRACE_DEFAULT_CONFIG: OpenCodeTraceConfig = {
   maxFileBytes: 52_428_800,
 };
 
-export const CODEBUDDY_TRACE_DEFAULT_CONFIG: CodeBuddyTraceConfig = {
+export const CODEBUDDY_TRACE_DEFAULT_CONFIG: ClientTraceConfig = {
   ...OPENCODE_TRACE_DEFAULT_CONFIG,
 };
 
-export const TRAE_TRACE_DEFAULT_CONFIG: TraeTraceConfig = {
+export const TRAE_TRACE_DEFAULT_CONFIG: ClientTraceConfig = {
   ...OPENCODE_TRACE_DEFAULT_CONFIG,
 };
 
@@ -89,18 +75,7 @@ const TRACE_DEFAULT_CONFIGS: Readonly<Record<TraceClient, ClientTraceConfig>> = 
   trae: TRAE_TRACE_DEFAULT_CONFIG,
   cursor: OPENCODE_TRACE_DEFAULT_CONFIG,
   qoder: OPENCODE_TRACE_DEFAULT_CONFIG,
-};
-
-const TRACE_ENV_PREFIXES: Readonly<Record<TraceClient, string>> = {
-  codex: "MEMORAX_CODE_CODEX_TRACE",
-  claude: "MEMORAX_CODE_CLAUDE_TRACE",
-  dsh: "MEMORAX_CODE_DSH_TRACE",
-  opencode: "MEMORAX_CODE_OPENCODE_TRACE",
-  codebuddy: "MEMORAX_CODE_CODEBUDDY_TRACE",
-  workbuddy: "MEMORAX_CODE_WORKBUDDY_TRACE",
-  trae: "MEMORAX_CODE_TRAE_TRACE",
-  cursor: "MEMORAX_CODE_CURSOR_TRACE",
-  qoder: "MEMORAX_CODE_QODER_TRACE",
+  antigravity: OPENCODE_TRACE_DEFAULT_CONFIG,
 };
 
 export const TRACE_CLEANUP_DEBOUNCE_MS = 60 * 60 * 1000;
@@ -113,42 +88,42 @@ const WINDOWS_REWRITTEN_LABEL_MAX_CHARS = 48;
 export function codexTraceConfigFromEnv(
   env: Record<string, string | undefined> = process.env,
   fileConfig?: MemoraxCodeConfig,
-): CodexTraceConfig {
+): ClientTraceConfig {
   return clientTraceConfigFromEnv("codex", env, fileConfig);
 }
 
 export function claudeTraceConfigFromEnv(
   env: Record<string, string | undefined> = process.env,
   fileConfig?: MemoraxCodeConfig,
-): ClaudeTraceConfig {
+): ClientTraceConfig {
   return clientTraceConfigFromEnv("claude", env, fileConfig);
 }
 
 export function dshTraceConfigFromEnv(
   env: Record<string, string | undefined> = process.env,
   fileConfig?: MemoraxCodeConfig,
-): DshTraceConfig {
+): ClientTraceConfig {
   return clientTraceConfigFromEnv("dsh", env, fileConfig);
 }
 
 export function openCodeTraceConfigFromEnv(
   env: Record<string, string | undefined> = process.env,
   fileConfig?: MemoraxCodeConfig,
-): OpenCodeTraceConfig {
+): ClientTraceConfig {
   return clientTraceConfigFromEnv("opencode", env, fileConfig);
 }
 
 export function codeBuddyTraceConfigFromEnv(
   env: Record<string, string | undefined> = process.env,
   fileConfig?: MemoraxCodeConfig,
-): CodeBuddyTraceConfig {
+): ClientTraceConfig {
   return clientTraceConfigFromEnv("codebuddy", env, fileConfig);
 }
 
 export function traeTraceConfigFromEnv(
   env: Record<string, string | undefined> = process.env,
   fileConfig?: MemoraxCodeConfig,
-): TraeTraceConfig {
+): ClientTraceConfig {
   return clientTraceConfigFromEnv("trae", env, fileConfig);
 }
 
@@ -161,7 +136,7 @@ export function clientTraceConfigFromEnv(
   const config = fileConfig ?? loadMemoraxCodeConfig(memoraxCodeHomeForTrace(env), { warn: () => undefined });
   const section = config.trace?.[client] ?? (client === "workbuddy" ? config.trace?.codebuddy : undefined);
   const defaults = TRACE_DEFAULT_CONFIGS[client];
-  const prefix = TRACE_ENV_PREFIXES[client];
+  const prefix = `MEMORAX_CODE_${client.toUpperCase()}_TRACE`;
   const setting = (suffix: string) => env[`${prefix}_${suffix}`]
     ?? (client === "workbuddy" ? env[`MEMORAX_CODE_CODEBUDDY_TRACE_${suffix}`] : undefined);
   return {
@@ -174,30 +149,30 @@ export function clientTraceConfigFromEnv(
 }
 
 export function memoraxCodeHomeForTrace(env: Record<string, string | undefined> = process.env): string {
-  return env.MEMORAX_CODE_HOME?.trim() || join(homedir(), ".memorax-code");
+  return defaultMemoraxCodeHome(env);
 }
 
-export function tracePaths(memoraxCodeHome = memoraxCodeHomeForTrace(process.env)): CodexTracePaths {
+export function tracePaths(memoraxCodeHome = memoraxCodeHomeForTrace(process.env)): ClientTracePaths {
   return clientTracePaths("codex", memoraxCodeHome);
 }
 
-export function claudeTracePaths(memoraxCodeHome = memoraxCodeHomeForTrace(process.env)): ClaudeTracePaths {
+export function claudeTracePaths(memoraxCodeHome = memoraxCodeHomeForTrace(process.env)): ClientTracePaths {
   return clientTracePaths("claude", memoraxCodeHome);
 }
 
-export function dshTracePaths(memoraxCodeHome = memoraxCodeHomeForTrace(process.env)): DshTracePaths {
+export function dshTracePaths(memoraxCodeHome = memoraxCodeHomeForTrace(process.env)): ClientTracePaths {
   return clientTracePaths("dsh", memoraxCodeHome);
 }
 
-export function openCodeTracePaths(memoraxCodeHome = memoraxCodeHomeForTrace(process.env)): OpenCodeTracePaths {
+export function openCodeTracePaths(memoraxCodeHome = memoraxCodeHomeForTrace(process.env)): ClientTracePaths {
   return clientTracePaths("opencode", memoraxCodeHome);
 }
 
-export function codeBuddyTracePaths(memoraxCodeHome = memoraxCodeHomeForTrace(process.env)): CodeBuddyTracePaths {
+export function codeBuddyTracePaths(memoraxCodeHome = memoraxCodeHomeForTrace(process.env)): ClientTracePaths {
   return clientTracePaths("codebuddy", memoraxCodeHome);
 }
 
-export function traeTracePaths(memoraxCodeHome = memoraxCodeHomeForTrace(process.env)): TraeTracePaths {
+export function traeTracePaths(memoraxCodeHome = memoraxCodeHomeForTrace(process.env)): ClientTracePaths {
   return clientTracePaths("trae", memoraxCodeHome);
 }
 

@@ -22,6 +22,8 @@ test("Cursor lifecycle environment does not inherit credentials, client commands
     assert.equal(env.HOME, options.home);
     assert.equal(env.MEMORAX_CODE_HOME, options.stateHome);
     assert.equal(env.CURSOR_HOME, options.cursorHome);
+    assert.equal(env.ANTIGRAVITY_CONFIG_DIR, join(options.home, ".antigravity"));
+    assert.equal(env.GEMINI_CLI_HOME, options.home);
     assert.equal(env.npm_config_prefix, options.prefix);
     assert.equal(env.npm_config_userconfig, join(root, "user.npmrc"));
     assert.equal(env.npm_config_globalconfig, join(root, "global.npmrc"));
@@ -31,7 +33,7 @@ test("Cursor lifecycle environment does not inherit credentials, client commands
     assert.equal(env.MEMORAX_CODE_INSTALL_WATCHDOG, "0");
     for (const name of ["MEMORAX_CODE_MEMORAX_API_KEY", "MEMORAX_CODE_MEMORAX_ENDPOINT", "MEMORAX_CODE_MEMORAX_USER_ID",
       "MEMORAX_CODE_MEMORY_WRITEBACK_ENABLED", "MEMORAX_CODE_SETUP_ASSUME_INTERACTIVE"]) assert.equal(env[name], undefined);
-    for (const client of ["CODEX", "CLAUDE", "OPENCODE", "DSH", "CODEBUDDY", "WORKBUDDY", "TRAE"]) {
+    for (const client of ["CODEX", "CLAUDE", "OPENCODE", "DSH", "CODEBUDDY", "WORKBUDDY", "TRAE", "ANTIGRAVITY"]) {
       assert.equal(env[`${client}_HOME`], join(options.home, `.${client.toLowerCase()}`));
       assert.equal(env[`MEMORAX_CODE_${client}_COMMAND`], join(root, "missing-client"));
       assert.equal(env[`MEMORAX_CODE_SKIP_${client}_ADAPTER_INSTALL`], "1");

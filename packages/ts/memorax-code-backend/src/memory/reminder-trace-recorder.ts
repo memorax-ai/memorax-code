@@ -1,20 +1,24 @@
+import { traceClientForWireClient } from "../../../memorax-code-adapter-common/src/clients/client-descriptors.mjs";
 import type { MemoryDiagnosticLogger } from "./observability.js";
 import {
   parseSkillReminderCommand,
   type SkillReminderCommand,
 } from "./hook-command.js";
-import {
-  traceContextFromClaudeHookBody,
-  traceContextFromDshSkillReminder,
-  traceContextFromHookBody,
-  traceContextFromOpenCodeHookBody,
-  traceContextFromCodeBuddyHookBody,
-  traceContextFromTraeHookBody,
-  traceContextFromCursorHookBody,
-  traceContextFromQoderHookBody,
-  type TraceContext,
-} from "../trace/context.js";
+import { TRACE_HOOK_BODY_PARSERS, traceContextFromDshSkillReminder } from "../trace/context.js";
 import { recordTraceEvent } from "../trace/store.js";
+
+const REMINDER_SOURCES = {
+  codex: "codex-hook",
+  "claude-code": "claude-hook",
+  dsh: "dsh-cordis",
+  opencode: "opencode-plugin",
+  codebuddy: "codebuddy-hook",
+  workbuddy: "workbuddy-hook",
+  trae: "trae-hook",
+  cursor: "cursor-hook",
+  qoder: "qoder-hook",
+  antigravity: "antigravity-hook",
+} satisfies Record<SkillReminderCommand["client"], string>;
 
 export type MemoryReminderTraceRecorderOptions = {
   diagnosticLogger?: MemoryDiagnosticLogger;
@@ -40,13 +44,16 @@ export function createMemoryReminderTraceRecorder(
         return { ok: true };
       }
       const request = parsed.command;
-      const traceContext = traceContextForReminder(request);
+      const client = traceClientForWireClient(request.client);
+      const traceContext = client === "dsh"
+        ? traceContextFromDshSkillReminder(request)
+        : TRACE_HOOK_BODY_PARSERS[client](request);
       await recordTraceBestEffort("memory_hook.skill_reminder_event", recordTraceEvent({
         memoraxCodeHome: options.memoraxCodeHome,
         env: options.env,
         traceContext,
         type: "skill_reminder",
-        source: reminderSource(request),
+        source: REMINDER_SOURCES[request.client],
         operation: "reminder",
         ok: true,
         request: {
@@ -67,28 +74,6 @@ export function createMemoryReminderTraceRecorder(
       return { ok: true };
     },
   };
-}
-
-function traceContextForReminder(command: SkillReminderCommand): TraceContext | undefined {
-  if (command.client === "codex") return traceContextFromHookBody(command);
-  if (command.client === "claude-code") return traceContextFromClaudeHookBody(command);
-  if (command.client === "dsh") return traceContextFromDshSkillReminder(command);
-  if (command.client === "codebuddy" || command.client === "workbuddy") return traceContextFromCodeBuddyHookBody(command);
-  if (command.client === "trae") return traceContextFromTraeHookBody(command);
-  if (command.client === "cursor") return traceContextFromCursorHookBody(command);
-  if (command.client === "qoder") return traceContextFromQoderHookBody(command);
-  return traceContextFromOpenCodeHookBody(command);
-}
-
-function reminderSource(command: SkillReminderCommand): string {
-  if (command.client === "codex") return "codex-hook";
-  if (command.client === "claude-code") return "claude-hook";
-  if (command.client === "dsh") return "dsh-cordis";
-  if (command.client === "codebuddy" || command.client === "workbuddy") return `${command.client}-hook`;
-  if (command.client === "trae") return "trae-hook";
-  if (command.client === "cursor") return "cursor-hook";
-  if (command.client === "qoder") return "qoder-hook";
-  return "opencode-plugin";
 }
 
 async function recordTraceBestEffort(

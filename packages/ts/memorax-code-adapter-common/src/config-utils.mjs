@@ -18,6 +18,7 @@ import {
 } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { performance } from "node:perf_hooks";
+import { StringDecoder } from "node:string_decoder";
 import { ensurePrivateDirectory } from "./runtime-record.mjs";
 import { withWindowsDirectoryRetry } from "./windows-directory-retry.mjs";
 
@@ -50,19 +51,25 @@ export function readJsonValue(path) {
 
 export async function readStdinJson() {
   const injected = globalThis[HOOK_INPUT_SYMBOL];
-  if (injected && typeof injected === "object" && !Array.isArray(injected)) return injected;
+  if (isRecord(injected)) return injected;
+  const decoder = new StringDecoder("utf8");
   let text = "";
-  for await (const chunk of process.stdin) text += chunk;
-  if (!text.trim()) return {};
+  for await (const chunk of process.stdin) text += decoder.write(chunk);
+  text += decoder.end();
   try {
-    return JSON.parse(text);
+    const parsed = JSON.parse(text.replace(/^\ufeff/, ""));
+    return isRecord(parsed) ? parsed : {};
   } catch {
     return {};
   }
 }
 
+function isRecord(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
 export function injectClientHookInput(input) {
-  if (!input || typeof input !== "object" || Array.isArray(input)) {
+  if (!isRecord(input)) {
     throw new TypeError("client Hook input must be an object");
   }
   globalThis[HOOK_INPUT_SYMBOL] = input;
@@ -348,7 +355,7 @@ function removeAbandonedReapClaims(lockPath, observedProcessStarts) {
     if (!match) continue;
     const pid = Number(match[1]);
     const expectedProcessStartedAtMs = Number(match[2]);
-    if (reapClaimOwnerIsAlive(
+    if (Number.isSafeInteger(expectedProcessStartedAtMs) && expectedProcessStartedAtMs > 0 && isProcessGenerationAlive(
       pid,
       expectedProcessStartedAtMs,
       observedProcessStarts,
@@ -357,12 +364,11 @@ function removeAbandonedReapClaims(lockPath, observedProcessStarts) {
   }
 }
 
-function reapClaimOwnerIsAlive(pid, expectedProcessStartedAtMs, observedProcessStarts) {
-  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
-  if (!Number.isSafeInteger(expectedProcessStartedAtMs) || expectedProcessStartedAtMs <= 0) {
-    return false;
-  }
+export function isProcessGenerationAlive(pid, expectedProcessStartedAtMs, observedProcessStarts = new Map()) {
+  if (!Number.isInteger(pid) || pid <= 0 || pid > 0x7fffffff) return false;
   if (!pidIsAlive(pid)) return false;
+  // Old records have no process birth. A live PID with unknown identity stays protected.
+  if (!Number.isFinite(expectedProcessStartedAtMs)) return true;
   if (recentWindowsProcessStart(expectedProcessStartedAtMs)) return true;
   const actualProcessStartedAtMs = observedProcessStart(pid, observedProcessStarts);
   if (actualProcessStartedAtMs === undefined) return true;

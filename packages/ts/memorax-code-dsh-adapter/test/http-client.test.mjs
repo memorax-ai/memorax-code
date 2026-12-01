@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { copyFileSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import test, { after } from "node:test";
 import { pathToFileURL } from "node:url";
 import { createSkillReminderCommand } from "../src/protocol.mjs";
@@ -9,13 +9,11 @@ import { createSkillReminderCommand } from "../src/protocol.mjs";
 const runtimeRoot = mkdtempSync(join(tmpdir(), "memorax-code-dsh-http-client-"));
 after(() => rmSync(runtimeRoot, { recursive: true, force: true }));
 mkdirSync(join(runtimeRoot, "src"));
-mkdirSync(join(runtimeRoot, "memorax-code-adapter-common", "src", "hooks"), { recursive: true });
 copyFileSync(new URL("../src/http-client.mjs", import.meta.url), join(runtimeRoot, "src", "http-client.mjs"));
-for (const file of ["backend-command.mjs", "diagnostic-record.mjs", "hooks/hook-diagnostics.mjs"]) {
-  copyFileSync(
-    new URL(`../../memorax-code-adapter-common/src/${file}`, import.meta.url),
-    join(runtimeRoot, "memorax-code-adapter-common", "src", file),
-  );
+for (const file of ["backend-command.mjs", "clients/client-descriptors.mjs", "diagnostic-record.mjs", "hooks/hook-diagnostics.mjs", "runtime-record.mjs"]) {
+  const target = join(runtimeRoot, "memorax-code-adapter-common", "src", file);
+  mkdirSync(dirname(target), { recursive: true });
+  copyFileSync(new URL(`../../memorax-code-adapter-common/src/${file}`, import.meta.url), target);
 }
 const { createHttpBackendClient } = await import(pathToFileURL(join(runtimeRoot, "src", "http-client.mjs")));
 

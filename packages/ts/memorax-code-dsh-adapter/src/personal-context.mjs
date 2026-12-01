@@ -1,16 +1,17 @@
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
+import { configuredMemoraxCodeHome } from "./runtime-state.mjs";
+
 const DEFAULT_TIMEOUT_MS = 5_000;
 const MAX_OUTPUT_BYTES = 64 * 1024;
 const workerPath = fileURLToPath(new URL("./personal-context-worker.mjs", import.meta.url));
 
 /** Load local personal-memory context without blocking the resident DSH process. */
 export function loadDshPersonalContext(input, options = {}) {
-  const memoraxCodeHome = nonEmptyString(input?.memoraxCodeHome)
-    ?? nonEmptyString(options.memoraxCodeHome)
-    ?? nonEmptyString(options.env?.MEMORAX_CODE_HOME)
-    ?? nonEmptyString(process.env.MEMORAX_CODE_HOME);
+  const memoraxCodeHome = configuredMemoraxCodeHome(
+    input?.memoraxCodeHome, options.memoraxCodeHome, options.env?.MEMORAX_CODE_HOME, process.env.MEMORAX_CODE_HOME,
+  );
   const includeProfile = input?.includeProfile === true;
   const includeProcedure = input?.includeProcedure === true;
   if (!memoraxCodeHome) throw new TypeError("DSH personal context requires memoraxCodeHome");

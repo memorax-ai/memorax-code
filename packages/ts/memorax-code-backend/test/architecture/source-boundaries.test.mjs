@@ -3,25 +3,19 @@ import { readdir, readFile } from "node:fs/promises";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import ts from "typescript";
+import { CLIENT_DESCRIPTORS } from "../../../memorax-code-adapter-common/src/clients/client-descriptors.mjs";
+import { TRACE_RUNTIME_CLIENTS } from "../../dist/trace/config.js";
 
 const backendRoot = fileURLToPath(new URL("../..", import.meta.url));
 const backendSrc = join(backendRoot, "src");
 const backendRootFacades = [
-  "codex-adapter-lifecycle.ts",
-  "jsonl-append.ts",
   "memorax-cli.ts",
   "memorax-code.ts",
   "repo-memory.ts",
   "server.ts",
   "service-entrypoint.ts",
   "user-profile.ts",
-  "windows-cli-invocation.ts",
-];
-const importPatterns = [
-  /\bimport\s+(?:type\s+)?[\s\S]*?\s+from\s+["']([^"']+)["']/g,
-  /\bimport\s+["']([^"']+)["']/g,
-  /\bexport\s+(?:type\s+)?[\s\S]*?\s+from\s+["']([^"']+)["']/g,
-  /\bimport\s*\(\s*["']([^"']+)["']\s*\)/g,
 ];
 const clientModules = await sourceModules(join(backendSrc, "clients"));
 const nativeReaders = [
@@ -34,6 +28,7 @@ const nativeReaders = [
   "clients/cursor/database-snapshot.ts",
   "clients/cursor/database-turn.ts",
   "clients/qoder/transcript-turn.ts",
+  "clients/antigravity/transcript-turn.ts",
 ];
 const clientMemoryRuntimes = [];
 for (const module of clientModules) {
@@ -103,6 +98,11 @@ const rules = [
     name: "memory service stays independent from HTTP and Backend composition",
     importers: ["memory/service.ts"],
     forbidden: ["node:http", "server-", "entrypoints/", "transport/http/", "app/state"],
+  },
+  {
+    name: "only the memory service composes native client implementations",
+    importers: (await sourceModules(join(backendSrc, "memory"))).filter((module) => module !== "memory/service.ts"),
+    forbidden: ["clients/"],
   },
   {
     name: "shared harness memory runtime stays independent from native clients, HTTP, composition, and provider transport",
@@ -216,9 +216,9 @@ const rules = [
     forbidden: ["lifecycle/backend/service", "service-entrypoint"],
   },
   {
-    name: "Codex trace store stays independent from memory and server paths",
-    importers: ["trace/store.ts"],
-    forbidden: ["memory/", "server-", "entrypoints/", "transport/http/"],
+    name: "local trace stays independent from native clients, memory and server paths",
+    importers: await sourceModules(join(backendSrc, "trace")),
+    forbidden: ["clients/", "memory/", "server-", "entrypoints/", "transport/http/"],
   },
 ];
 
@@ -226,6 +226,13 @@ test("every native client has a memory runtime covered by shared source boundari
   const clients = (modules) => [...new Set(modules.map((module) => module.split("/")[1]))].sort();
   assert.notEqual(clientModules.length, 0);
   assert.deepEqual(clients(clientMemoryRuntimes), clients(clientModules));
+});
+
+test("trace runtime covers every descriptor trace ID in the established order", () => {
+  assert.deepEqual(TRACE_RUNTIME_CLIENTS, [
+    "codex", "claude", "dsh", "opencode", "codebuddy", "workbuddy", "trae", "cursor", "qoder", "antigravity",
+  ]);
+  assert.deepEqual(TRACE_RUNTIME_CLIENTS, CLIENT_DESCRIPTORS.map(({ traceClientId }) => traceClientId));
 });
 
 test("backend source boundaries keep production, observability, and lifecycle imports separated", async () => {
@@ -255,10 +262,45 @@ test("backend source root contains only stable entrypoints and compatibility fac
 });
 
 test("memorax-code lifecycle delegates client implementation details to adapter participants", async () => {
-  const source = await readFile(join(backendSrc, "lifecycle", "orchestrator.ts"), "utf8");
+  for (const directory of ["lifecycle", "entrypoints"]) {
+    for (const importer of await sourceModules(join(backendSrc, directory))) {
+      const source = await readFile(join(backendSrc, importer), "utf8");
+      assert.doesNotMatch(source, /memorax-code-[a-z0-9-]+-adapter\/src\b/, importer);
+      if (directory === "lifecycle") assert.doesNotMatch(source, /clients\/codex\/plugin-install\b/, importer);
+    }
+  }
+});
 
-  assert.doesNotMatch(source, /clients\/codex\/plugin-install/);
-  assert.doesNotMatch(source, /memorax-code-[a-z0-9-]+-adapter\/src/);
+test("module-relative URLs count as imports when assigned or loaded directly", () => {
+  const source = `
+    const deferred = new URL('../later.ts', import.meta.url);
+    await import(deferred.href);
+    await import(new URL(
+      "./native.mjs",
+      import.meta.url,
+    ).href);
+    const sibling = new URL("helpers/module.js", import.meta.url);
+    new URL("../package.json", import.meta.url);
+    new URL("./native.js.map", import.meta.url);
+    new URL("https://example.invalid/remote.js", import.meta.url);
+    new URL("/absolute.js", import.meta.url);
+    new URL("./other-base.ts", location.href);
+    const example = 'new URL("./example.js", import.meta.url)';
+    // new URL("./comment.js", import.meta.url)
+  `;
+  assert.deepEqual(importSpecifiers(source), ["../later.ts", "./native.mjs", "./helpers/module.js"]);
+});
+
+test("a child executable path does not hide an import of the same entrypoint", () => {
+  const importer = "lifecycle/backend/service.ts";
+  const path = 'fileURLToPath(new URL("../../service-entrypoint.js", import.meta.url))';
+  const launch = `const executable = ${path}; spawn(process.execPath, [executable]);`;
+  assert.deepEqual(importSpecifiers(launch, importer), []);
+  for (const expression of ['new URL("../../service-entrypoint.js", import.meta.url).href', path, "executable"]) {
+    assert.deepEqual(importSpecifiers(`${launch}\nimport(${expression});`, importer), ["../../service-entrypoint.js"]);
+  }
+  const deferred = 'const filename = fileURLToPath(new URL("../later.ts", import.meta.url)); import(filename);';
+  assert.deepEqual(importSpecifiers(deferred, importer), ["../later.ts"]);
 });
 
 test("managed Backend owns automatic-update wakeups instead of client Hooks", async () => {
@@ -296,7 +338,7 @@ test("backend source dependency graph remains acyclic", async () => {
   const graph = new Map();
   for (const importer of modules) {
     const text = await readFile(join(backendSrc, importer), "utf8");
-    const targets = importSpecifiers(text)
+    const targets = importSpecifiers(text, importer)
       .filter((specifier) => specifier.startsWith("."))
       .map((specifier) => sourceImportTarget(importer, specifier))
       .filter((target) => target && moduleSet.has(target));
@@ -308,21 +350,77 @@ test("backend source dependency graph remains acyclic", async () => {
 
 async function directRelativeImports(importer) {
   const text = await readFile(join(backendSrc, importer), "utf8");
-  return [...new Set(importSpecifiers(text).map((specifier) => (
+  return [...new Set(importSpecifiers(text, importer).map((specifier) => (
     specifier.startsWith(".")
       ? stripTypeScriptExtension(sourceImportTarget(importer, specifier))
       : specifier
   )))].sort();
 }
 
-function importSpecifiers(text) {
+function importSpecifiers(text, importer = "module.ts") {
+  const source = ts.createSourceFile(importer, text, ts.ScriptTarget.Latest, true);
   const specs = [];
-  for (const pattern of importPatterns) {
-    for (const match of text.matchAll(pattern)) {
-      specs.push(match[1]);
+  function visit(node) {
+    let literal;
+    if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
+      literal = node.moduleSpecifier;
+    } else if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument)) {
+      literal = node.argument.literal;
+    } else if (isDynamicImport(node)) {
+      literal = node.arguments[0];
+    } else if (ts.isNewExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === "URL") {
+      const specifier = relativeModuleUrl(node);
+      if (specifier) specs.push(specifier);
     }
+    if (literal && ts.isStringLiteralLike(literal)) specs.push(literal.text);
+    ts.forEachChild(node, visit);
   }
+  visit(source);
   return specs;
+}
+
+function isDynamicImport(node) {
+  return ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword;
+}
+
+function relativeModuleUrl(node) {
+  if (node.arguments?.length !== 2) return;
+  const [literal, base] = node.arguments;
+  if (!ts.isStringLiteralLike(literal) || !ts.isPropertyAccessExpression(base)
+    || base.name.text !== "url" || !ts.isMetaProperty(base.expression)
+    || base.expression.keywordToken !== ts.SyntaxKind.ImportKeyword || base.expression.name.text !== "meta") return;
+
+  const [path] = literal.text.split(/[?#]/, 1);
+  if (!/\.(?:ts|js|mjs)$/.test(path) || /^(?:[\\/]|[a-z][a-z0-9+.-]*:)/i.test(path)) return;
+
+  if (path === "../../service-entrypoint.js" && isSpawnedServiceEntrypoint(node)) return;
+  return /^\.\.?\//.test(path) ? path : `./${path}`;
+}
+
+// The managed Backend passes its entrypoint to a child Node process. Only
+// omit that edge if every use of the local path is a spawn executable argument.
+function isSpawnedServiceEntrypoint(url) {
+  const source = url.getSourceFile();
+  const conversion = url.parent;
+  if (source.fileName !== "lifecycle/backend/service.ts" || !ts.isCallExpression(conversion)
+    || !ts.isIdentifier(conversion.expression) || conversion.expression.text !== "fileURLToPath") return false;
+  const binding = conversion.parent;
+  if (!ts.isVariableDeclaration(binding) || !ts.isIdentifier(binding.name)) return false;
+
+  const uses = [];
+  function collect(node) {
+    if (ts.isIdentifier(node) && node.text === binding.name.text && node !== binding.name) uses.push(node);
+    ts.forEachChild(node, collect);
+  }
+  collect(source);
+  return uses.length > 0 && uses.every((use) => {
+    const args = use.parent;
+    const call = args.parent;
+    return ts.isArrayLiteralExpression(args) && args.elements[0] === use
+      && ts.isCallExpression(call) && call.arguments[1] === args
+      && call.arguments[0].getText(source) === "process.execPath"
+      && ["spawn", "(runtime.spawnProcess ?? spawn)"].includes(call.expression.getText(source));
+  });
 }
 
 function matchesForbiddenTarget(target, forbidden) {

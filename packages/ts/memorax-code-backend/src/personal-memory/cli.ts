@@ -1,4 +1,5 @@
 import {
+  assertNoNulPreferenceArguments,
   defaultUserProfileHome,
   executeUserProfile,
   PREFERENCE_TYPES,
@@ -33,6 +34,8 @@ function parseCommand(args: string[]): UserProfileCommand {
   if (!command || !Object.hasOwn(COMMAND_OPTIONS, command)) {
     throw new UsageError(command ? `invalid command: ${command}` : "a command is required");
   }
+  // Repeated options take the last value, so validate before reducing them.
+  if (command === "add" || command === "update") assertNoNulPreferenceArguments(options);
   const values = new Map<string, string>();
   const names = [...COMMON_OPTIONS, ...COMMAND_OPTIONS[command]];
   for (let index = 0; index < options.length; index += 1) {

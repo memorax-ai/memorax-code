@@ -24,6 +24,7 @@ import { createCodeBuddyMemoryHookRuntime, type CodeBuddyMemoryHookWritebackResu
 import { createTraeMemoryHookRuntime, type TraeMemoryHookWritebackResult } from "../clients/trae/memory-hook-runtime.js";
 import { createCursorMemoryHookRuntime, type CursorMemoryHookPreCompactResult, type CursorMemoryHookWritebackResult } from "../clients/cursor/memory-hook-runtime.js";
 import { createQoderMemoryHookRuntime, type QoderMemoryHookWritebackResult } from "../clients/qoder/memory-hook-runtime.js";
+import { createAntigravityMemoryHookRuntime, type AntigravityMemoryHookWritebackResult } from "../clients/antigravity/memory-hook-runtime.js";
 import { createMemoryTurnCoordinator } from "./turn-coordinator.js";
 import { createMemorySearchGuidanceRuntime, type MemorySearchGuidanceRuntime } from "./search-guidance.js";
 import {
@@ -50,7 +51,8 @@ type MemoryHookWritebackResult =
   | CodeBuddyMemoryHookWritebackResult
   | TraeMemoryHookWritebackResult
   | CursorMemoryHookWritebackResult
-  | QoderMemoryHookWritebackResult;
+  | QoderMemoryHookWritebackResult
+  | AntigravityMemoryHookWritebackResult;
 
 export type MemoryService = {
   recordTurnStart(command: TurnStartCommand): Promise<MemoryHookTurnStartResult>;
@@ -155,6 +157,9 @@ export function createMemoryService(options: MemoryServiceOptions = {}): MemoryS
   const qoderHook = createQoderMemoryHookRuntime({
     ...options, searchGuidance, pendingQuotaNotice, repositoryMemorySession, turnCoordinator,
   });
+  const antigravityHook = createAntigravityMemoryHookRuntime({
+    ...options, searchGuidance, pendingQuotaNotice, repositoryMemorySession, turnCoordinator,
+  });
   async function observeWriteback(command: WritebackCommand, pending: Promise<MemoryHookWritebackResult>): Promise<MemoryHookWritebackResult> {
     const result = await pending;
     if (!result.scheduled && !("deferred" in result && result.deferred)) {
@@ -204,6 +209,8 @@ export function createMemoryService(options: MemoryServiceOptions = {}): MemoryS
           return await cursorHook.recordTurnStart(command);
         case "qoder":
           return await qoderHook.recordTurnStart(command);
+        case "antigravity":
+          return await antigravityHook.recordTurnStart(command);
       }
       return unsupportedMemoryHookCommand(command);
     },
@@ -228,6 +235,8 @@ export function createMemoryService(options: MemoryServiceOptions = {}): MemoryS
           return await cursorHook.writeback(command);
         case "qoder":
           return await observeWriteback(command, qoderHook.writeback(command));
+        case "antigravity":
+          return await observeWriteback(command, antigravityHook.writeback(command));
       }
       return unsupportedMemoryHookCommand(command);
     },
@@ -247,6 +256,7 @@ export function createMemoryService(options: MemoryServiceOptions = {}): MemoryS
       traeHook.close();
       cursorHook.close();
       qoderHook.close();
+      antigravityHook.close();
       turnCoordinator.close();
       repositoryMemorySession.close();
       searchGuidance.close();

@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import fs, { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -190,7 +191,7 @@ test("Qoder rechecks installation authority before publishing a prepared job", t
   }), /disabled during snapshot preparation/);
   assert.equal(checks, 3);
   assert.equal(active(f).active, false);
-  const state = states(f)[0];
+  const state = JSON.parse(readFileSync(jobPaths(f)[0], "utf8"));
   assert.equal(state.status, "failed");
   assert.equal(existsSync(sharedSnapshotRoot(join(f.home, "repo-memory-jobs", state.jobId, "job.json"))), false);
 });
@@ -265,16 +266,36 @@ test("Qoder source helper uses the canonical validator rather than trusting comp
   assert.equal(JSON.parse(result.stdout).failureReason, "artifact_validation_failed");
 });
 
+test("Qoder fixture cleanup waits for its lease guard before removing the root", async t => {
+  const f = fixture(t), job = prepare(f);
+  const pid = JSON.parse(readFileSync(job.jobPath, "utf8")).leasePid;
+  assert.doesNotThrow(() => process.kill(pid, 0));
+  const remove = fs.rmSync;
+  let removed = false;
+  const mock = t.mock.method(fs, "rmSync", (path, options) => {
+    if (path === f.root) {
+      assert.equal(existsSync(job.jobPath), false);
+      assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
+      removed = true;
+    }
+    return remove(path, options);
+  });
+  syncBuiltinESMExports();
+  try {
+    await cleanupFixture(f);
+    assert.equal(removed, true);
+    assert.equal(existsSync(f.root), false);
+  } finally {
+    mock.mock.restore();
+    syncBuiltinESMExports();
+  }
+});
+
 function fixture(t) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "qoder native memory ")));
   const repo = join(root, "repo with spaces"), home = join(root, "private state");
   const f = { root, repo, home };
-  t.after(async () => {
-    const pids = states(f).map(state => state.leasePid).filter(pid => Number.isSafeInteger(pid) && pid > 0);
-    rmSync(root, { recursive: true, force: true });
-    try { await Promise.all(pids.map(pid => waitFor(() => { try { process.kill(pid, 0); return false; } catch (error) { if (error.code === "ESRCH") return true; throw error; } }, "lease guard did not stop"))); }
-    finally { rmSync(root, { recursive: true, force: true }); }
-  });
+  t.after(() => cleanupFixture(f));
   mkdirSync(repo);
   git(repo, ["init", "--quiet"]); git(repo, ["config", "user.name", "Qoder Test"]); git(repo, ["config", "user.email", "qoder@example.invalid"]);
   writeFileSync(join(repo, "README.md"), "# Isolated test\n");
@@ -304,7 +325,24 @@ function deploy(f) {
   return { helper: join(root, "hooks/repo-memory-job.mjs"), validator, state, statePath, agentPath, generationAgentPath };
 }
 
-function states(f) { const path = join(f.home, "repo-memory-jobs"); return existsSync(path) ? readdirSync(path).filter(name => name !== "in-progress").flatMap(name => { const file = join(path, name, "job.json"); return existsSync(file) ? [JSON.parse(readFileSync(file))] : []; }) : []; }
+function jobPaths(f) {
+  const jobs = join(f.home, "repo-memory-jobs");
+  return existsSync(jobs) ? readdirSync(jobs).filter(name => name !== "in-progress")
+    .map(name => join(jobs, name, "job.json")).filter(existsSync) : [];
+}
+
+async function cleanupFixture(f) {
+  const paths = jobPaths(f);
+  const pids = paths.map(path => JSON.parse(readFileSync(path, "utf8")).leasePid)
+    .filter(pid => Number.isSafeInteger(pid) && pid > 0);
+  for (const path of paths) rmSync(path, { force: true });
+  await Promise.all(pids.map(pid => waitFor(() => {
+    try { process.kill(pid, 0); return false; }
+    catch (error) { if (error.code === "ESRCH") return true; throw error; }
+  }, "lease guard did not stop")));
+  rmSync(f.root, { recursive: true, force: true });
+}
+
 function prepare(f) { return runQoderRepoMemoryJob(["start", "--mode", "build", "--repo", f.repo], f.options); }
 function helperInvocation(prompt) { return JSON.parse(prompt.split("\n").find(line => line.startsWith('{"executable"'))); }
 function ticket(job) { const { args } = helperInvocation(job.delegation.prompt); return args[args.indexOf("--ticket") + 1]; }

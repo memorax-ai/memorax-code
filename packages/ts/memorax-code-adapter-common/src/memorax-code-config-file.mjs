@@ -12,6 +12,7 @@ import {
   openSync,
   readFileSync,
   renameSync,
+  rmSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -38,7 +39,33 @@ const defaultOperations = {
   writeFileSync,
 };
 
-// All setup and migration writers share this lock; package/lifecycle locks differ.
+// Backend seeds, setup and package migrations coordinate on the config path.
+export function createConfigFileIfMissingWithLock(path, text) {
+  return withJsonFileLock(path, () => {
+    if (lstatSync(path, { throwIfNoEntry: false })) return false;
+    const tempPath = join(dirname(path), `.${basename(path)}.${process.pid}.${randomUUID()}.tmp`);
+    const fd = openSync(tempPath, "wx", 0o600);
+    try {
+      try {
+        writeFileSync(fd, text, "utf8");
+        if (process.platform !== "win32") fchmodSync(fd, 0o600);
+      } finally {
+        closeSync(fd);
+      }
+      // Linking the complete file preserves a config created outside the lock.
+      try {
+        linkSync(tempPath, path);
+      } catch (error) {
+        if (error?.code === "EEXIST") return false;
+        throw error;
+      }
+      return true;
+    } finally {
+      rmSync(tempPath, { force: true });
+    }
+  });
+}
+
 export function updateConfigFileWithLock(options) {
   const { path, warn = console.warn, onFailure } = options;
   if (options.defaultText === undefined) {
@@ -285,14 +312,6 @@ export function updateConfigFileAtomically({
     });
   }
   return existingText === undefined ? "created" : "updated";
-}
-
-export function ensurePrivateConfigDirectory(
-  path,
-  { operations = {}, platform = process.platform } = {},
-) {
-  const fs = { ...defaultOperations, ...operations };
-  ensurePrivateConfigDirectoryWithOperations(fs, path, platform);
 }
 
 export function setTomlField(text, section, key, renderedValue) {

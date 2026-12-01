@@ -464,6 +464,60 @@ test("turn coordination preserves Claude start metadata while checking native ar
   } finally { coordinator.close(); }
 });
 
+for (const reason of ["interrupted", "rolled_back", "superseded"]) {
+  test(`memory turn coordinator handles ${reason} while resolving a completed Turn's scope`, async (t) => {
+    const scope = repositoryScope("repo-a");
+    const enqueue = t.mock.fn(() => ({ accepted: true }));
+    const materialize = t.mock.fn();
+    const coordinator = createMemoryTurnCoordinator({ automaticWriteback: enqueue, onTurnMaterialized: materialize });
+    t.after(() => coordinator.close());
+    const key = turnKey("codex");
+    const metadata = coordinator.recordTurnStart(turnStart("codex", scope));
+    let releaseScope;
+    const resolveRepositoryMemory = t.mock.fn(() => new Promise((resolve) => { releaseScope = resolve; }));
+    const completion = coordinator.completeMaterializedTurn({
+      key, metadata, resolveRepositoryMemory,
+      userText: "Materialized prompt.", assistantText: "Materialized answer.",
+      writeback: { client: key.client, sessionKey: key.sessionId },
+    });
+    assert.equal(resolveRepositoryMemory.mock.callCount(), 1);
+    assert.equal(coordinator.discardTurn(key, reason), true);
+    releaseScope(configuredMemory(scope));
+
+    const superseded = reason === "superseded";
+    assert.deepEqual(await completion, superseded
+      ? { scheduled: true, metadataDisposition: "absent" }
+      : { scheduled: false, reason, metadataDisposition: "absent" });
+    assert.equal(materialize.mock.callCount(), superseded ? 1 : 0);
+    assert.equal(enqueue.mock.callCount(), superseded ? 1 : 0);
+  });
+}
+
+test("memory turn coordinator rejects late completions before scope lookup within its discard limit", async (t) => {
+  const enqueue = t.mock.fn(() => ({ accepted: true }));
+  const resolveRepositoryMemory = t.mock.fn(async () => configuredMemory(repositoryScope("repo-a")));
+  const coordinator = createMemoryTurnCoordinator({ automaticWriteback: enqueue, maxEntries: 2 });
+  t.after(() => coordinator.close());
+  const first = turnKey("codex");
+  const second = turnKey("claude-code");
+  const third = turnKey("trae");
+  // An explicit outcome is authoritative even after its cached metadata expires.
+  coordinator.discardTurn(first, "interrupted");
+  coordinator.discardTurn(second, "rolled_back");
+  coordinator.discardTurn(third, "interrupted");
+  const complete = (key) => coordinator.completeMaterializedTurn({
+    key, resolveRepositoryMemory,
+    userText: "Late prompt.", assistantText: "Late response.",
+    writeback: { client: key.client, sessionKey: key.sessionId },
+  });
+  assert.deepEqual(await complete(second), { scheduled: false, reason: "rolled_back", metadataDisposition: "absent" });
+  assert.deepEqual(await complete(third), { scheduled: false, reason: "interrupted", metadataDisposition: "absent" });
+  assert.equal(resolveRepositoryMemory.mock.callCount(), 0);
+  assert.equal(enqueue.mock.callCount(), 0);
+  assert.deepEqual(await complete(first), { scheduled: true, metadataDisposition: "absent" });
+  assert.equal(enqueue.mock.callCount(), 1);
+});
+
 function turnStart(client, scope = repositoryScope("repo-a")) {
   return {
     ...turnKey(client),

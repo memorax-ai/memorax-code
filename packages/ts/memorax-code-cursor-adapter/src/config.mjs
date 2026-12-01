@@ -11,7 +11,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, isAbsolute, join, relative, resolve, sep, win32 } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   atomicWriteJson,
@@ -22,6 +22,7 @@ import {
   withJsonFileLock,
   withJsonFileLockAsync,
 } from "../../memorax-code-adapter-common/src/config-utils.mjs";
+import { defaultWindowsPowerShellPath, managedHookCommand, shellHookCommand } from "../../memorax-code-adapter-common/src/hooks/shell-hook-command.mjs";
 import { withWindowsDirectoryRetry } from "../../memorax-code-adapter-common/src/windows-directory-retry.mjs";
 import { attachDeploymentFailure, deploymentFailure } from "../../memorax-code-adapter-common/src/deployment-failure.mjs";
 import {
@@ -222,19 +223,19 @@ function disableCursorAdapterUnlocked(paths) {
       statePath: paths.statePath,
     };
   }
-  let stage = "hooks-write";
+  let stage = "state-write";
   try {
-    updateManagedHooks(paths.hooksPath, undefined, false);
     const disabledState = {
       ...state,
       enabled: false,
       disabledAt: new Date().toISOString(),
     };
     delete disabledState.installPending;
-    stage = "state-write";
     atomicWriteJson(paths.statePath, disabledState);
+    stage = "hooks-write";
+    updateManagedHooks(paths.hooksPath, undefined, false);
   } catch (error) {
-    return failure("disable_failed", paths, error, "status", stage);
+    return failure("disable_failed", paths, error, "disable", stage);
   }
   return {
     ok: true,
@@ -310,6 +311,7 @@ async function readCursorAdapterStatusUnlocked(paths, options) {
     integration: "hooks",
     installed,
     enabled,
+    state: { enabled: state.enabled === true, installPending },
     managed: true,
     current: installed && configured,
     changed: options.changed,
@@ -391,50 +393,10 @@ export function cursorHookCommand(
   nodePath = process.execPath,
   powershellPath = defaultWindowsPowerShellPath(),
 ) {
-  if (platform !== "win32") {
-    return `${posixShellLiteral(nodePath)} ${posixShellLiteral(runtimePath)} ${HOOK_MARKER}`;
-  }
-  // Encoding keeps quoted paths out of the outer shell command string.
-  // Forward the Hook payload through stdin without embedding it in the command.
-  const script = [
-    "$ErrorActionPreference='Stop'",
-    "$utf8=[Text.UTF8Encoding]::new($false)",
-    "[Console]::InputEncoding=$utf8",
-    "[Console]::OutputEncoding=$utf8",
-    "$payload=[Console]::In.ReadToEnd()",
-    "$start=[Diagnostics.ProcessStartInfo]::new()",
-    `$start.FileName=${powershellLiteral(nodePath)}`,
-    `$start.Arguments=${powershellLiteral(`"${runtimePath}" "${HOOK_MARKER}"`)}`,
-    "$start.UseShellExecute=$false",
-    "$start.CreateNoWindow=$true",
-    "$start.RedirectStandardInput=$true",
-    "$start.RedirectStandardOutput=$true",
-    "$start.RedirectStandardError=$true",
-    "$start.StandardOutputEncoding=$utf8",
-    "$start.StandardErrorEncoding=$utf8",
-    "$process=[Diagnostics.Process]::new()",
-    "$process.StartInfo=$start",
-    "[void]$process.Start()",
-    "$stdout=$process.StandardOutput.ReadToEndAsync()",
-    "$stderr=$process.StandardError.ReadToEndAsync()",
-    "$process.StandardInput.Write($payload)",
-    "$process.StandardInput.Close()",
-    "$process.WaitForExit()",
-    "[Console]::Out.Write($stdout.GetAwaiter().GetResult())",
-    "[Console]::Error.Write($stderr.GetAwaiter().GetResult())",
-    "exit $process.ExitCode",
-  ].join(";");
-  const encoded = Buffer.from(script, "utf16le").toString("base64");
-  return `${windowsExecutableToken(powershellPath)} -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand ${encoded}`;
+  return shellHookCommand(HOOK_MARKER, runtimePath, platform, nodePath, powershellPath);
 }
 
-export function defaultWindowsPowerShellPath(env = process.env) {
-  const systemRoot = stringOption(env.SystemRoot)
-    ?? stringOption(env.SYSTEMROOT)
-    ?? stringOption(env.WINDIR)
-    ?? "C:\\Windows";
-  return win32.join(systemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
-}
+export { defaultWindowsPowerShellPath };
 
 export function defaultCursorSkillSourcePath(adapterRoot = ADAPTER_ROOT) {
   const packaged = join(adapterRoot, "skills", "memorax-code");
@@ -519,7 +481,7 @@ function validateState(state, paths) {
     || !/^[a-f0-9]{64}$/.test(String(state.runtimeDigest ?? ""))
     || !/^[a-f0-9]{64}$/.test(String(state.skillDigest ?? ""))
     || typeof state.hookCommand !== "string"
-    || !managedHookCommand(state.hookCommand)) {
+    || !managedHookCommand(state.hookCommand, HOOK_MARKER)) {
     return { ok: false, reason: "state_paths_invalid", statePath: paths.statePath, failure: deploymentFailure(undefined, "state-read", { failureReason: "invalid_record" }) };
   }
   return undefined;
@@ -642,31 +604,7 @@ function hooksConfigured(manifest, expectedCommand) {
 
 function isManagedHook(hook) {
   return isRecord(hook) && (hook.type === undefined || hook.type === "command")
-    && typeof hook.command === "string" && managedHookCommand(hook.command);
-}
-
-function managedHookCommand(command) {
-  if (command.includes(HOOK_MARKER)) return true;
-  const encoded = /(?:^|\s)-EncodedCommand\s+([A-Za-z0-9+/]+={0,2})\s*$/.exec(command)?.[1];
-  if (!encoded || encoded.length % 4 !== 0) return false;
-  try {
-    return Buffer.from(encoded, "base64").toString("utf16le").includes(HOOK_MARKER);
-  } catch {
-    return false;
-  }
-}
-
-function powershellLiteral(value) {
-  return `'${String(value).replaceAll("'", "''")}'`;
-}
-
-function posixShellLiteral(value) {
-  return `'${String(value).replaceAll("'", "'\\''")}'`;
-}
-
-function windowsExecutableToken(path) {
-  const normalized = String(path).replaceAll("\\", "/");
-  return /^[A-Za-z]:\/[^\s"]+$/.test(normalized) ? normalized : "powershell.exe";
+    && typeof hook.command === "string" && managedHookCommand(hook.command, HOOK_MARKER);
 }
 
 function materializeDirectory(source, destination, memoraxCodeCommand, memoraxCodeHome) {

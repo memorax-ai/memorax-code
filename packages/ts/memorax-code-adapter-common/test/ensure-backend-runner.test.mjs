@@ -15,43 +15,58 @@ test("ensure-backend process ceiling leaves room for lifecycle lock wait and rec
   assert.equal(DEFAULT_ENSURE_BACKEND_START_TIMEOUT_MS, 90000);
 });
 
-test("shared Backend recovery passes caller-supplied internal environment", async (t) => {
-  const root = await mkdtemp(join(tmpdir(), "memorax-code-ensure-runner-"));
+test("Hook recovery keeps a removed managed command ineligible for the current attempt", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "memorax-managed-command-"));
   t.after(() => rm(root, { recursive: true, force: true }));
-  const memoraxCodeHome = join(root, "memorax-code-home");
-  await mkdir(memoraxCodeHome, { recursive: true });
-  const recordPath = join(root, "recovery.json");
-  const command = join(root, "recovery-memorax-code.mjs");
+  const command = join(root, "managed.mjs");
+  await writeFile(join(root, ".memorax-code-package.json"), JSON.stringify({ version: 2, memoraxCodeCommand: command }));
+  t.mock.method(globalThis, "fetch", async () => {
+    await writeFile(command, "", { mode: 0o644 });
+    return new Response(null, { status: 503 });
+  });
+  let starts = 0;
+  const options = {
+    pluginRoot: `  ${root}  `,
+    platform: "win32",
+    backendConnection: { url: "http://127.0.0.1:9", source: "environment" },
+    resolveHomes: () => ({ memoraxCodeHome: root }),
+    buildStartArgs: () => { starts += 1; return ["start"]; },
+  };
+  await ensureBackendAvailable(options);
+  assert.equal(starts, 0);
+  await ensureBackendAvailable(options);
+  assert.equal(starts, 1);
+});
+
+test("shared recovery maps lifecycle and wire identities and preserves the DSH revision protocol", async (t) => {
+  const home = await mkdtemp(join(tmpdir(), "memorax-code-ensure-runner-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  t.mock.method(globalThis, "fetch", async () => new Response(null, { status: 503 }));
+  const recordPath = join(home, "recovery.json");
+  const command = join(home, "recovery.mjs");
   await writeFile(command, [
     'import { writeFileSync } from "node:fs";',
-    'writeFileSync(process.env.MEMORAX_CODE_TEST_RECORD_PATH, JSON.stringify({',
-    '  marker: process.env.MEMORAX_CODE_DSH_ADAPTER_RECOVERY,',
+    'writeFileSync(process.env.TEST_RECORD_PATH, JSON.stringify({',
+    '  client: process.env.MEMORAX_CODE_HOOK_RECOVERY_CLIENT,',
+    '  dsh: process.env.MEMORAX_CODE_DSH_ADAPTER_RECOVERY,',
     '  revision: process.env.MEMORAX_CODE_DSH_ADAPTER_EXPECTED_REVISION,',
     '}));',
   ].join("\n"));
-
-  await ensureBackendAvailable({
-    backendConnection: {
-      memoraxCodeHome,
-      url: "http://127.0.0.1:9",
-      source: "environment",
-    },
-    healthTimeoutValue: "50",
-    memoraxCodeCommand: command,
-    nodePath: process.execPath,
-    resolveHomes: () => ({ memoraxCodeHome }),
-    buildStartArgs: () => ["start"],
-    recoveryEnv: {
-      MEMORAX_CODE_TEST_RECORD_PATH: recordPath,
-      MEMORAX_CODE_DSH_ADAPTER_RECOVERY: "1",
-      MEMORAX_CODE_DSH_ADAPTER_EXPECTED_REVISION: "revision-1",
-    },
-  });
-
-  assert.deepEqual(JSON.parse(await readFile(recordPath, "utf8")), {
-    marker: "1",
-    revision: "revision-1",
-  });
+  const dshEnv = { MEMORAX_CODE_DSH_ADAPTER_RECOVERY: "1", MEMORAX_CODE_DSH_ADAPTER_EXPECTED_REVISION: "revision-1" };
+  for (const [client, expected, extra] of [
+    ["claude-code", { client: "claude" }], ["claude", { client: "claude" }],
+    ...["codex", "codebuddy", "workbuddy", "opencode", "cursor", "trae", "qoder"].map(id => [id, { client: id }]),
+    [undefined, {}], ["unrecognized", { client: "unknown" }],
+    ["dsh", { dsh: "1", revision: "revision-1" }, dshEnv], [undefined, { dsh: "1", revision: "revision-1" }, dshEnv],
+  ]) {
+    await ensureBackendAvailable({
+      client, memoraxCodeCommand: command, resolveHomes: () => ({ memoraxCodeHome: home }),
+      backendConnection: { url: "http://127.0.0.1:9", source: "environment" },
+      buildStartArgs: () => ["start"],
+      recoveryEnv: { TEST_RECORD_PATH: recordPath, ...extra },
+    });
+    assert.deepEqual(JSON.parse(await readFile(recordPath, "utf8")), expected, client);
+  }
 });
 
 test("concurrent client Hooks share one recovery and refresh its rotated connection token", async (t) => {

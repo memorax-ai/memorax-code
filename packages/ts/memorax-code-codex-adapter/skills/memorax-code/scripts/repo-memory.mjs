@@ -73,5 +73,5 @@ function packageMetadata() {
 
 function packageValue(name) {
   return metadata.map((record) => record?.[name])
-    .find((value) => typeof value === "string" && value.trim())?.trim();
+    .find((value) => typeof value === "string" && value.trim());
 }

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, open, readFile, readdir, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { test } from "node:test";
@@ -8,6 +8,7 @@ import { createBackendServer } from "../../dist/server.js";
 import { createBackendState } from "../../dist/app/state.js";
 import {
   claudeTracePaths,
+  clientTracePaths,
   codexTraceConfigFromEnv,
   dshTracePaths,
   sanitizeTracePathSegment,
@@ -19,7 +20,9 @@ import {
 import {
   markCurrentCodexTurnOutcome,
   readCurrentCodexTurn,
+  readCurrentTraceTurn,
   readOpenCodexTurn,
+  readOpenTraceTurn,
   recordCodexTraceEvent,
   pruneExpiredCodexTraceSessions,
   writeCurrentCodexTurn,
@@ -516,6 +519,7 @@ test("current turn bridge remains available with tracing disabled and respects s
       now: () => new Date("2026-07-09T00:29:00.000Z"),
     });
     assert.equal(fresh.ok, true);
+    assert.equal(fresh.source, "global");
     assert.equal(fresh.traceContext.sessionId, "session-current");
     assert.equal(fresh.traceContext.contextOrigin, "current-turn-file");
 
@@ -523,7 +527,7 @@ test("current turn bridge remains available with tracing disabled and respects s
       memoraxCodeHome: root,
       now: () => new Date("2026-07-09T00:31:00.000Z"),
     });
-    assert.deepEqual(stale, { ok: false, reason: "stale" });
+    assert.deepEqual(stale, { ok: false, reason: "stale", source: "global" });
 
     const staleForTraceReconciliation = await readCurrentCodexTurn({
       memoraxCodeHome: root,
@@ -531,6 +535,7 @@ test("current turn bridge remains available with tracing disabled and respects s
       now: () => new Date("2026-07-10T00:00:00.000Z"),
     });
     assert.equal(staleForTraceReconciliation.ok, true);
+    assert.equal(staleForTraceReconciliation.source, "global");
     assert.equal(staleForTraceReconciliation.traceContext.turnId, "turn-current");
 
     await writeFile(tracePaths(root).currentTurnPath, JSON.stringify({
@@ -540,7 +545,7 @@ test("current turn bridge remains available with tracing disabled and respects s
         session_id: "session-invalid-current",
       },
     }), "utf8");
-    assert.deepEqual(await readCurrentCodexTurn({ memoraxCodeHome: root }), { ok: false, reason: "invalid" });
+    assert.deepEqual(await readCurrentCodexTurn({ memoraxCodeHome: root }), { ok: false, reason: "invalid", source: "global" });
 
     await writeFile(tracePaths(root).currentTurnPath, JSON.stringify({
       schema_version: "1",
@@ -550,7 +555,7 @@ test("current turn bridge remains available with tracing disabled and respects s
         captured_at: "2026-07-09T00:00:00.000Z",
       },
     }), "utf8");
-    assert.deepEqual(await readCurrentCodexTurn({ memoraxCodeHome: root }), { ok: false, reason: "invalid" });
+    assert.deepEqual(await readCurrentCodexTurn({ memoraxCodeHome: root }), { ok: false, reason: "invalid", source: "global" });
   } finally {
     await rm(root, { recursive: true, force: true });
   }
@@ -583,6 +588,7 @@ test("current turn bridge reads session-scoped turns before global current turn"
     });
 
     assert.equal(sessionA.ok, true);
+    assert.equal(sessionA.source, "session");
     assert.equal(sessionA.traceContext.sessionId, "session-a");
     assert.equal(sessionA.traceContext.turnId, "turn-a");
 
@@ -592,7 +598,7 @@ test("current turn bridge reads session-scoped turns before global current turn"
       now: () => new Date("2026-07-09T00:02:00.000Z"),
     });
 
-    assert.deepEqual(missing, { ok: false, reason: "session_mismatch" });
+    assert.deepEqual(missing, { ok: false, reason: "session_mismatch", source: "global" });
 
     await writeFile(tracePaths(root).sessionCurrentTurnPath("session-a"), JSON.stringify({
       schema_version: "1",
@@ -612,9 +618,151 @@ test("current turn bridge reads session-scoped turns before global current turn"
       now: () => new Date("2026-07-09T00:03:00.000Z"),
     });
 
-    assert.deepEqual(mismatched, { ok: false, reason: "session_mismatch" });
+    assert.deepEqual(mismatched, { ok: false, reason: "session_mismatch", source: "session" });
+
+    await rm(tracePaths(root).sessionCurrentTurnPath("session-b"));
+    for (const read of [readCurrentTraceTurn, readOpenTraceTurn]) {
+      const global = await read({
+        client: "codex",
+        memoraxCodeHome: root,
+        expectedSessionId: "session-b",
+        now: () => new Date("2026-07-09T00:02:00.000Z"),
+      });
+      assert.equal(global.ok, true);
+      assert.equal(global.source, "global");
+      assert.equal(global.traceContext.turnId, "turn-b");
+    }
   } finally {
     await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("current turn readers report failures at their source and stop at an existing session record", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "memorax-code-current-turn-read-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const sessionId = "fixture-session";
+  const now = () => new Date("2026-07-09T01:00:00.000Z");
+  const staleTime = "2026-07-09T00:00:00.000Z";
+  const trace = { client: "codex", session_id: sessionId, turn_id: "fixture-turn", captured_at: now().toISOString() };
+  const record = (fields = {}, turnState = "open") =>
+    JSON.stringify({ schema_version: "1", turn_state: turnState, trace: { ...trace, ...fields } });
+  const cases = [
+    ["truncated JSON", "corrupt_json", "{"],
+    ["directory", "unreadable"],
+    ["invalid schema", "invalid", "{}"],
+    ["invalid timestamp", "invalid", record({ captured_at: "invalid" })],
+    ["wrong client", "invalid", record({ client: "claude" })],
+    ["numeric cwd", "invalid", record({ cwd: 2 })],
+    ["blank cwd", "invalid", record({ cwd: " " })],
+    ["relative cwd", "invalid", record({ cwd: "." })],
+    ["relative nested cwd", "invalid", record({ cwd: "sub/dir" })],
+    ["leading space in cwd", "invalid", record({ cwd: `  ${root}` })],
+    ["NUL in cwd", "invalid", record({ cwd: `${root}\0tail` })],
+    ["numeric workspace kind", "invalid", record({ workspace_kind: 2 })],
+    ["numeric legacy workspace kind", "invalid", record({ workspaceKind: 2 })],
+    ["numeric turn ID", "invalid", record({ turn_id: 2 })],
+    ["numeric legacy turn ID", "invalid", record({ turn_id: undefined, turnId: 2 })],
+    ["conflicting session aliases", "invalid", record({ sessionId: "other-fixture" })],
+    ["conflicting turn aliases", "invalid", record({ turnId: "other-turn" })],
+    ["conflicting workspace aliases", "invalid", record({ workspace_kind: "project", workspaceKind: "projectless" })],
+    ["conflicting timestamp aliases", "invalid", record({ capturedAt: staleTime })],
+    ["invalid state on an old record", "invalid", record({ captured_at: staleTime }, "unknown")],
+    ["wrong session", "session_mismatch", record({ session_id: "other-fixture" })],
+    ["wrong session on an old record", "session_mismatch", record({ session_id: "other-fixture", captured_at: staleTime })],
+    ["expired", "stale", record({ captured_at: staleTime })],
+  ];
+  for (const source of ["session", "global"]) {
+    const sourceCases = source === "global" ? [...cases, ["missing", "missing"]] : cases;
+    for (const [name, reason, content] of sourceCases) {
+      await t.test(`${source} ${name}`, async () => {
+        const home = join(root, source, name);
+        const paths = tracePaths(home);
+        const path = source === "session" ? paths.sessionCurrentTurnPath(sessionId) : paths.currentTurnPath;
+        await mkdir(dirname(path), { recursive: true });
+        if (source === "session") await writeFile(paths.currentTurnPath, record({ turn_id: "global-fixture" }));
+        if (reason === "unreadable") await mkdir(path);
+        if (content !== undefined) await writeFile(path, content);
+        for (const read of [readCurrentTraceTurn, readOpenTraceTurn]) {
+          const options = { client: "codex", memoraxCodeHome: home, expectedSessionId: sessionId, now };
+          assert.deepEqual(await read(options), { ok: false, reason, source }, read.name);
+          if (reason === "stale") {
+            const allowed = await read({ ...options, allowStale: true });
+            assert.equal(allowed.ok, true);
+            assert.equal(allowed.source, source);
+            assert.equal(allowed.traceContext.turnId, "fixture-turn");
+          }
+        }
+      });
+    }
+  }
+});
+
+test("current turn readers preserve legacy and optional fields and native workspace paths", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "memorax-code-current-turn-fields-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const sessionId = "fixture-session";
+  const capturedAt = "2026-07-09T01:00:00.000Z";
+  const cwd = join(root, "workspace ");
+  await mkdir(cwd);
+  for (const [client, fields, turnId, workspaceKind, expectedCwd] of [
+    ["codex", {}, undefined, undefined, undefined],
+    ["codex", { turnId: "legacy-turn", workspaceKind: "projectless" }, "legacy-turn", "projectless", undefined],
+    ["cursor", { cwd, turn_id: "fixture-turn" }, "fixture-turn", undefined, cwd],
+    ["qoder", { cwd, turn_id: "fixture-turn" }, "fixture-turn", undefined, cwd],
+  ]) {
+    const paths = clientTracePaths(client, root);
+    await mkdir(paths.sessionDir(sessionId), { recursive: true });
+    await writeFile(paths.sessionCurrentTurnPath(sessionId), JSON.stringify({
+      schema_version: "1", turn_state: "open", trace: { client, sessionId, capturedAt, ...fields },
+    }));
+    const current = await readCurrentTraceTurn({ client, memoraxCodeHome: root, expectedSessionId: sessionId, now: () => new Date(capturedAt) });
+    assert.equal(current.ok, true);
+    assert.equal(current.source, "session");
+    assert.equal(current.traceContext.turnId, turnId);
+    assert.equal(current.traceContext.workspaceKind, workspaceKind);
+    assert.equal(current.traceContext.cwd, expectedCwd);
+  }
+});
+
+test("global and session current turns publish complete replacements during concurrent reads", async (t) => {
+  const home = await mkdtemp(join(tmpdir(), "memorax-code-current-turn-publish-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const sessionId = "publication-session";
+  const options = { memoraxCodeHome: home };
+  const contexts = ["initial", "first", "second"].map((id) => traceContextFromHookBody({
+    session_id: sessionId, turn_id: id, request_id: `request-${id}`,
+  }));
+  await writeCurrentCodexTurn(contexts[0], options);
+  const paths = tracePaths(home);
+  const files = [paths.currentTurnPath, paths.sessionCurrentTurnPath(sessionId)];
+  const original = await Promise.all(files.map((file) => readFile(file, "utf8")));
+  const handles = await Promise.all(files.map((file) => open(file, "r")));
+  async function update() {
+    assert.deepEqual(await markCurrentCodexTurnOutcome(contexts[0], "completed", options), { updated: true });
+    for (let i = 0; i < 32; i += 1) {
+      const context = contexts[1 + i % 2];
+      assert.deepEqual(await writeCurrentCodexTurn(context, options), { written: true });
+      assert.deepEqual(await markCurrentCodexTurnOutcome(context, "completed", options), { updated: true });
+    }
+    assert.deepEqual(await markCurrentCodexTurnOutcome(contexts[0], "interrupted", options),
+      { updated: false, reason: "not_current_turn" });
+  }
+  async function read(source) {
+    for (let i = 0; i < 96; i += 1) {
+      const current = await readCurrentTraceTurn({ ...options, client: "codex", expectedSessionId: source === "session" ? sessionId : undefined });
+      assert.equal(current.ok, true, JSON.stringify(current));
+      assert.equal(current.source, source);
+      const { turnId, requestId } = current.traceContext;
+      assert.ok(contexts.some((context) => context.turnId === turnId && context.requestId === requestId));
+    }
+  }
+  try {
+    const results = await Promise.allSettled([update(), read("global"), read("session")]);
+    for (const result of results) if (result.status === "rejected") throw result.reason;
+    // Readers that opened before a terminal or open publication retain the original bytes.
+    assert.deepEqual(await Promise.all(handles.map((handle) => handle.readFile("utf8"))), original);
+  } finally {
+    await Promise.all(handles.map((handle) => handle.close()));
   }
 });
 
@@ -635,29 +783,27 @@ test("current turn bridge preserves recent context after closing rollout reconci
     const openScoped = JSON.parse(await readFile(paths.sessionCurrentTurnPath("session-state"), "utf8"));
     assert.equal(openGlobal.turn_state, "open");
     assert.equal(openScoped.turn_state, "open");
-    assert.equal((await readOpenCodexTurn({
+    const open = await readOpenCodexTurn({
       memoraxCodeHome: root,
       expectedSessionId: "session-state",
       now: () => new Date("2026-07-09T00:01:00.000Z"),
-    })).ok, true);
+    });
+    assert.equal(open.ok, true);
+    assert.equal(open.source, "session");
 
     await writeFile(join(root, "config.toml"), "[trace.codex]\nenabled = false\n", "utf8");
     assert.deepEqual(await markCurrentCodexTurnOutcome(context, "completed", {
       memoraxCodeHome: root,
     }), { updated: true });
 
-    const recent = await readCurrentCodexTurn({
-      memoraxCodeHome: root,
-      expectedSessionId: "session-state",
-      now: () => new Date("2026-07-09T00:06:00.000Z"),
-    });
-    assert.equal(recent.ok, true);
-    assert.equal(recent.traceContext.turnId, "turn-state");
-    assert.deepEqual(await readOpenCodexTurn({
-      memoraxCodeHome: root,
-      expectedSessionId: "session-state",
-      now: () => new Date("2026-07-09T00:06:00.000Z"),
-    }), { ok: false, reason: "closed", outcome: "completed" });
+    for (const [expectedSessionId, source] of [["session-state", "session"], [undefined, "global"]]) {
+      const options = { memoraxCodeHome: root, expectedSessionId, now: () => new Date("2026-07-09T00:06:00.000Z") };
+      const recent = await readCurrentCodexTurn(options);
+      assert.equal(recent.ok, true);
+      assert.equal(recent.source, source);
+      assert.equal(recent.traceContext.turnId, "turn-state");
+      assert.deepEqual(await readOpenCodexTurn(options), { ok: false, reason: "closed", outcome: "completed", source });
+    }
 
     const closedGlobal = JSON.parse(await readFile(paths.currentTurnPath, "utf8"));
     const closedScoped = JSON.parse(await readFile(paths.sessionCurrentTurnPath("session-state"), "utf8"));

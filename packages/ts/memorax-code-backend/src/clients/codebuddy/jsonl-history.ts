@@ -3,7 +3,8 @@ import { parseNativeMessageTimestamp } from "../../shared/message-time.js";
 import { codingEventText, codingToolOutputText, type CodingSessionNativeSource, type CodingSessionSourceTurn, type ResponseItem } from "../../coding-sessions/coding-turn.js";
 import type { NativeCodingSessionTurnRef } from "../../coding-sessions/contracts.js";
 import { readNativeTranscriptSnapshot } from "../../shared/native-transcript-snapshot.js";
-import { codeBuddyPromptDigest, parseCodeBuddyTurnId } from "./turn-id.js";
+import type { TraceTurnActivity } from "../../trace/store.js";
+import { parseSyntheticTurnId, promptTurnDigest } from "../../../../memorax-code-adapter-common/src/hooks/synthetic-turn-id.mjs";
 
 export type CodeBuddyHistoryRecord = Readonly<Record<string, unknown>>;
 export type CodeBuddyTurn = Readonly<{
@@ -18,7 +19,7 @@ export type CodeBuddyTurn = Readonly<{
   items?: readonly ResponseItem[];
   source?: CodingSessionNativeSource;
 }>;
-export type CodeBuddyActivity = Readonly<{ kind: "tool"; name: string; input?: string; output?: string }>;
+export type CodeBuddyActivity = Extract<TraceTurnActivity, { kind: "tool" }>;
 export type CodeBuddyTurnFailureReason =
   | "transcript_unavailable" | "malformed_transcript" | "turn_not_found"
   | "user_prompt_missing" | "assistant_message_missing" | "turn_ambiguous"
@@ -152,7 +153,7 @@ function selectCodeBuddyTurnBranch(
   ok: false;
   reason: "malformed_transcript" | "turn_not_found" | "user_prompt_missing" | "turn_ambiguous";
 } {
-  const identity = parseCodeBuddyTurnId(input);
+  const identity = parseSyntheticTurnId("boundary", input.sessionId, input.turnId);
   if (!identity) return { ok: false, reason: "turn_not_found" };
   const parsed = parseJsonLines(text, input.captureCodingItems);
   if (!parsed) return { ok: false, reason: "malformed_transcript" };
@@ -168,11 +169,11 @@ function selectCodeBuddyTurnBranch(
     )).length === 1;
     return Boolean(
       prompt
-      && (record[RECORD_OFFSET] ?? Number.MAX_SAFE_INTEGER) >= identity.boundary
-      && (codeBuddyPromptDigest(prompt) === identity.promptDigest
+      && (record[RECORD_OFFSET] ?? Number.MAX_SAFE_INTEGER) >= identity.position
+      && (promptTurnDigest(prompt) === identity.promptDigest
         || (((input.client ?? "codebuddy") === "codebuddy" || input.client === "workbuddy")
           && singleInputText
-          && codeBuddyPromptDigest(prompt.replace(/\r\n|\r|\n/g, "")) === identity.promptDigest)),
+          && promptTurnDigest(prompt.replace(/\r\n|\r|\n/g, "")) === identity.promptDigest)),
     );
   });
   if (candidates.length === 0) return { ok: false, reason: "user_prompt_missing" };

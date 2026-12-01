@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { appendFileSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const [repo, finalMessagePath, memoryRoot = repo] = process.argv.slice(2);
@@ -28,7 +28,7 @@ switch (behavior) {
     execFileSync("git", ["commit", "-m", "change during memory build"], { cwd: repo });
     break;
   case "break-git":
-    rmSync(join(repo, ".git", "HEAD"));
+    writeFileSync(join(repo, ".git", "HEAD"), "ref: refs/heads/missing-fixture-commit\n");
     break;
   case "invalid-profile":
     writeFileSync(join(memoryRoot, ".repo_memory/PROFILE.md"), "invalid profile\n");

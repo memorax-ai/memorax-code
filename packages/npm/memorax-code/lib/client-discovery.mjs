@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { parse } from "smol-toml";
 import { cursorInstallationDetected } from "./memorax-code-cursor-adapter/src/adapter-paths.mjs";
 import { qoderInstallationDetected } from "./memorax-code-qoder-adapter/src/adapter-paths.mjs";
+import { antigravityInstallationDetected } from "./memorax-code-antigravity-adapter/src/adapter-paths.mjs";
 import { traeInstallationDetected } from "./memorax-code-trae-adapter/src/adapter-paths.mjs";
 import { resolveClaudeCommand } from "./resolve-claude-command.mjs";
 import { resolveCodeBuddyCommand, resolveWorkBuddyCommand } from "./resolve-codebuddy-command.mjs";
@@ -23,6 +24,7 @@ const CLIENT_DETECTORS = {
   trae: (env) => traeInstallationDetected({ env }),
   cursor: (env) => cursorInstallationDetected({ env }),
   qoder: (env) => qoderInstallationDetected({ env }),
+  antigravity: (env) => antigravityInstallationDetected({ env }),
 };
 const SETUP_CLIENTS = Object.keys(CLIENT_DETECTORS);
 

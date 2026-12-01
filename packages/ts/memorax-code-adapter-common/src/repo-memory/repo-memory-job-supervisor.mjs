@@ -381,55 +381,55 @@ function startRepoMemoryJob(request, runtime) {
     state.status = "started";
     atomicWriteJson(jobPath, state);
 
-    let logFd;
     let child;
+    failureReason = "worker_start_failed";
     try {
-      logFd = openSync(outputLogPath, "a");
-      child = spawn(workerCommand[0], workerCommand.slice(1), {
-        cwd: repo,
-        detached: true,
-        env: repoMemoryJobWorkerEnv({ jobId, runId }, {
-          ...process.env,
-          MEMORAX_CODE_HOME: memoraxCodeHome,
-        }),
-        stdio: ["ignore", logFd, logFd],
+      const logFd = openSync(outputLogPath, "a");
+      try {
+        child = spawn(workerCommand[0], workerCommand.slice(1), {
+          cwd: repo,
+          detached: true,
+          env: repoMemoryJobWorkerEnv({ jobId, runId }, {
+            ...process.env,
+            MEMORAX_CODE_HOME: memoraxCodeHome,
+          }),
+          stdio: ["ignore", logFd, logFd],
+        });
+      } finally {
+        closeSync(logFd);
+      }
+      if (!Number.isInteger(child?.pid) || child.pid <= 0) {
+        child?.on?.("error", () => {});
+        throw new Error("failed to start repo memory job supervisor");
+      }
+      state.pid = child.pid;
+      state.workerPid = child.pid;
+      atomicWriteJson(jobPath, state);
+      failureReason = "startup_ownership_lost";
+      assertRepoMemoryStartupLockOwned(startupLock);
+      failureReason = "worker_start_failed";
+      writeRepoMemoryJobMarker({
+        memoraxCodeHome,
+        marker: {
+          version: 1,
+          repo,
+          repoKey: markerPathForRepo(memoraxCodeHome, repo).repoKey,
+          mode,
+          jobId,
+          jobPath,
+          outputLogPath,
+          finalMessagePath,
+          pid: child.pid,
+          runner: runtime.runner,
+          runId,
+          startedAt: state.startedAt,
+        },
       });
-    } finally {
-      if (logFd !== undefined) closeSync(logFd);
+      waitForWorkerInitialization(child, jobPath);
+    } catch (error) {
+      failWorkerInitialization({ child, memoraxCodeHome, jobPath, state, lock: startupLock }, failureReason, error);
+      throw error;
     }
-    if (!Number.isInteger(child?.pid) || child.pid <= 0) {
-      child?.on?.("error", () => {});
-      throw new Error("failed to start repo memory job supervisor");
-    }
-    state.pid = child.pid;
-    state.workerPid = child.pid;
-    atomicWriteJson(jobPath, state);
-    writeRepoMemoryJobMarker({
-      memoraxCodeHome,
-      marker: {
-        version: 1,
-        repo,
-        repoKey: markerPathForRepo(memoraxCodeHome, repo).repoKey,
-        mode,
-        jobId,
-        jobPath,
-        outputLogPath,
-        finalMessagePath,
-        pid: child.pid,
-        runner: runtime.runner,
-        runId,
-        startedAt: state.startedAt,
-      },
-    });
-    waitForWorkerInitialization({
-      child,
-      memoraxCodeHome,
-      jobPath,
-      repo,
-      state,
-      jobId,
-      runId,
-    });
     child.unref();
     return {
       ok: true,
@@ -448,47 +448,36 @@ function startRepoMemoryJob(request, runtime) {
   }
 }
 
-function waitForWorkerInitialization(input) {
+function waitForWorkerInitialization(child, jobPath) {
   const deadline = Date.now() + 3000;
-  let lastState = input.state;
   for (;;) {
     try {
-      lastState = JSON.parse(readFileSync(input.jobPath, "utf8"));
+      const state = JSON.parse(readFileSync(jobPath, "utf8"));
+      if (state.status === "running" || state.status === "succeeded" || state.status === "failed") return;
     } catch {
       // Retry transient read failures within the same startup deadline.
     }
-    if (lastState.status === "running" || lastState.status === "succeeded" || lastState.status === "failed") return;
-
-    if (!pidIsRunning(input.child.pid)) {
-      failWorkerInitialization(input, lastState, "repo memory job supervisor exited during startup");
-    }
-    if (Date.now() >= deadline) {
-      try {
-        process.kill(input.child.pid, "SIGTERM");
-      } catch {
-        // The worker may have exited between the liveness check and cleanup.
-      }
-      failWorkerInitialization(input, lastState, "timed out waiting for repo memory job supervisor startup");
-    }
+    if (!pidIsRunning(child.pid)) throw new Error("repo memory job supervisor exited during startup");
+    if (Date.now() >= deadline) throw new Error("timed out waiting for repo memory job supervisor startup");
     sleep(25);
   }
 }
 
-function failWorkerInitialization(input, state, message) {
-  atomicWriteJson(input.jobPath, {
-    ...state,
-    status: "failed",
-    finishedAt: new Date().toISOString(),
-    failureReason: "worker_start_failed",
-    error: message,
-  });
-  removeRepoMemoryJobMarkerIfOwned({
-    memoraxCodeHome: input.memoraxCodeHome,
-    repoRealpath: input.repo,
-    jobId: input.jobId,
-    runId: input.runId,
-  });
-  throw new Error(message);
+function failWorkerInitialization(input, failureReason, error) {
+  const { child, memoraxCodeHome, jobPath, state, lock } = input;
+  try {
+    atomicWriteJson(jobPath, {
+      ...state, status: "failed", finishedAt: new Date().toISOString(), failureReason,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  } finally {
+    try { child?.kill("SIGTERM"); } catch { /* The worker may have already exited. */ }
+    try {
+      if (state.sharedSnapshot) rmSync(sharedSnapshotRoot(jobPath), { recursive: true, force: true });
+    } finally {
+      removeRepoMemoryJobMarkerIfOwned({ memoraxCodeHome, repoRealpath: state.repo, jobId: state.jobId, runId: state.runId, lock });
+    }
+  }
 }
 
 function pidIsRunning(pid) {

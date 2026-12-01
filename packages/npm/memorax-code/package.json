@@ -1,7 +1,7 @@
 {
   "name": "@memorax/memorax-code",
-  "version": "0.1.23",
-  "description": "Persistent coding memory for Codex, Claude Code, CodeBuddy/WorkBuddy, DeepSeek Harness, OpenCode, Trae, Cursor, and Qoder.",
+  "version": "0.1.24",
+  "description": "Persistent coding memory for Codex, Claude Code, CodeBuddy/WorkBuddy, DeepSeek Harness, OpenCode, Trae, Cursor, Qoder, and Antigravity.",
   "license": "MIT",
   "type": "module",
   "memoraxCode": {
@@ -26,7 +26,8 @@
     "memory",
     "memorax",
     "cursor",
-    "qoder"
+    "qoder",
+    "antigravity"
   ],
   "bin": {
     "memorax-code": "bin/memorax-code.mjs",
@@ -38,7 +39,8 @@
     "memorax-code-codebuddy": "bin/memorax-code-codebuddy.mjs",
     "memorax-code-trae": "bin/memorax-code-trae.mjs",
     "memorax-code-cursor": "bin/memorax-code-cursor.mjs",
-    "memorax-code-qoder": "bin/memorax-code-qoder.mjs"
+    "memorax-code-qoder": "bin/memorax-code-qoder.mjs",
+    "memorax-code-antigravity": "bin/memorax-code-antigravity.mjs"
   },
   "files": [
     "bin",
@@ -54,6 +56,7 @@
     "smol-toml": "^1.8.0"
   },
   "scripts": {
+    "test": "node --test test/*.test.mjs",
     "preinstall": "node ./bin/memorax-code-npm-preinstall.mjs",
     "postinstall": "node ./bin/memorax-code-plugin-postinstall.mjs"
   }

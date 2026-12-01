@@ -22,6 +22,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseDshVersion } from "./dsh-version.mjs";
 import {
   buildDshCommand,
+  configuredMemoraxCodeHome,
   dshCommandEnvironment,
   inspectDshDesktopCommand,
   requireDshRuntimeAuthority,
@@ -68,60 +69,22 @@ const DSH_VERSION_TIMEOUT_MS = 10_000;
 const DEFAULT_COMMAND_TIMEOUT_MS = 120_000;
 const DEFAULT_LIFECYCLE_LOCK_TIMEOUT_MS = 600_000;
 const PACKAGE_METADATA_FILE = ".memorax-code-package.json";
-const PROFILE_BUNDLE_FILES = Object.freeze([
-  PACKAGE_METADATA_FILE,
-  "cordis.patch.yml",
-  "hooks/repo-memory-job.mjs",
-  "skills/memorax-code/SKILL.md",
-  "skills/memorax-code/agents/claude.yaml",
-  "skills/memorax-code/agents/openai.yaml",
-  "skills/memorax-code/defaults.json",
-  "skills/memorax-code/references/memorax-add.md",
-  "skills/memorax-code/references/memorax-search.md",
-  "skills/memorax-code/references/personal-read.md",
-  "skills/memorax-code/references/personal-write.md",
-  "skills/memorax-code/references/repo-build.md",
-  "skills/memorax-code/references/repo-read.md",
-  "skills/memorax-code/references/repo-templates.md",
-  "skills/memorax-code/references/repo-update.md",
-  "skills/memorax-code/references/work-memory.md",
-  "skills/memorax-code/scripts/repo-memory.mjs",
-  "skills/memorax-code/scripts/user-profile-memory.mjs",
-  "src/index.mjs",
-  "src/backend-client.mjs",
-  "src/dsh-message.mjs",
-  "src/dsh-version.mjs",
-  "src/reminder-cadence.mjs",
-  "src/http-client.mjs",
-  "src/personal-context-worker.mjs",
-  "src/personal-context.mjs",
-  "src/plugin.mjs",
-  "src/protocol.mjs",
-  "src/runtime-state.mjs",
-  "memorax-code-adapter-common/src/backend-command.mjs",
-  "memorax-code-adapter-common/src/backend-connection.mjs",
-  "memorax-code-adapter-common/src/config-utils.mjs",
-  "memorax-code-adapter-common/src/diagnostic-record.mjs",
-  "memorax-code-adapter-common/src/setup-completion.mjs",
-  "memorax-code-adapter-common/src/hooks/ensure-backend-runner.mjs",
-  "memorax-code-adapter-common/src/hooks/hook-diagnostics.mjs",
-  "memorax-code-adapter-common/src/hooks/memory-skill-reminder-policy.mjs",
-  "memorax-code-adapter-common/src/repo-memory/repo-memory-auto-build.mjs",
-  "memorax-code-adapter-common/src/repo-memory/repo-memory-job-artifacts.mjs",
-  "memorax-code-adapter-common/src/repo-memory/repo-memory-job-context.mjs",
-  "memorax-code-adapter-common/src/repo-memory/repo-memory-job-marker.mjs",
-  "memorax-code-adapter-common/src/repo-memory/repo-memory-job-supervisor.mjs",
-  "memorax-code-adapter-common/src/repo-memory/repo-memory-job-worker.mjs",
-  "memorax-code-adapter-common/src/repo-memory/repo-memory-repository.mjs",
-  "memorax-code-adapter-common/src/repo-memory/repo-memory-shared-bundle.mjs",
-  "memorax-code-adapter-common/src/personal-memory/procedure-memory-context.mjs",
-  "memorax-code-adapter-common/src/repo-memory/repo-memory-update-policy-evaluator.mjs",
-  "memorax-code-adapter-common/src/repo-memory/repo-memory-update-policy.mjs",
-  "memorax-code-adapter-common/src/personal-memory/user-profile-context.mjs",
-  "memorax-code-adapter-common/src/runtime-record.mjs",
-  "memorax-code-adapter-common/src/windows-directory-retry.mjs",
-  "memorax-code-adapter-common/src/windows-cli-invocation.mjs",
-]);
+const WINDOWS_DEVICE_NAME = /^(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[1-9\u00b9\u00b2\u00b3]) *(?:\.|$)/i;
+const PROFILE_BUNDLE_FILES = readProfileBundleFiles();
+
+function readProfileBundleFiles() {
+  const files = readJsonObject(join(ADAPTER_ROOT, "package.json"))?.files;
+  if (!Array.isArray(files) || !files.every(isSafeBundleFile)
+    || ![PACKAGE_METADATA_FILE, "cordis.patch.yml", "src/index.mjs"].every(file => files.includes(file))) {
+    throw new Error("MemoraX Code DSH adapter has an invalid runtime bundle file list");
+  }
+  return Object.freeze(files);
+}
+
+function isSafeBundleFile(file) {
+  return typeof file === "string" && !/[\\:*?"<>|\u0000-\u001f]/.test(file)
+    && file.split("/").every(part => part.length > 0 && !/[. ]$/.test(part) && !WINDOWS_DEVICE_NAME.test(part));
+}
 
 export function discoverDshProfiles(options = {}) {
   const paths = resolvePaths(options);
@@ -1082,7 +1045,7 @@ function resolvePaths(options) {
   const env = options.env ?? process.env;
   const homeDir = options.homeDir ?? nonEmpty(env.HOME) ?? nonEmpty(env.USERPROFILE) ?? homedir();
   const memoraxCodeHome = resolveHomePath(
-    options.memoraxCodeHome ?? nonEmpty(env.MEMORAX_CODE_HOME) ?? join(homeDir, ".memorax-code"),
+    configuredMemoraxCodeHome(options.memoraxCodeHome, env.MEMORAX_CODE_HOME) ?? join(homeDir, ".memorax-code"),
     homeDir,
   );
   const adapterRoot = resolve(options.adapterRoot ?? ADAPTER_ROOT);

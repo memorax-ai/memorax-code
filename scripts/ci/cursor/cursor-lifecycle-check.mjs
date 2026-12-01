@@ -19,7 +19,7 @@ import { cursorInterruptionPhases } from "./cursor-lifecycle-interruption.mjs";
 const fixtureKey = `sk_${"C".repeat(43)}`, fixtureUser = "cursor-lifecycle-saved-account";
 const searchMemory = "CURSOR_LIFECYCLE_SAVED_ACCOUNT_RESULT";
 const scripts = dirname(fileURLToPath(import.meta.url));
-const otherClients = ["codex", "claude", "opencode", "dsh", "codebuddy", "workbuddy", "trae"];
+const otherClients = ["codex", "claude", "opencode", "dsh", "codebuddy", "workbuddy", "trae", "antigravity"];
 function check(value, code) { if (!value) throw Object.assign(new Error(code), { testCode: code }); }
 async function exists(path) {
   try { await lstat(path); return true; } catch (error) { if (error.code === "ENOENT") return false; throw error; }
@@ -438,7 +438,7 @@ export function cursorLifecycleEnvironment({ root, home, stateHome, cursorHome, 
     npm_config_cache: join(root, "npm-cache"), npm_config_prefix: prefix, npm_config_registry: "https://registry.npmjs.org/",
     npm_config_userconfig: join(root, "user.npmrc"), npm_config_globalconfig: join(root, "global.npmrc"),
     npm_config_fetch_retries: "0", npm_config_fetch_timeout: "15000",
-    MEMORAX_CODE_HOME: stateHome, CURSOR_HOME: cursorHome, MEMORAX_CODE_NPM_EXEC_PATH: npmCli,
+    MEMORAX_CODE_HOME: stateHome, CURSOR_HOME: cursorHome, GEMINI_CLI_HOME: home, MEMORAX_CODE_NPM_EXEC_PATH: npmCli,
     MEMORAX_CODE_AUTO_UPDATE: "false", MEMORAX_CODE_INSTALL_WATCHDOG: "0",
     MEMORAX_CODE_BACKEND_HOST: "127.0.0.1", MEMORAX_CODE_BACKEND_PORT: String(port),
     MEMORAX_CODE_CURSOR_TRACE_ENABLED: "false", MEMORAX_CODE_SKIP_CODEX_PLUGIN_INSTALL: "1",

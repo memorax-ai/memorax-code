@@ -42,7 +42,7 @@ test("packaged Repo Memory launcher uses Skill then package home metadata withou
   const plugin = join(root, "lib", "memorax-code-codex-adapter");
   const skill = join(plugin, "skills", "memorax-code");
   copyLauncher(skill);
-  const skillHome = join(root, "skill memory");
+  const skillHome = join(root, "skill memory ");
   const pluginHome = join(root, "plugin memory");
   const explicitHome = join(root, "explicit memory");
   for (const scenario of [

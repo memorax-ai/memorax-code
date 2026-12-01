@@ -9,7 +9,7 @@ import { stagePackagedClientHookRuntime } from "../lib/client-hook-runtime.mjs";
 import { unsupportedNodeVersionMessage } from "../lib/node-version.mjs";
 import { installPackageUpdate, withPackageUpdateLock } from "../lib/package-update.mjs";
 import { reportUpdateFailure } from "../lib/update-diagnostics.mjs";
-import { ensureNpmPackageRuntimeEnv, runBackendEntrypoint } from "../lib/run-entrypoint.mjs";
+import { ensureNpmPackageRuntimeEnv, explicitClientSelection, runBackendEntrypoint } from "../lib/run-entrypoint.mjs";
 import { readSetupApiKey } from "../lib/setup-api-key-input.mjs";
 import { ensureWindowsNpmGlobalPath } from "../lib/windows-user-path.mjs";
 
@@ -94,13 +94,13 @@ function printCommand(command, args) {
 }
 
 async function runAccountCommand(args) {
-  if (args.includes("--help") || args.includes("-h")) {
-    printAccountHelp();
-    return 0;
-  }
   let memoraxCodeHome;
   try {
     memoraxCodeHome = requestedMemoraxCodeHome(args);
+    if (helpRequested(args)) {
+      printAccountHelp();
+      return 0;
+    }
     assertAccountArgs(args);
   } catch (error) {
     console.error(`memorax-code account: ${error instanceof Error ? error.message : String(error)}`);
@@ -132,10 +132,22 @@ async function runUpdateCommand(args) {
   let dryRun = false;
   let force = false;
   let requestedChannel;
-  let requestedHome;
+  let memoraxCodeHome;
+  try {
+    memoraxCodeHome = requestedMemoraxCodeHome(args);
+  } catch (error) {
+    console.error(`memorax-code update: ${error.message}`);
+    printUpdateHelp();
+    return 2;
+  }
 
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index];
+    if (arg === "--home") {
+      index += 1;
+      continue;
+    }
+    if (arg.startsWith("--home=")) continue;
     if (arg === "--automatic") {
       automatic = true;
     } else if (arg === "--recover") {
@@ -144,22 +156,6 @@ async function runUpdateCommand(args) {
       dryRun = true;
     } else if (arg === "--force") {
       force = true;
-    } else if (arg === "--home") {
-      const value = args[++index];
-      if (!value || value.startsWith("--")) {
-        console.error("memorax-code update: --home requires a directory");
-        printUpdateHelp();
-        return 2;
-      }
-      requestedHome = resolve(value);
-    } else if (arg.startsWith("--home=")) {
-      const value = arg.slice("--home=".length).trim();
-      if (!value) {
-        console.error("memorax-code update: --home requires a directory");
-        printUpdateHelp();
-        return 2;
-      }
-      requestedHome = resolve(value);
     } else if (arg === "--preview" || arg === "--latest") {
       const channel = arg.slice(2);
       if (requestedChannel && requestedChannel !== channel) {
@@ -183,7 +179,7 @@ async function runUpdateCommand(args) {
       console.error("memorax-code update: --recover cannot be combined with automatic, channel, force, or dry-run options");
       return 2;
     }
-    return await runUpdateRecoveryCommand(requestedHome ?? requestedMemoraxCodeHome([]));
+    return await runUpdateRecoveryCommand(memoraxCodeHome);
   }
 
   const pkg = readPackageJson();
@@ -194,7 +190,7 @@ async function runUpdateCommand(args) {
     }
     return await runAutomaticUpdateCommand({
       pkg,
-      memoraxCodeHome: requestedHome ?? requestedMemoraxCodeHome([]),
+      memoraxCodeHome,
     });
   }
 
@@ -208,7 +204,6 @@ async function runUpdateCommand(args) {
   }
 
   // npm lifecycle scripts change cwd; keep the caller's state root absolute.
-  const memoraxCodeHome = requestedHome ?? requestedMemoraxCodeHome([]);
   console.error(`memorax-code update: running ${["npm", ...npmArgs].join(" ")}`);
   let npmResult;
   let npmFailure;
@@ -294,15 +289,15 @@ async function runAutomaticUpdateCommand({ pkg, memoraxCodeHome }) {
 }
 
 async function runSetupCommand(args, { updateMode = false, reuseRestoredBackend = false } = {}) {
-  if (args.includes("--help") || args.includes("-h")) {
-    printSetupHelp();
-    return 0;
-  }
   let memoraxCodeHome;
   let setupMode;
   let apiKey;
   try {
     memoraxCodeHome = requestedMemoraxCodeHome(args);
+    if (helpRequested(args)) {
+      printSetupHelp();
+      return 0;
+    }
     setupMode = parseSetupMode(args);
     if (args.includes("--non-interactive")) apiKey = await readSetupApiKey();
   } catch (error) {
@@ -615,24 +610,30 @@ if (shouldStageClientHookRuntime(process.argv.slice(2))
 await runBackendEntrypoint(process.argv[2] === "user-profile" ? "user-profile.js" : "memorax-code.js");
 
 function shouldStageClientHookRuntime(args) {
-  if (args.includes("--help") || args.includes("-h")) return false;
-  return args[0] === "start" || args[0] === "restart";
+  if (args[0] !== "start" && args[0] !== "restart") return false;
+  if (helpRequested(args)) return false;
+  if (args.includes("--preserve-clients")) return true;
+  const clients = explicitClientSelection(args);
+  return clients === undefined || clients.has("codex") || clients.has("claude");
+}
+
+function helpRequested(args) {
+  return args.some((arg, index) => (arg === "--help" || arg === "-h") && args[index - 1] !== "--home");
 }
 
 function requestedMemoraxCodeHome(args) {
-  const inline = args.find((arg) => arg.startsWith("--home="));
-  if (inline) {
-    const value = inline.slice("--home=".length);
-    if (!value.trim()) throw new Error("--home requires a directory");
-    return resolve(value);
+  let firstSplit;
+  let firstInline;
+  for (const [index, arg] of args.entries()) {
+    if (arg !== "--home" && !arg.startsWith("--home=")) continue;
+    const split = arg === "--home";
+    const value = split ? args[index + 1] : arg.slice("--home=".length);
+    if (!value?.trim() || (split && value.startsWith("--"))) throw new Error("--home requires a directory");
+    if (split) firstSplit ??= value;
+    else firstInline ??= value;
   }
-  const index = args.indexOf("--home");
-  if (index >= 0) {
-    const value = args[index + 1];
-    if (!value || value.startsWith("--")) throw new Error("--home requires a directory");
-    return resolve(value);
-  }
-  return resolve(process.env.MEMORAX_CODE_HOME || join(homedir(), ".memorax-code"));
+  const envHome = process.env.MEMORAX_CODE_HOME;
+  return resolve(firstSplit ?? firstInline ?? (envHome?.trim() ? envHome : join(homedir(), ".memorax-code")));
 }
 
 function truthyEnv(value) {

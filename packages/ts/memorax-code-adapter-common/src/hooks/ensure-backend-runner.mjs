@@ -1,17 +1,20 @@
 import { spawn } from "node:child_process";
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { constants, existsSync, statSync } from "node:fs";
 import { basename, delimiter, isAbsolute, join } from "node:path";
 import {
   localBackendRecoveryArguments,
   resolveBackendConnection,
 } from "../backend-connection.mjs";
-import { withJsonFileLockAsync } from "../config-utils.mjs";
+import { readStdinJson, withJsonFileLockAsync } from "../config-utils.mjs";
+import { CLIENT_DESCRIPTORS } from "../clients/client-descriptors.mjs";
+import { commandPathAccessible, isCommandPath, readPackageMetadata, stringValue } from "../package-command.mjs";
 import { isRepoMemoryJobWorker } from "../repo-memory/repo-memory-job-context.mjs";
 import { recordHookFailure } from "./hook-diagnostics.mjs";
 
 export const DEFAULT_ENSURE_BACKEND_START_TIMEOUT_MS = 90000;
+export { stringValue };
 const MAX_CHILD_STDOUT_BYTES = 64 * 1024;
-const HOOK_INPUT_SYMBOL = Symbol.for("memorax-code.client-hook.input.v1");
+const REPORT_KEYS = new Map(CLIENT_DESCRIPTORS.map(({ id }) => [id, `${id}Adapter`]));
 
 export async function runEnsureBackendHook(options) {
   const input = await readStdinJson();
@@ -21,7 +24,7 @@ export async function runEnsureBackendHook(options) {
 export async function ensureBackendAvailable(options, input = {}) {
   if (isRepoMemoryJobWorker()) return;
   const homes = options.resolveHomes(input);
-  const metadata = packageMetadata(options.pluginRoot);
+  const metadata = readPackageMetadata(stringValue(options.pluginRoot));
   const command = memoraxCodeCommandInfo(
     options.memoraxCodeCommand,
     metadata,
@@ -64,7 +67,7 @@ export async function ensureBackendAvailable(options, input = {}) {
       if (recoveryArguments === undefined || deadline <= Date.now() || !memoraxCodeCommandAvailable(command.value)) return;
       // Client authority may have been revoked while health checks or this lock
       // were pending. A skipped recovery is not a successful process start.
-      if (options.shouldRecover && await options.shouldRecover() !== true) return;
+      if (options.shouldRecover && await options.shouldRecover({ homes, backendUrl: connection.url }) !== true) return;
       const remainingStartMs = deadline - Date.now();
       if (remainingStartMs <= 0) return;
       const result = await runMemoraxCode(
@@ -72,7 +75,7 @@ export async function ensureBackendAvailable(options, input = {}) {
         [...options.buildStartArgs(homes, recoveryArguments), "--preserve-clients", "--json"],
         remainingStartMs,
         options.nodePath,
-        recoveryEnvironment(options.recoveryEnv, metadata),
+        recoveryEnvironment(options.client, options.recoveryEnv, metadata),
       );
       if ((result.code !== 0 || result.signal) && !result.diagnosticRecorded) {
         const errorCode = result.timedOut ? "HOOK_BACKEND_START_TIMEOUT"
@@ -103,15 +106,11 @@ function refreshedBackendConnection(supplied, memoraxCodeHome) {
   });
 }
 
-export function stringValue(value) {
-  return typeof value === "string" && value.trim() ? value.trim() : undefined;
-}
-
 function ensureDisabled(value) {
   return ["0", "false", "no", "off", "disabled"].includes(String(value ?? "").trim().toLowerCase());
 }
 
-async function backendHealthy(connection, timeoutMs) {
+export async function backendHealthy(connection, timeoutMs) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -133,38 +132,24 @@ async function backendHealthy(connection, timeoutMs) {
 }
 
 function memoraxCodeCommandInfo(explicitCommand, metadata, platform = process.platform) {
-  const explicit = stringValue(explicitCommand);
-  if (explicit) return { value: explicit, removed: pathLooksRemoved(explicit) };
-  const command = stringValue(metadata?.memoraxCodeCommand);
-  if (command) return { value: command, removed: pathLooksRemoved(command) };
+  const command = stringValue(explicitCommand) ?? stringValue(metadata?.memoraxCodeCommand);
+  if (command) return { value: command, removed: !commandPathAccessible(command, constants.F_OK) };
   if (platform === "win32") return { value: undefined, removed: false };
   return { value: "memorax-code", removed: false };
 }
 
-function packageMetadata(pluginRoot) {
-  const root = stringValue(pluginRoot);
-  if (!root) return undefined;
-  const path = join(root, ".memorax-code-package.json");
-  if (!existsSync(path)) return undefined;
-  try {
-    const metadata = JSON.parse(readFileSync(path, "utf8"));
-    return metadata && typeof metadata === "object" && !Array.isArray(metadata)
-      ? metadata
-      : undefined;
-  } catch {
-    return undefined;
+function recoveryEnvironment(client, recoveryEnv, metadata) {
+  const env = { ...process.env, ...recoveryEnv };
+  delete env.MEMORAX_CODE_HOOK_RECOVERY_CLIENT;
+  if (client !== undefined && client !== "dsh" && env.MEMORAX_CODE_DSH_ADAPTER_RECOVERY !== "1") {
+    const descriptor = CLIENT_DESCRIPTORS.find(({ id, wireClientId }) => id === client || wireClientId === client);
+    env.MEMORAX_CODE_HOOK_RECOVERY_CLIENT = descriptor?.id ?? "unknown";
   }
-}
-
-function recoveryEnvironment(recoveryEnv, metadata) {
-  if (stringValue(recoveryEnv?.MEMORAX_CODE_NPM_EXEC_PATH)
-    || stringValue(process.env.MEMORAX_CODE_NPM_EXEC_PATH)) {
-    return recoveryEnv;
+  if (!stringValue(env.MEMORAX_CODE_NPM_EXEC_PATH)) {
+    const npmExecPath = metadataNpmExecPath(metadata);
+    if (npmExecPath) env.MEMORAX_CODE_NPM_EXEC_PATH = npmExecPath;
   }
-  const npmExecPath = metadataNpmExecPath(metadata);
-  return npmExecPath
-    ? { ...(recoveryEnv ?? {}), MEMORAX_CODE_NPM_EXEC_PATH: npmExecPath }
-    : recoveryEnv;
+  return env;
 }
 
 function metadataNpmExecPath(metadata) {
@@ -179,13 +164,9 @@ function metadataNpmExecPath(metadata) {
   }
 }
 
-function pathLooksRemoved(command) {
-  return (command.includes("/") || command.includes("\\")) && !existsSync(command);
-}
-
 function memoraxCodeCommandAvailable(command) {
   if (!command) return false;
-  if (command.includes("/") || command.includes("\\")) return existsSync(command);
+  if (isCommandPath(command)) return existsSync(command);
   const path = process.env.PATH ?? "";
   return path.split(delimiter).some((dir) => dir && existsSync(join(dir, command)));
 }
@@ -199,7 +180,7 @@ function runMemoraxCode(command, args, timeoutMs, nodePath, recoveryEnv) {
     let stdoutBytes = 0;
     let settled = false;
     const child = spawn(childCommand, childArgs, {
-      env: recoveryEnv === undefined ? process.env : { ...process.env, ...recoveryEnv },
+      env: recoveryEnv,
       stdio: ["ignore", "pipe", "pipe"],
     });
     const finish = (result) => {
@@ -226,22 +207,18 @@ function savedStartDiagnostic(stdout) {
   try {
     const report = JSON.parse(stdout);
     if (report?.action !== "start" || report.ok !== false || typeof report.backend?.ok !== "boolean") return false;
-    const reportKeys = {
-      codex: "codexAdapter", claude: "claudeAdapter", dsh: "dshAdapter", opencode: "opencodeAdapter",
-      codebuddy: "codebuddyAdapter", workbuddy: "workbuddyAdapter", trae: "traeAdapter", cursor: "cursorAdapter", qoder: "qoderAdapter",
-    };
     if (Object.hasOwn(report, "clientFailures") && !Array.isArray(report.clientFailures)) return false;
     const clientFailures = report.clientFailures ?? [];
-    if (clientFailures.length > Object.keys(reportKeys).length) return false;
+    if (clientFailures.length > REPORT_KEYS.size) return false;
     const diagnostics = report.backend.ok === false ? [report.diagnostic] : [];
     const seenClients = new Set();
     for (const entry of clientFailures) {
-      if (!Object.hasOwn(reportKeys, entry?.client) || seenClients.has(entry.client)
-        || report[reportKeys[entry.client]]?.ok !== false) return false;
+      const key = REPORT_KEYS.get(entry?.client);
+      if (!key || seenClients.has(entry.client) || report[key]?.ok !== false) return false;
       seenClients.add(entry.client);
       diagnostics.push(entry.diagnostic);
     }
-    for (const [client, key] of Object.entries(reportKeys)) {
+    for (const [client, key] of REPORT_KEYS) {
       if (report[key]?.ok === false && !seenClients.has(client)) return false;
     }
     // Trust only the requested child command's structured saved-record metadata.
@@ -259,17 +236,4 @@ function nodeEntrypoint(command) {
 function parsePositiveInt(value, fallback) {
   const parsed = Number(value);
   return Number.isInteger(parsed) && parsed > 0 ? parsed : fallback;
-}
-
-async function readStdinJson() {
-  const injected = globalThis[HOOK_INPUT_SYMBOL];
-  if (injected && typeof injected === "object" && !Array.isArray(injected)) return injected;
-  let text = "";
-  for await (const chunk of process.stdin) text += chunk;
-  if (!text.trim()) return {};
-  try {
-    return JSON.parse(text);
-  } catch {
-    return {};
-  }
 }

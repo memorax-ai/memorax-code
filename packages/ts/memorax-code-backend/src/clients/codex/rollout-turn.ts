@@ -5,6 +5,7 @@ import { parseNativeMessageTimestamp } from "../../shared/message-time.js";
 import { codingEventText, type CodingSessionNativeSource, type CodingSessionSourceTurn, type ResponseItem, type ResponseJsonObject, type ResponseJsonValue } from "../../coding-sessions/coding-turn.js";
 import type { NativeCodingSessionTurnRef } from "../../coding-sessions/contracts.js";
 import { readNativeTranscriptSnapshot } from "../../shared/native-transcript-snapshot.js";
+import type { TraceTurnActivity, TraceTurnTokenUsage } from "../../trace/store.js";
 
 type JsonRecord = Record<string, unknown>;
 
@@ -37,30 +38,11 @@ function sessionWorkspaceFromHeader(line: string, sessionId: string): string | u
   return nonBlankString(record.payload.id) === sessionId ? nonBlankString(record.payload.cwd) : undefined;
 }
 
-export type CodexTurnTokenUsage = {
-  input_tokens: number;
-  cached_input_tokens: number;
-  cache_write_input_tokens: number;
-  output_tokens: number;
-  reasoning_output_tokens: number;
-  total_tokens: number;
-};
-
-export type CodexRepoMemoryOperation =
-  | "repo-build"
-  | "repo-read"
-  | "repo-update";
-
-export type CodexTurnActivity =
-  | Readonly<{
-    index: number;
-    type: "repo_memory_operation";
-    operation: CodexRepoMemoryOperation;
-  }>
-  | Readonly<{
-    index: number;
-    type: "memory_cli_search" | "memory_cli_add";
-  }>;
+export type CodexTurnTokenUsage = Extract<TraceTurnTokenUsage, { total_tokens: number }>;
+export type CodexTurnActivity = Extract<TraceTurnActivity, {
+  type: "repo_memory_operation" | "memory_cli_search" | "memory_cli_add";
+}>;
+export type CodexRepoMemoryOperation = Extract<CodexTurnActivity, { type: "repo_memory_operation" }>["operation"];
 
 export type CodexRolloutTurn = {
   sessionId: string;

@@ -1,3 +1,4 @@
+import { nonBlankPath } from "../memorax-code-adapter-common/src/runtime-record.mjs";
 import { buildProcedureMemoryContext } from "../memorax-code-adapter-common/src/personal-memory/procedure-memory-context.mjs";
 import { buildUserProfilePreferencesContext } from "../memorax-code-adapter-common/src/personal-memory/user-profile-context.mjs";
 
@@ -33,15 +34,11 @@ async function readInput() {
     chunks.push(chunk);
   }
   const value = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-  const memoraxCodeHome = nonEmptyString(value?.memoraxCodeHome);
+  const memoraxCodeHome = nonBlankPath(value?.memoraxCodeHome);
   const includeProfile = value?.includeProfile === true;
   const includeProcedure = value?.includeProcedure === true;
   if (!memoraxCodeHome || (!includeProfile && !includeProcedure)) {
     throw new Error("DSH personal context worker received invalid input");
   }
   return { memoraxCodeHome, includeProfile, includeProcedure };
-}
-
-function nonEmptyString(value) {
-  return typeof value === "string" && value.trim() ? value.trim() : undefined;
 }

@@ -96,7 +96,7 @@ export function sharedRepoMemorySnapshotMatches(repo, snapshot, root) {
     && gitHead(root, GIT_OPTIONS) === snapshot.head && shareableRepoMemoryWorktree(root));
 }
 
-// Called while the job owns the repository marker (and the native finalizer lock).
+// Finalizers verify their active marker and hold the repository startup lock through publication.
 export function publishSharedRepoMemorySnapshot({ home, repo, snapshot, root, validate }) {
   const matches = () => sharedRepoMemorySnapshotMatches(repo, snapshot, root)
     && (readSharedRepoMemory(home, repo)?.head ?? null) === snapshot.baseHead;

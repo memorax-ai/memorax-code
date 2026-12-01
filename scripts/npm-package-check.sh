@@ -17,7 +17,10 @@ unset \
   CURSOR_HOME \
   QODER_CONFIG_DIR \
   QODER_CLI_HOME \
-  QODER_CONFIG_DIR_NAME
+  QODER_CONFIG_DIR_NAME \
+  ANTIGRAVITY_CONFIG_DIR \
+  ANTIGRAVITY_CONVERSATION_ID \
+  GEMINI_CLI_HOME
 
 out_dir="${1:-dist/npm}"
 
@@ -61,6 +64,8 @@ set +e
   TRAE_CN_HOME="$isolated_test_home/.trae-cn" \
   CURSOR_HOME="$isolated_test_home/.cursor" \
   QODER_CONFIG_DIR="$isolated_test_home/.qoder" \
+  ANTIGRAVITY_CONFIG_DIR="$isolated_test_home/.gemini/config" \
+  GEMINI_CLI_HOME="$isolated_test_home" \
     make test-npm-package
 )
 npm_tests_status=$?
@@ -84,112 +89,7 @@ NODE_REQUIRED_FILES
 }
 check_required_files "$out_dir/memorax-code"
 
-python3 - <<'PY_STAGED_PACKAGE' "$out_dir/memorax-code" "packages/npm/memorax-code/shipped-docs.json"
-import json
-import sys
-from pathlib import Path
-
-package_root = Path(sys.argv[1])
-shipped_docs = json.loads(Path(sys.argv[2]).read_text())
-readme = (package_root / "README.md").read_text()
-license_text = (package_root / "LICENSE").read_text()
-package_manifest = json.loads((package_root / "package.json").read_text())
-assert "npm install -g @memorax/memorax-code" in readme
-assert "```bash\nmemorax-code setup --existing-account\n```" in readme
-assert "```bash\nmemorax-code setup\n```" in readme
-assert "--foreground-scripts" not in readme
-assert license_text == Path("LICENSE").read_text()
-assert package_manifest["name"] == "@memorax/memorax-code"
-assert package_manifest["license"] == "MIT"
-assert package_manifest.get("engines", {}).get("node") == ">=20"
-assert "LICENSE" in package_manifest["files"]
-expected_bins = {
-    "memorax-code": "bin/memorax-code.mjs",
-    "memorax-cli": "bin/memorax-cli.mjs",
-    "memorax-code-backend": "bin/memorax-code-backend.mjs",
-    "memorax-code-claude": "bin/memorax-code-claude.mjs",
-    "memorax-code-codex": "bin/memorax-code-codex.mjs",
-    "memorax-code-opencode": "bin/memorax-code-opencode.mjs",
-    "memorax-code-codebuddy": "bin/memorax-code-codebuddy.mjs",
-    "memorax-code-trae": "bin/memorax-code-trae.mjs",
-    "memorax-code-cursor": "bin/memorax-code-cursor.mjs",
-    "memorax-code-qoder": "bin/memorax-code-qoder.mjs",
-}
-assert package_manifest.get("bin") == expected_bins, package_manifest.get("bin")
-for relative in expected_bins.values():
-    assert (package_root / relative).is_file(), relative
-expected_library_dirs = {
-    "memorax-code-adapter-common",
-    "memorax-code-backend",
-    "memorax-code-claude-adapter",
-    "memorax-code-claude-marketplace",
-    "memorax-code-codex-adapter",
-    "memorax-code-dsh-adapter",
-    "memorax-code-opencode-adapter",
-    "memorax-code-codebuddy-adapter",
-    "memorax-code-trae-adapter",
-    "memorax-code-cursor-adapter",
-    "memorax-code-qoder-adapter",
-}
-actual_library_dirs = {
-    path.name
-    for path in (package_root / "lib").iterdir()
-    if path.is_dir()
-}
-assert actual_library_dirs == expected_library_dirs, actual_library_dirs
-actual_docs = sorted(
-    path.relative_to(package_root / "docs").as_posix()
-    for path in (package_root / "docs").rglob("*.md")
-    if path.is_file()
-)
-assert actual_docs == sorted(shipped_docs), actual_docs
-memorax_defaults = (
-    package_root
-    / "lib"
-    / "memorax-code-adapter-common"
-    / "src"
-    / "memorax-defaults.mjs"
-).read_text()
-assert 'MEMORAX_DEFAULT_BASE_URL = "https://platform.memoraxai.com"' in memorax_defaults
-assert 'MEMORAX_ACCOUNT_URL = "https://platform.memoraxai.com/"' in memorax_defaults
-assert 'MEMORAX_DEFAULT_MEMORY_OUTPUT_LANGUAGE = "zh"' in memorax_defaults
-manifest = json.loads((package_root / "lib" / "memorax-code-codex-adapter" / ".codex-plugin" / "plugin.json").read_text())
-codebuddy_manifest = json.loads((package_root / "lib" / "memorax-code-codebuddy-adapter" / ".codebuddy-plugin" / "plugin.json").read_text())
-assert codebuddy_manifest["skills"] == ["./skills/memorax-code"]
-claude_manifest = json.loads((package_root / "lib" / "memorax-code-claude-adapter" / ".claude-plugin" / "plugin.json").read_text())
-marketplace_claude_manifest = json.loads((package_root / "lib" / "memorax-code-claude-marketplace" / "plugins" / "memorax-code-claude-adapter" / ".claude-plugin" / "plugin.json").read_text())
-codex_shell = json.loads((package_root / "lib" / "memorax-code-codex-adapter" / "hooks" / "runtime-shell.json").read_text())
-claude_shell = json.loads((package_root / "lib" / "memorax-code-claude-adapter" / "hooks" / "runtime-shell.json").read_text())
-assert manifest["version"] == codex_shell["shellVersion"]
-assert claude_manifest["version"] == claude_shell["shellVersion"]
-assert marketplace_claude_manifest["version"] == claude_shell["shellVersion"]
-claude_hooks = (package_root / "lib" / "memorax-code-claude-adapter" / "hooks" / "hooks.json").read_text()
-assert "runtime-hook.mjs" in claude_hooks
-assert "memory-turn" in claude_hooks
-assert "memory-cli-session" in claude_hooks
-assert "ensure-backend" in claude_hooks
-python_artifacts = sorted(
-    str(path.relative_to(package_root))
-    for path in package_root.rglob("*")
-    if path.name == "__pycache__" or (path.is_file() and path.suffix in {".py", ".pyc", ".pyo"})
-)
-assert not python_artifacts, python_artifacts
-symlinks = sorted(
-    str(path.relative_to(package_root))
-    for path in package_root.rglob("*")
-    if path.is_symlink()
-)
-assert not symlinks, symlinks
-dsh_skill = package_root / "lib" / "memorax-code-dsh-adapter" / "skills" / "memorax-code" / "SKILL.md"
-codex_skill = package_root / "lib" / "memorax-code-codex-adapter" / "skills" / "memorax-code" / "SKILL.md"
-assert dsh_skill.read_bytes() == codex_skill.read_bytes()
-trae_skill = package_root / "lib" / "memorax-code-trae-adapter" / "skills" / "memorax-code" / "SKILL.md"
-assert trae_skill.read_bytes() == codex_skill.read_bytes()
-cursor_skill = package_root / "lib" / "memorax-code-cursor-adapter" / "skills" / "memorax-code" / "SKILL.md"
-assert cursor_skill.read_bytes() == codex_skill.read_bytes()
-qoder_skill = package_root / "lib" / "memorax-code-qoder-adapter" / "skills" / "memorax-code" / "SKILL.md"
-assert qoder_skill.read_bytes() == codex_skill.read_bytes()
-PY_STAGED_PACKAGE
+node scripts/npm-package-check-helpers.mjs staged-package "$out_dir/memorax-code" "packages/npm/memorax-code/shipped-docs.json"
 
 tarball_dir="$out_dir/tarballs"
 mkdir -p "$tarball_dir"
@@ -276,7 +176,9 @@ export WORKBUDDY_HOME="$home_dir/.workbuddy-memorax-code-package-check"
 export TRAE_CN_HOME="$home_dir/.trae-cn-memorax-code-package-check"
 export CURSOR_HOME="$home_dir/.cursor-memorax-code-package-check"
 export QODER_CONFIG_DIR="$home_dir/.qoder-memorax-code-package-check"
-package_install_port="$(node -e 'const net = require("node:net"); const server = net.createServer(); server.listen(0, "127.0.0.1", () => { console.log(server.address().port); server.close(); });')"
+export ANTIGRAVITY_CONFIG_DIR="$home_dir/.gemini/config"
+export GEMINI_CLI_HOME="$home_dir"
+package_install_port="$(node scripts/npm-package-check-helpers.mjs free-port)"
 export MEMORAX_CODE_BACKEND_PORT="$package_install_port"
 
 npm install -g --prefix "$prefix" "$main_tgz" --silent
@@ -292,6 +194,7 @@ for unexpected in \
   "$TRAE_CN_HOME" \
   "$CURSOR_HOME" \
   "$QODER_CONFIG_DIR" \
+  "$ANTIGRAVITY_CONFIG_DIR" \
   "$MEMORAX_CODE_HOME/config.toml" \
   "$MEMORAX_CODE_HOME/runtime/setup/setup-completion.json" \
   "$MEMORAX_CODE_HOME/runtime/install/package-transition.json" \
@@ -349,24 +252,12 @@ grep -Fq 'setup has not been completed' "$home_dir/before-setup.stderr"
 
 package_install_root="$prefix/lib/node_modules/@memorax/memorax-code"
 cmp LICENSE "$package_install_root/LICENSE"
-python3 - <<'PY_INSTALLED_DOCS' "$package_install_root/docs" "packages/npm/memorax-code/shipped-docs.json"
-import json
-import sys
-from pathlib import Path
-
-docs_root = Path(sys.argv[1])
-expected = sorted(json.loads(Path(sys.argv[2]).read_text()))
-actual = sorted(
-    path.relative_to(docs_root).as_posix()
-    for path in docs_root.rglob("*.md")
-    if path.is_file()
-)
-assert actual == expected, actual
-PY_INSTALLED_DOCS
+node scripts/npm-package-check-helpers.mjs installed-docs "$package_install_root/docs" "packages/npm/memorax-code/shipped-docs.json"
 
 check_required_files "$package_install_root"
 node scripts/ci/cursor/cursor-npm-package-smoke.mjs "$package_install_root"
 node scripts/ci/qoder/qoder-npm-package-smoke.mjs "$package_install_root"
+node scripts/ci/antigravity/antigravity-npm-package-smoke.mjs "$package_install_root"
 
 node --input-type=module -e '
   const lifecycle = await import(new URL("./lib/dsh-plugin-install.mjs", `file://${process.argv[1]}/`).href);
@@ -385,6 +276,7 @@ printf '%s\n' 'package-check-user' 'package-check-key' | \
   MEMORAX_CODE_SKIP_WORKBUDDY_ADAPTER_INSTALL=1 \
   MEMORAX_CODE_SKIP_TRAE_ADAPTER_INSTALL=1 \
   MEMORAX_CODE_SKIP_QODER_ADAPTER_INSTALL=1 \
+  MEMORAX_CODE_SKIP_ANTIGRAVITY_ADAPTER_INSTALL=1 \
   MEMORAX_CODE_SKIP_CURSOR_ADAPTER_INSTALL=1 \
   "$prefix/bin/memorax-code" setup --existing-account \
     >"$home_dir/setup.stdout" 2>"$home_dir/setup.stderr"
@@ -398,70 +290,7 @@ if (updated === source) throw new Error("package check could not disable DSH in 
 writeFileSync(path, updated, { mode: 0o600 });
 NODE_DISABLE_DSH
 
-python3 - <<'PY_SETUP' "$home_dir" "$CODEX_HOME" "$package_version"
-import json
-import sys
-from pathlib import Path
-
-home = Path(sys.argv[1])
-codex_home = Path(sys.argv[2])
-package_version = sys.argv[3]
-assert not (codex_home / ".memorax-code" / "plugins" / "memorax-code-codex-adapter").exists()
-assert not (codex_home / "plugins" / "memorax-code-codex-adapter").exists()
-assert not (home / ".agents" / "plugins" / "marketplace.json").exists()
-memorax_code_config = home / ".memorax-code" / "config.toml"
-config_text = memorax_code_config.read_text()
-config_sections = {
-    line.strip()[1:-1]
-    for line in config_text.splitlines()
-    if line.strip().startswith("[") and line.strip().endswith("]")
-}
-assert config_sections == {
-    "clients",
-    "coding_sessions",
-    "jev",
-    "memorax",
-    "memory.add",
-    "memory.repo_update",
-    "memory.skill_reminder",
-    "memory.writeback",
-    "trace.claude",
-    "trace.codex",
-    "trace.codebuddy",
-    "trace.workbuddy",
-    "trace.dsh",
-    "trace.opencode",
-    "trace.trae",
-    "trace.cursor",
-    "trace.qoder",
-}
-assert 'user_id = "package-check-user"' in config_text
-assert 'api_key = "package-check-key"' in config_text
-assert 'output_language = "' in config_text
-assert "dsh = false" in config_text
-# First setup records only the clients it finds; the others stay undecided.
-clients_section = config_text.split("[clients]\n", 1)[1].split("\n[", 1)[0]
-assert {line.split(" = ", 1)[0] for line in clients_section.splitlines() if " = " in line} == {"dsh"}, clients_section
-assert memorax_code_config.stat().st_mode & 0o777 == 0o600
-completion = json.loads((home / ".memorax-code" / "runtime" / "setup" / "setup-completion.json").read_text())
-assert completion["version"] == 1
-assert completion["state"] == "complete"
-assert completion["completedByVersion"] == package_version
-hook_runtime_root = home / ".memorax-code" / "runtime" / "client-hooks"
-current_path = hook_runtime_root / "current.json"
-current = json.loads(current_path.read_text())
-assert current["version"] == 1
-assert current["runtimeAbi"] == 1
-generation = hook_runtime_root / "generations" / current["generationId"]
-generation_manifest = json.loads((generation / "generation.json").read_text())
-assert generation_manifest["generationId"] == current["generationId"]
-assert generation_manifest["contentDigest"] == current["contentDigest"]
-assert (generation / "lib" / "memorax-code-codex-adapter" / "runtime-hooks" / "memory-writeback.mjs").exists()
-assert (generation / "lib" / "memorax-code-claude-adapter" / "runtime-hooks" / "memory-turn.mjs").exists()
-assert current_path.stat().st_mode & 0o777 == 0o600
-assert (home / ".memorax-code" / "runtime" / "backend" / "backend.pid.json").exists()
-assert not (home / ".memorax-code" / "runtime" / "install" / "package-transition.json").exists()
-PY_SETUP
+node scripts/npm-package-check-helpers.mjs setup "$home_dir" "$CODEX_HOME" "$package_version"
 
 cp "$MEMORAX_CODE_HOME/config.toml" "$home_dir/legacy-config-before-migration.toml"
 rm "$MEMORAX_CODE_HOME/runtime/setup/setup-completion.json"
@@ -473,6 +302,7 @@ MEMORAX_CODE_SKIP_CODEBUDDY_ADAPTER_INSTALL=1 \
 MEMORAX_CODE_SKIP_WORKBUDDY_ADAPTER_INSTALL=1 \
 MEMORAX_CODE_SKIP_TRAE_ADAPTER_INSTALL=1 \
 MEMORAX_CODE_SKIP_QODER_ADAPTER_INSTALL=1 \
+MEMORAX_CODE_SKIP_ANTIGRAVITY_ADAPTER_INSTALL=1 \
 MEMORAX_CODE_SKIP_CURSOR_ADAPTER_INSTALL=1 \
 "$prefix/bin/memorax-code" >/dev/null 2>&1
 cmp "$home_dir/legacy-config-before-migration.toml" "$MEMORAX_CODE_HOME/config.toml"
@@ -486,24 +316,7 @@ npm install -g --prefix "$prefix" "$main_tgz" --silent
 cmp "$home_dir/setup-completion-before-update.json" "$MEMORAX_CODE_HOME/runtime/setup/setup-completion.json"
 test -f "$MEMORAX_CODE_HOME/runtime/backend/backend.pid.json"
 test ! -e "$MEMORAX_CODE_HOME/runtime/install/package-transition.json"
-python3 - <<'PY_RUNNING_UPDATE' "$MEMORAX_CODE_HOME/runtime/backend/backend.pid.json" "$running_update_pid"
-import json
-import os
-import sys
-from pathlib import Path
-
-state = json.loads(Path(sys.argv[1]).read_text())
-old_pid = int(sys.argv[2])
-new_pid = state.get("pid")
-assert isinstance(new_pid, int) and new_pid > 0, state
-assert new_pid != old_pid, (old_pid, new_pid)
-try:
-    os.kill(old_pid, 0)
-except ProcessLookupError:
-    pass
-else:
-    raise AssertionError(f"pre-update Backend PID {old_pid} is still alive")
-PY_RUNNING_UPDATE
+node scripts/npm-package-check-helpers.mjs running-update "$MEMORAX_CODE_HOME/runtime/backend/backend.pid.json" "$running_update_pid"
 "$prefix/bin/memorax-code" status \
   --home "$MEMORAX_CODE_HOME" \
   --port "$package_install_port" \
@@ -520,18 +333,7 @@ package_install_started=0
 npm install -g --prefix "$prefix" "$main_tgz" --silent
 test ! -e "$MEMORAX_CODE_HOME/runtime/backend/backend.pid.json"
 test ! -e "$MEMORAX_CODE_HOME/runtime/install/package-transition.json"
-python3 - <<'PY_STOPPED_REINSTALL' "$stopped_reinstall_pid"
-import os
-import sys
-
-pid = int(sys.argv[1])
-try:
-    os.kill(pid, 0)
-except ProcessLookupError:
-    pass
-else:
-    raise AssertionError(f"stopped Backend PID {pid} is still alive after package reinstall")
-PY_STOPPED_REINSTALL
+node scripts/npm-package-check-helpers.mjs stopped-reinstall "$stopped_reinstall_pid"
 node --input-type=module - "$package_install_port" <<'NODE_STOPPED_REINSTALL_PORT'
 import { createServer } from "node:net";
 
@@ -617,14 +419,7 @@ export FAKE_CLAUDE_PLUGIN_CALLS="$(node -e 'process.stdout.write(JSON.parse(proc
 
 claude_home="$home_dir/.claude-memorax-code-package-check"
 claude_memorax_code_home="$home_dir/.memorax-code-claude-package-check"
-claude_port="$(python3 - <<'PY_FREE_PORT'
-import socket
-
-with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
-    probe.bind(("127.0.0.1", 0))
-    print(probe.getsockname()[1])
-PY_FREE_PORT
-)"
+claude_port="$(node scripts/npm-package-check-helpers.mjs free-port)"
 mkdir -p "$claude_home" "$claude_memorax_code_home"
 node -e 'require("node:fs").writeFileSync(process.argv[1], JSON.stringify({ env: { ANTHROPIC_BASE_URL: "https://api.anthropic.com", ANTHROPIC_API_KEY: "memorax-code-package-check-key" } }, null, 2) + "\n")' "$claude_home/settings.json"
 claude_smoke_started=1
@@ -643,60 +438,7 @@ MEMORAX_CODE_BACKEND_PORT="$claude_port" \
     --claude-home "$claude_home" \
     --json > "$home_dir/claude-status.json"
 
-python3 - <<'PY_CLAUDE' "$home_dir" "$claude_home" "$claude_memorax_code_home" "$claude_port"
-import json
-import sys
-from pathlib import Path
-
-home = Path(sys.argv[1])
-claude_home = Path(sys.argv[2])
-memorax_code_home = Path(sys.argv[3])
-claude_port = int(sys.argv[4])
-start = json.loads((home / "claude-start.json").read_text())
-assert start["ok"] is True
-assert "codexAdapter" not in start
-assert start["claudeAdapter"]["installed"] is True
-assert start["claudeAdapter"]["enabled"] is True
-assert start["claudeAdapter"]["integration"] == "hooks"
-status = json.loads((home / "claude-status.json").read_text())
-assert status["installed"] is True
-assert status["enabled"] is True
-assert status["integration"] == "hooks"
-assert "memorax-code-package-check-key" not in json.dumps(status)
-assert status["claudeSkills"]["ok"] is True, status["claudeSkills"]
-assert status["claudeSkills"]["status"] == "plugin-managed", status["claudeSkills"]
-assert status["claudeSkills"]["counts"]["total"] == 1, status["claudeSkills"]
-assert status["claudeSkills"]["counts"]["linked"] == 0, status["claudeSkills"]
-settings = json.loads((claude_home / "settings.json").read_text())
-assert settings["env"] == {
-    "ANTHROPIC_BASE_URL": "https://api.anthropic.com",
-    "ANTHROPIC_API_KEY": "memorax-code-package-check-key",
-}
-plugin_states = list((memorax_code_home / "adapters" / "claude-code" / "plugins").glob("*.json"))
-assert len(plugin_states) == 1, plugin_states
-plugin_state = json.loads(plugin_states[0].read_text())
-assert plugin_state["plugin"] == "memorax-code-claude-adapter@memorax-code-local"
-assert plugin_state["marketplace"] == "memorax-code-local"
-marketplace_path = Path(plugin_state["marketplacePath"])
-assert marketplace_path.exists(), marketplace_path
-assert marketplace_path.name == "memorax-code-claude-marketplace"
-install_path = Path(plugin_state["installPath"])
-assert install_path.exists(), install_path
-assert (install_path / "hooks" / "hooks.json").exists()
-assert (install_path / "skills" / "memorax-code" / "SKILL.md").exists()
-assert (install_path / "hooks" / "runtime-hook.mjs").exists()
-assert (install_path / "hooks" / "runtime-shell.json").exists()
-assert (install_path / "runtime-hooks" / "memory-turn.mjs").exists()
-assert (install_path / "hooks" / "repo-memory-job.mjs").exists()
-state = json.loads((memorax_code_home / "adapters" / "claude-code" / "state.json").read_text())
-assert state["version"] == 1
-assert state["runtime"] == "claude-code"
-assert state["integration"] == "hooks"
-assert state["enabled"] is True
-assert state["backendUrl"] == f"http://127.0.0.1:{claude_port}"
-assert state["claudeSkillDelivery"] == "plugin"
-assert Path(state["claudePluginSkillsRoot"]) == install_path / "skills"
-PY_CLAUDE
+node scripts/npm-package-check-helpers.mjs claude "$home_dir" "$claude_home" "$claude_memorax_code_home" "$claude_port"
 
 CLAUDE_CONFIG_DIR="$claude_home" MEMORAX_CODE_BACKEND_PORT="$claude_port" "$prefix/bin/memorax-code" stop --home "$claude_memorax_code_home" --port "$claude_port" --clients claude --json >/dev/null
 claude_smoke_started=0
@@ -704,31 +446,7 @@ unset MEMORAX_CODE_CLAUDE_COMMAND FAKE_CLAUDE_PLUGIN_CALLS
 
 codex_home="$home_dir/.codex-memorax-code-package-check"
 CODEX_HOME="$codex_home" "$prefix/bin/memorax-code" codex-plugin install --json > "$home_dir/codex-plugin-install.json"
-python3 - <<'PY_CHECK' "$home_dir" "$codex_home" "$package_version"
-import json
-import sys
-from pathlib import Path
-
-home = Path(sys.argv[1])
-codex_home = Path(sys.argv[2])
-report = json.loads((home / "codex-plugin-install.json").read_text())
-assert report["ok"] is True
-assert report["codexHome"] == str(codex_home)
-manifest = codex_home / ".memorax-code" / "plugins" / "memorax-code-codex-adapter" / ".codex-plugin" / "plugin.json"
-manifest_data = json.loads(manifest.read_text())
-shell = json.loads((manifest.parent.parent / "hooks" / "runtime-shell.json").read_text())
-assert manifest_data["name"] == "memorax-code-codex-adapter"
-assert manifest_data["version"] == shell["shellVersion"], manifest_data
-skills_root = manifest.parent.parent / "skills"
-skill_names = sorted(path.name for path in skills_root.iterdir() if path.is_dir())
-assert skill_names == ["memorax-code"], skill_names
-assert (skills_root / "memorax-code" / "SKILL.md").exists()
-assert not (codex_home / "plugins" / "memorax-code-codex-adapter").exists()
-marketplace = json.loads((home / ".agents" / "plugins" / "marketplace.json").read_text())
-assert marketplace["name"] == "personal"
-assert marketplace["plugins"][0]["source"]["path"] == "./.codex-memorax-code-package-check/.memorax-code/plugins/memorax-code-codex-adapter"
-assert marketplace["plugins"][0]["source"]["source"] == "local"
-PY_CHECK
+node scripts/npm-package-check-helpers.mjs codex-install "$home_dir" "$codex_home"
 
 codex_staged_plugin_root="$codex_home/.memorax-code/plugins/memorax-code-codex-adapter"
 codex_active_plugin_root="$codex_home/plugins/cache/memorax-code/memorax-code-codex-adapter/package-smoke"
@@ -736,46 +454,8 @@ mkdir -p "$(dirname "$codex_active_plugin_root")"
 cp -R "$codex_staged_plugin_root" "$codex_active_plugin_root"
 
 codex_memorax_code_home="$home_dir/.memorax-code-codex-hooks-package-check"
-codex_port="$(python3 - <<'PY_FREE_PORT'
-import socket
-
-with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
-    probe.bind(("127.0.0.1", 0))
-    print(probe.getsockname()[1])
-PY_FREE_PORT
-)"
-python3 - <<'PY_CODEX_CONFIG' "$codex_home" "$codex_memorax_code_home"
-import sys
-from pathlib import Path
-
-codex_home = Path(sys.argv[1])
-memorax_code_home = Path(sys.argv[2])
-codex_home.mkdir(parents=True, exist_ok=True)
-config_path = codex_home / "config.toml"
-config_path.write_text("\n".join([
-    'model_provider = "package-smoke"',
-    'model = "package-smoke-model"',
-    '',
-    '[model_providers.package-smoke]',
-    'name = "Package smoke"',
-    'base_url = "https://provider.example/v1"',
-    'wire_api = "responses"',
-    '',
-]))
-config_path.chmod(0o600)
-
-memorax_code_home.mkdir(parents=True, exist_ok=True)
-memorax_code_config_path = memorax_code_home / "config.toml"
-memorax_code_config_path.write_text("\n".join([
-    "[clients]",
-    "codex = true",
-    "claude = false",
-    "dsh = false",
-    "opencode = false",
-    "",
-]))
-memorax_code_config_path.chmod(0o600)
-PY_CODEX_CONFIG
+codex_port="$(node scripts/npm-package-check-helpers.mjs free-port)"
+node scripts/npm-package-check-helpers.mjs write-codex-configs "$codex_home" "$codex_memorax_code_home"
 
 codex_smoke_started=1
 for attempt in first second; do
@@ -794,43 +474,7 @@ CODEX_HOME="$codex_home" \
 MEMORAX_CODE_BACKEND_PORT="$codex_port" \
   npm install -g --prefix "$prefix" "$main_tgz" --force --silent
 
-python3 - <<'PY_CODEX_ACTIVE' "$home_dir" "$codex_home" "$codex_memorax_code_home"
-import json
-import sys
-from pathlib import Path
-
-home = Path(sys.argv[1])
-codex_home = Path(sys.argv[2])
-memorax_code_home = Path(sys.argv[3])
-for attempt in ["first", "second"]:
-    report = json.loads((home / f"codex-{attempt}-start.json").read_text())
-    assert report["ok"] is True, report
-    assert report["backend"]["ok"] is True, report
-    assert report["codexAdapter"]["ok"] is True, report
-    assert report["codexAdapter"]["enabled"] is True, report
-    assert Path(report["backend"]["state"]["logPath"]) == memorax_code_home / "runtime" / "backend" / "backend.log"
-
-assert (memorax_code_home / "runtime" / "backend" / "backend.pid.json").exists()
-
-config_text = (codex_home / "config.toml").read_text()
-expected = "\n".join([
-    'model_provider = "package-smoke"',
-    'model = "package-smoke-model"',
-    '',
-    '[model_providers.package-smoke]',
-    'name = "Package smoke"',
-    'base_url = "https://provider.example/v1"',
-    'wire_api = "responses"',
-    '',
-])
-assert config_text == expected
-state = json.loads((memorax_code_home / "adapters" / "codex" / "state.json").read_text())
-assert state["version"] == 1
-assert state["runtime"] == "codex"
-assert state["integration"] == "hooks"
-assert state["enabled"] is True
-assert state["backendUrl"].startswith("http://127.0.0.1:")
-PY_CODEX_ACTIVE
+node scripts/npm-package-check-helpers.mjs codex-active "$home_dir" "$codex_home" "$codex_memorax_code_home"
 
 CODEX_HOME="$codex_home" \
 MEMORAX_CODE_BACKEND_PORT="$codex_port" \
@@ -842,23 +486,7 @@ MEMORAX_CODE_BACKEND_PORT="$codex_port" \
     --json >/dev/null
 codex_smoke_started=0
 
-python3 - <<'PY_CODEX_UNCHANGED' "$codex_home"
-import sys
-from pathlib import Path
-
-codex_home = Path(sys.argv[1])
-expected = "\n".join([
-    'model_provider = "package-smoke"',
-    'model = "package-smoke-model"',
-    '',
-    '[model_providers.package-smoke]',
-    'name = "Package smoke"',
-    'base_url = "https://provider.example/v1"',
-    'wire_api = "responses"',
-    '',
-])
-assert (codex_home / "config.toml").read_text() == expected
-PY_CODEX_UNCHANGED
+node scripts/npm-package-check-helpers.mjs codex-unchanged "$codex_home"
 
 if [[ "${MEMORAX_CODE_DSH_E2E:-}" == "1" ]]; then
   MEMORAX_CODE_DSH_E2E_MEMORAX_TARBALL="$main_tgz" \

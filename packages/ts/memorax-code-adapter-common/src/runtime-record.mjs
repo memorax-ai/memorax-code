@@ -29,6 +29,10 @@ export class RuntimeRecordError extends Error {
   }
 }
 
+export function nonBlankPath(value) {
+  return typeof value === "string" && value.trim() ? value : undefined;
+}
+
 export function readJsonRuntimeRecord(path) {
   let text;
   try {

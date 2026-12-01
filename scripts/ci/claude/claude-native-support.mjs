@@ -8,7 +8,7 @@ import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
-const otherClients = ["codex", "dsh", "opencode", "codebuddy", "workbuddy", "trae", "cursor", "qoder"];
+const otherClients = ["codex", "dsh", "opencode", "codebuddy", "workbuddy", "trae", "cursor", "qoder", "antigravity"];
 export const fixtureKey = `sk_${"E".repeat(43)}`;
 export const fixtureUser = "native-fixture-user";
 export const fixtureModel = "memorax-native-fixture";
@@ -330,6 +330,7 @@ function isolatedEnv({ root, home, stateHome, claudeHome, claudeCommand, package
     CODEBUDDY_HOME: join(home, ".codebuddy"), CODEBUDDY_CONFIG_DIR: join(home, ".codebuddy"),
     WORKBUDDY_HOME: join(home, ".workbuddy"), WORKBUDDY_CONFIG_DIR: join(home, ".workbuddy"),
     TRAE_HOME: join(home, ".trae-cn"), TRAE_CN_HOME: join(home, ".trae-cn"), CURSOR_HOME: join(home, ".cursor"), QODER_CONFIG_DIR: join(home, ".qoder"),
+    ANTIGRAVITY_CONFIG_DIR: join(home, ".gemini", "config"), GEMINI_CLI_HOME: home,
   };
   if (process.platform === "win32") Object.assign(env, { SystemRoot: windowsRoot, WINDIR: windowsRoot,
     ComSpec: join(windowsRoot, "System32", "cmd.exe"), PATHEXT: ".COM;.EXE;.BAT;.CMD", USERNAME: "native-fixture" });

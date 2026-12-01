@@ -2,11 +2,11 @@
 // Every pull request still runs Tests, Documentation, the package and the contract tests. Documentation selects no client
 // and a shared or unclassified file selects every client. A test or a client's own adapter or CI file selects only the clients
 // whose native steps name it, or name or own a file that names it, so reuse across directories is followed, not assumed.
-// Shared code names the product adapter files, so an adapter change other than a test still selects every client: this
-// version accepts that conservative boundary and does not route adapter changes precisely.
+// References use complete repository-relative or runner-relative paths. An adapter file named by shared code selects
+// every client; files owned and referenced by one client select only its native matrix.
 import { spawnSync } from "node:child_process";
 import { appendFileSync, lstatSync, readFileSync, statSync } from "node:fs";
-import { basename } from "node:path";
+import { posix } from "node:path";
 import { pathToFileURL } from "node:url";
 
 export const CLIENTS = ["codex", "opencode", "claude", "codebuddy", "cursor", "workbuddy"];
@@ -16,12 +16,12 @@ const NAMES = { codex: "Codex", opencode: "OpenCode", claude: "Claude", codebudd
 const NATIVE_JOBS = { codex: "install", opencode: "opencode", claude: "claude", codebuddy: "codebuddy", cursor: "cursor-app",
   workbuddy: "workbuddy-native" };
 export const WORKFLOW = ".github/workflows/macos-codex-install.yml";
-const DOCUMENTATION = /^(?:docs\/.+|[^/]+\.md|LICENSE|\.github\/ISSUE_TEMPLATE\/.+|\.github\/pull_request_template\.md|eslint\.config\.mjs|ruff\.toml|typos\.toml)$/;
+const DOCUMENTATION = /^(?:docs\/.+|[^/]+\.md|LICENSE|\.github\/ISSUE_TEMPLATE\/.+|\.github\/pull_request_template\.md|eslint\.config\.mjs|typos\.toml)$/;
 const TEST = /(?:^|\/)test\/|\.test\.[^/]+$/;
 // Client adapter and CI files; the first match wins and null marks a file every client runs. Shared files come first: the
 // canonical Skill ships from the Codex adapter and the Claude adapter links to it, every setup stages the client Hook runtime
 // from the src and runtime-hooks of those two adapters, and adapter-common, the Backend and the npm package serve every
-// client. The CodeBuddy adapter also serves WorkBuddy. DSH, Qoder and Trae have no native matrix in this workflow.
+// client. The CodeBuddy adapter also serves WorkBuddy. Antigravity, DSH, Qoder and Trae have no native matrix in this workflow.
 const OWNERS = [
   [/^packages\/(?:ts\/memorax-code-(?:codex|claude)-adapter\/(?:skills|src|runtime-hooks)\/|ts\/memorax-code-(?:adapter-common|backend)\/|npm\/memorax-code\/)/, null],
   [/^packages\/ts\/memorax-code-codex-adapter\//, ["codex"]],
@@ -29,19 +29,45 @@ const OWNERS = [
   [/^packages\/ts\/memorax-code-claude-adapter\//, ["claude"]],
   [/^packages\/ts\/memorax-code-codebuddy-adapter\//, ["codebuddy", "workbuddy"]],
   [/^packages\/ts\/memorax-code-cursor-adapter\//, ["cursor"]],
-  [/^packages\/ts\/memorax-code-(?:dsh|qoder|trae)-adapter\//, []],
+  [/^packages\/ts\/memorax-code-(?:antigravity|dsh|qoder|trae)-adapter\//, []],
   [/^scripts\/ci\/codex\//, ["codex"]],
   [/^scripts\/ci\/opencode\//, ["opencode"]],
   [/^scripts\/ci\/claude\//, ["claude"]],
   [/^scripts\/ci\/codebuddy-workbuddy\/workbuddy-/, ["workbuddy"]],
   [/^scripts\/ci\/codebuddy-workbuddy\//, ["codebuddy"]],
   [/^scripts\/(?:ci\/cursor|fixtures\/cursor-app)\//, ["cursor"]],
-  [/^scripts\/ci\/(?:dsh|qoder)\//, []],
+  [/^scripts\/ci\/(?:antigravity|dsh|qoder)\//, []],
 ];
 // Files that run nothing they name: documentation, GitHub settings and workflows, whose native steps are read separately,
 // and the Makefile, whose targets run only in Tests, Documentation and the package job that every pull request runs.
 const NOT_A_RUNNER = (file) => DOCUMENTATION.test(file) || /^(?:\.github\/|Makefile$)|\.md$/.test(file);
 const escape = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+const quotedToken = /"((?:\\.|[^"\\\r\n])*)"|'((?:\\.|[^'\\\r\n])*)'/;
+const pathTokens = new RegExp([
+  quotedToken.source,
+  /`((?:\\.|[^`\\$\r\n])*)`/.source,
+  /`((?:\\.|[^`\\\r\n])*)`/.source,
+  /((?:\$\{[A-Za-z_]\w*\}|[^\s"'`()\[\]{},;=])+)/.source,
+].join("|"), "g");
+
+// Within a dynamic template only quoted operands in its expressions can name a literal file.
+function* pathsInTemplateExpressions(template) {
+  const text = /\\[\s\S]|\$\{/g;
+  const expression = new RegExp(`${quotedToken.source}|[{}]`, "g");
+  let depth = 0;
+  let index = 0;
+  while (index < template.length) {
+    const scan = depth ? expression : text;
+    scan.lastIndex = index;
+    const token = scan.exec(template);
+    if (!token) break;
+    index = scan.lastIndex;
+    if (token[0] === "${" || token[0] === "{") depth += 1;
+    else if (token[0] === "}") depth -= 1;
+    else if (depth) yield token[1] ?? token[2];
+  }
+}
 
 // The repository paths, directories and globs each client's native job names, read from the workflow.
 export function nativeSteps(workflow, files) {
@@ -64,16 +90,34 @@ export function nativeSteps(workflow, files) {
 export function selectClients({ changed, files, read, workflow }) {
   const steps = nativeSteps(workflow, files);
   const runners = files.filter((file) => !NOT_A_RUNNER(file));
-  const texts = new Map();
-  const text = (file) => {
-    if (!texts.has(file)) texts.set(file, read(file));
-    return texts.get(file);
+  const known = new Set([...files, ...changed]);
+  const targets = new Map();
+  const references = (runner) => {
+    if (targets.has(runner)) return targets.get(runner);
+    const directory = posix.dirname(runner);
+    const matches = new Set();
+    const source = read(runner);
+    function add(token) {
+      // A shell runner can anchor a literal path at its script directory or the repository root.
+      const path = token.replace(/^\$(?:\{[A-Za-z_]\w*\}|[A-Za-z_]\w*)\//, "");
+      if (!path || posix.isAbsolute(path) || /[:$\\]/.test(path)) return;
+      const root = path.replace(/^\.\//, "");
+      if (known.has(root)) matches.add(root);
+      const local = posix.join(directory, path);
+      if (known.has(local)) matches.add(local);
+    }
+    for (const match of source.matchAll(pathTokens)) {
+      const [, doubleQuoted, singleQuoted, staticTemplate, dynamicTemplate, bare] = match;
+      if (dynamicTemplate !== undefined) {
+        for (const path of pathsInTemplateExpressions(dynamicTemplate)) add(path);
+      } else {
+        add(doubleQuoted ?? singleQuoted ?? staticTemplate ?? bare);
+      }
+    }
+    targets.set(runner, matches);
+    return matches;
   };
-  const namedBy = (file) => {
-    const name = basename(file);
-    const mention = new RegExp(`(?<![\\w.-])${escape(name)}(?![\\w-])`);
-    return runners.filter((runner) => runner !== file && text(runner).includes(name) && mention.test(text(runner)));
-  };
+  const namedBy = (file) => runners.filter((runner) => runner !== file && references(runner).has(file));
   const decisions = changed.map((file) => {
     if (DOCUMENTATION.test(file)) return { file, clients: [], reason: "documentation" };
     const selected = new Set();

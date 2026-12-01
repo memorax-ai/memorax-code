@@ -273,8 +273,8 @@ test("Codex lifecycle seeds defaults, reports readiness, and preserves custom pr
     assert.equal(readyStatus.code, 0, `${readyStatus.stdout}\n${readyStatus.stderr}`);
     assert.match(readyStatus.stdout, /^\[MemoraX Code Backend\]: MemoraX Code Backend status: .*Enabled/m);
     assert.match(readyStatus.stdout, /^\[MemoraX Code Backend\]: Codex adapter: ok integration=hooks skills=plugin-managed/m);
-    assert.doesNotMatch(readyStatus.stdout, /^\[MemoraX Code Backend\]: Claude adapter:/m);
-    assert.doesNotMatch(readyStatus.stdout, /Claude adapter is not enabled/);
+    assert.doesNotMatch(readyStatus.stdout, /^\[MemoraX Code Backend\]: Claude Code adapter:/m);
+    assert.doesNotMatch(readyStatus.stdout, /Claude Code adapter is not enabled/);
     assert.doesNotMatch(readyStatus.stdout, /Run `memorax-code start`, then restart or refresh Claude Code/);
 
     const updated = await runCli(cliPath, [
@@ -621,7 +621,7 @@ test("memorax-code keeps Codex and Backend healthy after a managed Claude runtim
 
     const humanStatus = await runCli(cliPath, ["status", ...commonArgs], { env: missingEnv });
     assert.equal(humanStatus.code, 0, `${humanStatus.stdout}\n${humanStatus.stderr}`);
-    assert.match(humanStatus.stdout, /Claude adapter: skipped client_not_detected/);
+    assert.match(humanStatus.stdout, /Claude Code adapter: skipped client_not_detected/);
   } finally {
     await runCli(cliPath, ["stop", "--json", ...commonArgs], { env: availableEnv });
     await rm(home, { recursive: true, force: true });

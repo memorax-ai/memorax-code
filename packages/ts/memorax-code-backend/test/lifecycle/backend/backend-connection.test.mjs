@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { chmod, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
@@ -8,6 +10,7 @@ import {
   backendConnectionPath,
   backendTokenPath,
   localBackendRecoveryArguments,
+  normalizedManagedBackendUrl,
   readBackendConnectionAuthority,
   readBackendTokenRecordState,
   resolveBackendConnection,
@@ -28,7 +31,9 @@ import {
   writeBackendToken,
 } from "../../../dist/lifecycle/backend/service.js";
 import { runBackendStatus } from "../../../dist/lifecycle/backend/status.js";
-import { freePort } from "../../support/helpers.mjs";
+import { codexAdapterLifecycle } from "../../../dist/clients/codex/lifecycle.js";
+import { startMemoraxCodeService } from "../../../dist/lifecycle/orchestrator.js";
+import { freePort, listen } from "../../support/helpers.mjs";
 
 test("automatic Backend recovery only targets loopback lifecycle endpoints", () => {
   assert.deepEqual(localBackendRecoveryArguments({
@@ -47,6 +52,105 @@ test("automatic Backend recovery only targets loopback lifecycle endpoints", () 
     url: "https://127.0.0.1:8877",
     source: "environment",
   }), undefined);
+});
+
+async function hookRecoveryFixture(t) {
+  const home = await mkdtemp(join(tmpdir(), "memorax-hook-binding-"));
+  t.after(() => rm(home, { recursive: true, force: true, maxRetries: 5 }));
+  await writeFile(join(home, "config.toml"), "[clients]\ncodex = true\nclaude = false\ndsh = false\nopencode = false\n");
+  const pidPath = join(home, "runtime", "backend", "backend.pid.json");
+  const exited = spawnSync(process.execPath, ["-e", ""], { stdio: "ignore" });
+  assert.equal(exited.status, 0);
+  const recordService = port => writePrivateJsonRecord(pidPath, {
+    version: 1, pid: exited.pid, instanceId: "fixture-instance", host: "127.0.0.1", port,
+    url: "http://127.0.0.1:" + port, logPath: join(home, "fixture.log"), startedAt: new Date().toISOString(),
+  }, { durableBoundary: home });
+  // Stop the cold path at participant preparation, before binding a port or starting a service.
+  const reachedPreparation = new Error("cold recovery reached preparation");
+  t.mock.method(codexAdapterLifecycle, "status", async () => ({ ok: true, enabled: true }));
+  t.mock.method(codexAdapterLifecycle, "prepareEnable", async () => { throw reachedPreparation; });
+  async function recover(port, authToken) {
+    const previous = process.env.MEMORAX_CODE_HOOK_RECOVERY_CLIENT;
+    try {
+      process.env.MEMORAX_CODE_HOOK_RECOVERY_CLIENT = "codex";
+      return await startMemoraxCodeService({ home, host: "127.0.0.1", port, authToken }, []);
+    } finally {
+      if (previous === undefined) delete process.env.MEMORAX_CODE_HOOK_RECOVERY_CLIENT;
+      else process.env.MEMORAX_CODE_HOOK_RECOVERY_CLIENT = previous;
+    }
+  }
+  return { home, pidPath, recordService, recover, reachedPreparation };
+}
+
+test("Hook recovery compares the compiled request, connection and PID at the default HTTP port", async (t) => {
+  const { home, pidPath, recordService, recover, reachedPreparation } = await hookRecoveryFixture(t);
+  const path = backendConnectionPath(home);
+  const requests = t.mock.method(globalThis, "fetch", async () => new Response(null, { status: 503 }));
+  assert.equal(normalizedManagedBackendUrl("http://127.0.0.1:80"), "http://127.0.0.1");
+  assert.equal(normalizedManagedBackendUrl("http://127.0.0.1"), "http://127.0.0.1");
+  // Established :80 authority is stored without a port. Both missing and stale PID records allow cold recovery.
+  writeBackendConnectionAuthority({ memoraxCodeHome: home, url: "http://127.0.0.1:80" });
+  assert.equal(readBackendConnectionAuthority(home).authority.url, "http://127.0.0.1");
+  await assert.rejects(recover(80), error => error === reachedPreparation);
+  recordService(80);
+  await assert.rejects(recover(80), error => error === reachedPreparation);
+  assert.equal(requests.mock.callCount(), 1);
+  requests.mock.resetCalls();
+  await rm(path);
+  await assert.rejects(recover(80), error => error === reachedPreparation);
+
+  for (const [authority, pidPort, reason] of [
+    [undefined, 8081, "hook_recovery_endpoint_changed"],
+    ['{"version":1,"url":"http://127.0.0.1"}', 8081, "hook_recovery_endpoint_changed"],
+    ['{"version":1,"url":"http://127.0.0.1:8081"}', 80, "hook_recovery_endpoint_changed"],
+    ["{", 80, "hook_recovery_not_authorized"],
+    ['{"version":2}', 80, "hook_recovery_not_authorized"],
+  ]) {
+    if (authority === undefined) await rm(path, { force: true });
+    else await writeFile(path, authority);
+    recordService(pidPort);
+    const before = await readFile(pidPath, "utf8");
+    assert.deepEqual(await recover(80), { ok: true, action: "start", skipped: true, reason });
+    assert.equal(await readFile(pidPath, "utf8"), before);
+    if (authority === undefined) await assert.rejects(readFile(path), { code: "ENOENT" });
+    else assert.equal(await readFile(path, "utf8"), authority);
+  }
+  assert.equal(requests.mock.callCount(), 0);
+});
+
+test("same-endpoint recovery probes the current token and matches both instance and home", async (t) => {
+  const { home, recordService, recover, reachedPreparation } = await hookRecoveryFixture(t);
+  const previousToken = randomUUID();
+  const currentToken = randomUUID();
+  const accepted = [];
+  let reportedHome = home;
+  let reportedInstance = "fixture-instance";
+  const server = createServer((req, res) => {
+    if (req.url === "/health") return res.writeHead(307, { location: "/status" }).end();
+    if (req.url !== "/status") return res.writeHead(404).end();
+    const valid = req.headers.authorization === "Bearer " + currentToken;
+    accepted.push(valid);
+    if (!valid) return res.writeHead(401).end();
+    res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({
+      ok: true, service: "memorax-code-backend", instanceId: reportedInstance, state: { sessionHome: reportedHome },
+    }));
+  });
+  const url = await listen(server);
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const port = Number(new URL(url).port);
+  const createdAt = new Date().toISOString();
+  writeBackendTokenRecord({ memoraxCodeHome: home, token: previousToken, createdAt });
+  writeBackendConnectionAuthority({ memoraxCodeHome: home, url, tokenPath: backendTokenPath(home) });
+  writeBackendTokenRecord({ memoraxCodeHome: home, token: currentToken, createdAt, rotatedAt: new Date().toISOString() });
+  recordService(port);
+  assert.deepEqual(await recover(port, previousToken), { ok: true, action: "start", skipped: true, reason: "backend_already_healthy" });
+  reportedInstance = "previous-instance";
+  await assert.rejects(recover(port, previousToken), error => error === reachedPreparation);
+  recordService(port);
+  reportedInstance = "fixture-instance";
+  reportedHome = join(home, "separate-fixture");
+  await assert.rejects(recover(port, previousToken), error => error === reachedPreparation);
+  assert.deepEqual(accepted, [true, true, true]);
 });
 
 test("runtime records use a private durable replace without stale temporary files", async () => {
@@ -529,12 +633,14 @@ test("persistent Backend connection resolves URL and token without leaking the t
 });
 
 test("successful service start persists a custom endpoint and token for restart", async () => {
-  const home = await mkdtemp(join(tmpdir(), "memorax-code-backend-restart-connection-"));
+  const root = await mkdtemp(join(tmpdir(), "memorax-code-backend-restart-connection-"));
+  const home = join(root, process.platform === "win32" ? "state = home\u00a0" : "state = home ");
   const port = await freePort();
   const previousLoopbackAuth = process.env.MEMORAX_CODE_BACKEND_LOOPBACK_AUTH;
   process.env.MEMORAX_CODE_BACKEND_LOOPBACK_AUTH = "1";
   try {
     const token = writeBackendToken({ home });
+    assert.equal(token.tokenPath, backendTokenPath(home));
     const started = await startBackendService({ home, port, timeoutMs: 5000 });
     assert.equal(started.ok, true, started.error);
     assert.deepEqual(readBackendConnectionAuthority(home), {
@@ -546,6 +652,13 @@ test("successful service start persists a custom endpoint and token for restart"
       },
     });
     assert.equal(readBackendToken({ home })?.token, token.token);
+    for (const options of [{ memoraxCodeHome: home, env: {} }, { env: { MEMORAX_CODE_HOME: home } }]) {
+      const connection = resolveBackendConnection(options);
+      assert.equal(connection.authorityPath, backendConnectionPath(home));
+      assert.equal(connection.url, `http://127.0.0.1:${port}`);
+      assert.equal(connection.token, token.token);
+    }
+    await assert.rejects(stat(home.trimEnd()), { code: "ENOENT" });
 
     const stopped = await stopBackendService({ home, timeoutMs: 5000 });
     assert.equal(stopped.ok, true, stopped.error);
@@ -575,7 +688,7 @@ test("successful service start persists a custom endpoint and token for restart"
     await stopBackendService({ home, timeoutMs: 5000 });
     if (previousLoopbackAuth === undefined) delete process.env.MEMORAX_CODE_BACKEND_LOOPBACK_AUTH;
     else process.env.MEMORAX_CODE_BACKEND_LOOPBACK_AUTH = previousLoopbackAuth;
-    await rm(home, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true });
   }
 });
 

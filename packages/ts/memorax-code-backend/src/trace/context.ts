@@ -1,8 +1,9 @@
+import { CLIENT_DESCRIPTORS, type ClientDescriptor } from "../../../memorax-code-adapter-common/src/clients/client-descriptors.mjs";
 import {
   memoryProjectFromUnknown,
   resolveMemoryProject,
   type MemoryProjectIdentity,
-} from "../memory/project.js";
+} from "./project.js";
 
 export type TraceContextOrigin =
   | "codex-hook-body"
@@ -16,9 +17,10 @@ export type TraceContextOrigin =
   | "trae-hook-body"
   | "cursor-hook-body"
   | "qoder-hook-body"
+  | "antigravity-hook-body"
   | "current-turn-file"
   | "manual";
-export type TraceClient = "codex" | "claude" | "dsh" | "opencode" | "codebuddy" | "workbuddy" | "trae" | "cursor" | "qoder";
+export type TraceClient = ClientDescriptor["traceClientId"];
 
 export type TraceRelatedTurn = Readonly<{
   turnId?: string;
@@ -45,6 +47,13 @@ export type TraceContext = Readonly<{
 }>;
 
 export function traceContextFromHookBody(
+  body: unknown,
+  capturedAt = new Date().toISOString(),
+): TraceContext | undefined {
+  return traceContextFromCodexHookBody(body, capturedAt);
+}
+
+function traceContextFromCodexHookBody(
   body: unknown,
   capturedAt = new Date().toISOString(),
 ): TraceContext | undefined {
@@ -163,17 +172,30 @@ export function traceContextFromQoderHookBody(
   body: unknown,
   capturedAt = new Date().toISOString(),
 ): TraceContext | undefined {
-  if (!isRecord(body) || body.client !== "qoder") return undefined;
+  return traceContextFromTranscriptHook("qoder", body, capturedAt);
+}
+
+export function traceContextFromAntigravityHookBody(
+  body: unknown,
+  capturedAt = new Date().toISOString(),
+): TraceContext | undefined {
+  return traceContextFromTranscriptHook("antigravity", body, capturedAt);
+}
+
+function traceContextFromTranscriptHook(
+  client: "qoder" | "antigravity", body: unknown, capturedAt: string,
+): TraceContext | undefined {
+  if (!isRecord(body) || body.client !== client) return undefined;
   const sessionId = stringField(body, "sessionId");
   const turnId = stringField(body, "turnId");
   if (!sessionId || !turnId) return undefined;
   const cwd = pathField(body, "cwd");
   return pruneTraceContext({
-    schemaVersion: "1", client: "qoder", sessionId, turnId,
+    schemaVersion: "1", client, sessionId, turnId,
     transcriptPath: pathField(body, "transcriptPath"),
     cwd, memoryProject: resolveMemoryProject(cwd),
     workspaceKind: stringField(body, "workspaceKind"),
-    contextOrigin: "qoder-hook-body", capturedAt,
+    contextOrigin: `${client}-hook-body`, capturedAt,
   });
 }
 
@@ -216,6 +238,19 @@ export function traceContextFromDshSessionEventLog(
   return traceContextFromDshBody(body, "dsh-session-event-log", capturedAt);
 }
 
+// DSH derives its trace context from the particular Cordis event.
+export const TRACE_HOOK_BODY_PARSERS = {
+  codex: traceContextFromCodexHookBody,
+  claude: traceContextFromClaudeHookBody,
+  opencode: traceContextFromOpenCodeHookBody,
+  codebuddy: traceContextFromCodeBuddyHookBody,
+  workbuddy: traceContextFromCodeBuddyHookBody,
+  trae: traceContextFromTraeHookBody,
+  cursor: traceContextFromCursorHookBody,
+  qoder: traceContextFromQoderHookBody,
+  antigravity: traceContextFromAntigravityHookBody,
+} satisfies Record<Exclude<TraceClient, "dsh">, typeof traceContextFromCodexHookBody>;
+
 export function traceContextFromCurrentTurnRecord(
   value: unknown,
 ): TraceContext | undefined {
@@ -227,7 +262,7 @@ export function traceContextFromCurrentTurnRecord(
   if (!capturedAt || !Number.isFinite(Date.parse(capturedAt))) return undefined;
   const client = stringField(trace, "client");
   if (!isTraceClient(client)) return undefined;
-  const readPathField = (client === "cursor" || client === "qoder") ? pathField : stringField;
+  const readPathField = (client === "cursor" || client === "qoder" || client === "antigravity") ? pathField : stringField;
   const cwd = readPathField(trace, "cwd");
   return pruneTraceContext({
     schemaVersion: "1",
@@ -277,15 +312,7 @@ function pruneRecord<T extends Record<string, unknown>>(value: T): T {
 }
 
 export function isTraceClient(value: unknown): value is TraceClient {
-  return value === "codex"
-    || value === "claude"
-    || value === "dsh"
-    || value === "opencode"
-    || value === "codebuddy"
-    || value === "workbuddy"
-    || value === "trae"
-    || value === "cursor"
-    || value === "qoder";
+  return CLIENT_DESCRIPTORS.some(({ traceClientId }) => traceClientId === value);
 }
 
 function traceContextFromDshBody(

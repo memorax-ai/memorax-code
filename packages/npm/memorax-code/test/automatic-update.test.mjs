@@ -4,9 +4,9 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { stageAdapterCommon } from "./support/stage-package-fixture.mjs";
 
 const packageRoot = dirname(dirname(fileURLToPath(import.meta.url)));
-const commonRoot = join(packageRoot, "..", "..", "ts", "memorax-code-adapter-common", "src");
 
 test("automatic update checks once per successful eight-hour window", async (t) => {
   const { api, memoraxCodeHome } = await fixture(t);
@@ -162,9 +162,9 @@ test("npm registry JSON preserves recognized causes without retaining response t
   })), {});
 });
 
-test("update diagnostics relay all nine client failures including Qoder within the input bound", async (t) => {
+test("update diagnostics relay all ten client failures including Antigravity within the input bound", async (t) => {
   const { diagnostics, memoraxCodeHome } = await fixture(t);
-  const clients = ["codex", "claude", "dsh", "opencode", "codebuddy", "workbuddy", "trae", "cursor", "qoder"];
+  const clients = ["codex", "claude", "dsh", "opencode", "codebuddy", "workbuddy", "trae", "cursor", "qoder", "antigravity"];
   const clientFailures = clients.map((client, index) => ({
     client,
     failure: { errorCode: "CLIENT_HOOKS_WRITE_FAILED", stage: "hooks-write", systemCode: "EACCES",
@@ -181,7 +181,7 @@ test("update diagnostics relay all nine client failures including Qoder within t
   const output = [];
   diagnostics.reportUpdateFailure(failure, { home: memoraxCodeHome, write: line => output.push(line) });
   assert.equal(output.filter(line => line.startsWith("Diagnostic:")).length, clients.length);
-  assert.match(output.join("\n"), /CLIENT_HOOKS_WRITE_FAILED.*qoder\.hooks-write/);
+  assert.match(output.join("\n"), /CLIENT_HOOKS_WRITE_FAILED.*antigravity\.hooks-write/);
   assert.doesNotMatch(output.join("\n"), /private-client-failure-canary|UPDATE_RECONCILE_FAILED/);
 });
 
@@ -555,9 +555,8 @@ async function fixture(t) {
     [join(packageRoot, "lib", "update-diagnostics.mjs"), "lib/update-diagnostics.mjs"],
     [join(packageRoot, "lib", "setup-diagnostics.mjs"), "lib/setup-diagnostics.mjs"],
     [join(packageRoot, "lib", "npm-invocation.mjs"), "lib/npm-invocation.mjs"],
-    ...["config-utils.mjs", "diagnostic-record.mjs", "deployment-failure.mjs", "automatic-update-state.mjs", "runtime-record.mjs", "windows-directory-retry.mjs", "package-recovery.mjs", "setup-completion.mjs"]
-      .map((name) => [join(commonRoot, name), `lib/memorax-code-adapter-common/src/${name}`]),
   ];
+  await stageAdapterCommon(root);
   await Promise.all(files.map(async ([source, relativeTarget]) => {
     const target = join(root, relativeTarget);
     await mkdir(dirname(target), { recursive: true });

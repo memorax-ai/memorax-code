@@ -33,9 +33,12 @@ test("unhealthy backend restores the persisted shared client selection", async (
   const root = await mkdtemp(join(tmpdir(), "memorax-code-claude-ensure-start-"));
   const callsPath = join(root, "calls.jsonl");
   const command = await fakeMemoraxCode(root);
-  const memoraxCodeHome = join(root, "memorax-code-home");
+  const memoraxCodeHome = join(root, "memorax-code-home\u00a0");
   const claudeHome = join(root, "claude-home");
   try {
+    const neighbor = join(memoraxCodeHome.trimEnd(), "adapters", "claude-code");
+    await mkdir(neighbor, { recursive: true });
+    await writeFile(join(neighbor, "state.json"), JSON.stringify({ version: 1, integration: "hooks", enabled: false }));
     const result = await runHook({
       MEMORAX_CODE_HOME: memoraxCodeHome,
       CLAUDE_CONFIG_DIR: claudeHome,
@@ -60,6 +63,29 @@ test("unhealthy backend restores the persisted shared client selection", async (
     ]]);
   } finally {
     await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("Claude recovery preserves disabled, unreadable and unsupported adapter state", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "memorax-code-claude-ensure-state-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const home = join(root, "state\u00a0");
+  const dir = join(home, "adapters", "claude-code");
+  await mkdir(dir, { recursive: true });
+  const calls = join(root, "calls");
+  const command = await fakeMemoraxCode(root);
+  const backend = await healthyBackend(false);
+  t.after(backend.close);
+  for (const state of ['{"version":1,"integration":"hooks","enabled":false}', "{", "null",
+    '{"version":2,"integration":"hooks","enabled":true}', '{"version":1,"integration":"unsupported","enabled":true}']) {
+    await writeFile(join(dir, "state.json"), state);
+    const result = await runHook({
+      MEMORAX_CODE_HOME: home, CLAUDE_CONFIG_DIR: join(root, "claude"), MEMORAX_CODE_BACKEND_URL: backend.url,
+      MEMORAX_CODE_CLAUDE_LIFECYCLE_COMMAND: command, MEMORAX_CODE_TEST_ARGS_PATH: calls,
+    });
+    assert.equal(result.code, 0, result.stderr);
+    assert.deepEqual(await readCalls(calls), []);
+    assert.equal(await readFile(join(dir, "state.json"), "utf8"), state);
   }
 });
 
@@ -225,10 +251,10 @@ async function fakeMemoraxCode(root) {
   return path;
 }
 
-async function healthyBackend() {
+async function healthyBackend(healthy = true) {
   const server = createServer((request, response) => {
     if (request.url === "/health") {
-      response.writeHead(200, { "content-type": "application/json" });
+      response.writeHead(healthy ? 200 : 503, { "content-type": "application/json" });
       response.end(JSON.stringify({ ok: true, service: "memorax-code-backend" }));
       return;
     }

@@ -1,17 +1,24 @@
+import { CLIENT_DESCRIPTORS, type ClientDescriptor } from "../../../memorax-code-adapter-common/src/clients/client-descriptors.mjs";
+import type { ManagedClients } from "./client-selection.js";
 import type { AdapterReport } from "./participant.js";
 
 // Lifecycle names and legacy report fields are independent of Hook wire IDs.
-export const LIFECYCLE_CLIENTS = [
-  { id: "codex", name: "Codex", reportKey: "codexAdapter", skillKey: "codexSkills", hookKey: undefined },
-  { id: "claude", name: "Claude Code", reportKey: "claudeAdapter", skillKey: "claudeSkills", hookKey: undefined },
-  { id: "dsh", name: "DSH", reportKey: "dshAdapter", skillKey: undefined, hookKey: undefined },
-  { id: "opencode", name: "OpenCode", reportKey: "opencodeAdapter", skillKey: "opencodeSkills", hookKey: undefined },
-  { id: "codebuddy", name: "CodeBuddy CLI", reportKey: "codebuddyAdapter", skillKey: "codebuddySkills", hookKey: "codebuddyHooks" },
-  { id: "workbuddy", name: "WorkBuddy", reportKey: "workbuddyAdapter", skillKey: "codebuddySkills", hookKey: "codebuddyHooks" },
-  { id: "trae", name: "Trae", reportKey: "traeAdapter", skillKey: "traeSkills", hookKey: "traeHooks" },
-  { id: "cursor", name: "Cursor", reportKey: "cursorAdapter", skillKey: "cursorSkills", hookKey: "cursorHooks" },
-  { id: "qoder", name: "Qoder", reportKey: "qoderAdapter", skillKey: "qoderSkills", hookKey: "qoderHooks" },
-] as const;
+const REPORT_FIELDS = {
+  codex: { skillKey: "codexSkills", hookKey: undefined },
+  claude: { skillKey: "claudeSkills", hookKey: undefined },
+  dsh: { skillKey: undefined, hookKey: undefined },
+  opencode: { skillKey: "opencodeSkills", hookKey: undefined },
+  codebuddy: { skillKey: "codebuddySkills", hookKey: "codebuddyHooks" },
+  workbuddy: { skillKey: "codebuddySkills", hookKey: "codebuddyHooks" },
+  trae: { skillKey: "traeSkills", hookKey: "traeHooks" },
+  cursor: { skillKey: "cursorSkills", hookKey: "cursorHooks" },
+  qoder: { skillKey: "qoderSkills", hookKey: "qoderHooks" },
+  antigravity: { skillKey: "antigravitySkills", hookKey: "antigravityHooks" },
+} as const satisfies Record<ClientDescriptor["id"], { skillKey?: keyof AdapterReport; hookKey?: keyof AdapterReport }>;
+
+export const LIFECYCLE_CLIENTS = Object.freeze(CLIENT_DESCRIPTORS.map(({ id, displayName }) => ({
+  id, name: displayName, reportKey: `${id}Adapter` as const, ...REPORT_FIELDS[id],
+})));
 
 export type LifecycleClient = typeof LIFECYCLE_CLIENTS[number];
 export type LifecycleClientId = LifecycleClient["id"];
@@ -73,4 +80,40 @@ export function summarizeAdapterReport(report: AdapterReport): AdapterReportSumm
 
 export function isAdapterReady(report: AdapterReport): boolean {
   return summarizeAdapterReport(report).ready;
+}
+
+export function isOptionalUnavailableDshAdapter(report: AdapterReport | undefined): boolean {
+  return Boolean(report?.optional === true && !isAdapterReady(report));
+}
+
+export function isOptionalUnconfiguredClaudeAdapter(report: AdapterReport | undefined, codexAdapter: AdapterReport | undefined): boolean {
+  return Boolean(report && codexAdapter && isAdapterReady(codexAdapter)
+    && report.ok !== false && report.installed !== true && !report.error);
+}
+
+type StatusClientSummary = AdapterReportSummary & Readonly<{
+  accepted: boolean;
+  optionalUnavailable: boolean;
+}>;
+
+export type MemoraxCodeStatusSummary = Readonly<{
+  version: 1;
+  backendReady: boolean;
+  clients: Partial<Record<LifecycleClientId, StatusClientSummary>>;
+  managedClients?: ManagedClients;
+}>;
+
+export function summarizeStatus(backendReady: boolean, reports: ClientAdapterReports, managedClients?: ManagedClients): MemoraxCodeStatusSummary {
+  const clients: Partial<Record<LifecycleClientId, StatusClientSummary>> = {};
+  for (const { client, report } of lifecycleAdapterReports(reports)) {
+    const summary = summarizeAdapterReport(report);
+    const optionalUnavailable = client.id === "dsh" && isOptionalUnavailableDshAdapter(report);
+    clients[client.id] = {
+      ...summary,
+      accepted: summary.ready || optionalUnavailable
+        || (client.id === "claude" && isOptionalUnconfiguredClaudeAdapter(report, reports.codexAdapter)),
+      optionalUnavailable,
+    };
+  }
+  return { version: 1, backendReady, clients, ...(managedClients && { managedClients }) };
 }

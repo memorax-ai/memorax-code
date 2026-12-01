@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
+import { nonBlankPath } from "../runtime-record.mjs";
 import { withJsonFileLockAsync } from "../config-utils.mjs";
 import { createLinuxSecretServiceBackend } from "./linux-secret-service.mjs";
 import { createMacosKeychainBackend } from "./macos-keychain.mjs";
@@ -184,8 +185,8 @@ async function clearTrialCredentialRecordLocked(options) {
 
 function resolveStoreHome(options) {
   const env = isRecord(options?.env) ? options.env : process.env;
-  const configured = nonEmptyString(options?.memoraxCodeHome)
-    ?? nonEmptyString(env.MEMORAX_CODE_HOME)
+  const configured = nonBlankPath(options?.memoraxCodeHome)
+    ?? nonBlankPath(env.MEMORAX_CODE_HOME)
     ?? join(homedir(), ".memorax-code");
   return normalizedHome(configured, resolve);
 }
@@ -195,7 +196,7 @@ function normalizedHome(value, resolveHome) {
     throw new TypeError("Trial credential store requires a valid MemoraX Code home");
   }
   try {
-    const resolved = resolveHome(value.trim());
+    const resolved = resolveHome(value);
     if (typeof resolved !== "string" || !resolved || resolved.includes("\0")) {
       throw new TypeError();
     }
@@ -266,10 +267,6 @@ function sanitizedBackendError(error, operation) {
 
 function isProvisioningSeed(record) {
   return record.state === "provisioning" && record.account_id === null;
-}
-
-function nonEmptyString(value) {
-  return typeof value === "string" && value.trim() ? value.trim() : undefined;
 }
 
 function isRecord(value) {

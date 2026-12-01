@@ -9,12 +9,9 @@ import test from "node:test";
 import { parse } from "../../../ts/memorax-code-backend/node_modules/smol-toml/dist/index.js";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { commandOnPath } from "../lib/vscode-extension-command.mjs";
+import { stageAdapterCommon } from "./support/stage-package-fixture.mjs";
 
 const setupPath = fileURLToPath(new URL("../bin/memorax-code-setup.mjs", import.meta.url));
-const adapterCommonSourceRoot = fileURLToPath(new URL(
-  "../../../ts/memorax-code-adapter-common/src/",
-  import.meta.url,
-));
 const codexAdapterSourceRoot = fileURLToPath(new URL(
   "../../../ts/memorax-code-codex-adapter/",
   import.meta.url,
@@ -113,7 +110,7 @@ function assertConfiguredValuesPreserved(expected, actual, path = "config") {
   }
 }
 
-const clientIds = ["codex", "claude", "dsh", "opencode", "codebuddy", "workbuddy", "trae", "cursor", "qoder"];
+const clientIds = ["codex", "claude", "dsh", "opencode", "codebuddy", "workbuddy", "trae", "cursor", "qoder", "antigravity"];
 const laterClientFixtures = [
   { client: "opencode", available: { opencodeCliAvailable: true }, detected: /OpenCode CLI: found in PATH/ },
   { client: "codebuddy", available: { codebuddyAvailable: true }, detected: /CodeBuddy CLI: codebuddy 9\.9\.9-test/ },
@@ -121,6 +118,7 @@ const laterClientFixtures = [
   { client: "trae", available: { traeAvailable: true }, detected: /Trae application: detected/ },
   { client: "cursor", available: { cursorAvailable: true }, detected: /Cursor application: detected/ },
   { client: "qoder", available: { qoderAvailable: true }, detected: /Qoder application: detected/ },
+  { client: "antigravity", available: { antigravityAvailable: true }, detected: /Antigravity application: detected/ },
 ];
 
 function legacyClientConfig(omitted, selected = "codex") {
@@ -194,7 +192,7 @@ async function startMockMemorax({ status = 200, body = { success: true, data: { 
   };
 }
 
-async function runSetup({ existingCache = false, explicitCache = false, codexRegistered, hookRuntimeFailure, failStartOnce = false, adapterStartFailure = false, connectionAuthorityFailure = false, runtimeAuthorityFailureCode, officialMode = false, codexConfig, memoraxCodeConfig, memoraxCodeConfigMode, activeManagedClients, emptyClaudeSettings = false, claudeAvailable = true, claudeVersionFails = false, claudeSettingsText, codexAvailable = true, codexAppOnly = false, vscodeOnly = false, dshProfiles = [], opencodeAvailable = false, opencodeXdgAvailable = false, opencodeCliAvailable = false, codebuddyAvailable = false, codebuddyNativeConfig = false, workbuddyAvailable = false, legacyWorkBuddyInstallation = false, failingBuddyVersion, missingBuddyStatus, traeAvailable = false, cursorAvailable = false, qoderAvailable = false, skipCodexPluginInstall = false, skipClaudeAdapterInstall = false, skipOpenCodeAdapterInstall = false, skipCodeBuddyAdapterInstall = false, skipWorkBuddyAdapterInstall = false, skipTraeAdapterInstall = false, skipCursorAdapterInstall = false, skipQoderAdapterInstall = false, unavailableStatus = false, prefixedStatus = false, input = "", nativeSetupArgs = [], interactive = true, npmCommand = "install", updateMode = false, setupMode = "automatic", memoraxVerify, memoraxEnv = {}, memoryStatusFixture, tamperApiKeyAfterStart = false, trialProvisionFailure = false, hookSnapshot = [], hookUpdatePlan = [], hookFullReview = false, hookFullReviewMissing = false, hookSnapshotFails = false, hookCheckFails = false, hookTrustFails = false, detectedUserId = "memory-user", detectedLanguage = "zh", ttyOverride, clientSelectionMigrated = true, earlierSetupCompleted = false, configDuringStart } = {}) {
+async function runSetup({ existingCache = false, explicitCache = false, codexRegistered, hookRuntimeFailure, failStartOnce = false, adapterStartFailure = false, connectionAuthorityFailure = false, runtimeAuthorityFailureCode, officialMode = false, codexConfig, memoraxCodeConfig, memoraxCodeConfigMode, activeManagedClients, emptyClaudeSettings = false, claudeAvailable = true, claudeVersionFails = false, claudeSettingsText, codexAvailable = true, codexAppOnly = false, vscodeOnly = false, dshProfiles = [], opencodeAvailable = false, opencodeXdgAvailable = false, opencodeCliAvailable = false, codebuddyAvailable = false, codebuddyNativeConfig = false, workbuddyAvailable = false, legacyWorkBuddyInstallation = false, failingBuddyVersion, missingBuddyStatus, traeAvailable = false, cursorAvailable = false, qoderAvailable = false, antigravityAvailable = false, skipCodexPluginInstall = false, skipClaudeAdapterInstall = false, skipOpenCodeAdapterInstall = false, skipCodeBuddyAdapterInstall = false, skipWorkBuddyAdapterInstall = false, skipTraeAdapterInstall = false, skipCursorAdapterInstall = false, skipQoderAdapterInstall = false, skipAntigravityAdapterInstall = false, unavailableStatus = false, prefixedStatus = false, statusFixture, input = "", nativeSetupArgs = [], interactive = true, npmCommand = "install", updateMode = false, setupMode = "automatic", memoraxVerify, memoraxEnv = {}, memoryStatusFixture, tamperApiKeyAfterStart = false, trialProvisionFailure = false, hookSnapshot = [], hookUpdatePlan = [], hookFullReview = false, hookFullReviewMissing = false, hookSnapshotFails = false, hookCheckFails = false, hookTrustFails = false, detectedUserId = "memory-user", detectedLanguage = "zh", ttyOverride, clientSelectionMigrated = true, earlierSetupCompleted = false, configDuringStart } = {}) {
   const root = await mkdtemp(join(tmpdir(), "memorax-code-setup-"));
   const binDir = join(root, "bin");
   const codexHome = join(root, "codex-home");
@@ -209,6 +207,7 @@ async function runSetup({ existingCache = false, explicitCache = false, codexReg
   const traeHome = join(home, ".trae-cn");
   const cursorHome = join(home, ".cursor");
   const qoderHome = join(home, ".qoder");
+  const antigravityHome = join(home, ".gemini", "config");
   const fakeBin = join(root, "fake-bin");
   const libDir = join(root, "lib");
   const nodeModulesDir = join(root, "node_modules");
@@ -265,45 +264,15 @@ async function runSetup({ existingCache = false, explicitCache = false, codexReg
     "}",
     "",
   ].join("\n"));
+  const antigravityAdapterDir = join(libDir, "memorax-code-antigravity-adapter", "src");
+  await mkdir(antigravityAdapterDir, { recursive: true });
+  await writeFile(join(antigravityAdapterDir, "adapter-paths.mjs"), [
+    "export const defaultAntigravityHome = () => process.env.ANTIGRAVITY_CONFIG_DIR;",
+    "export const antigravityInstallationDetected = () => process.env.MEMORAX_CODE_TEST_ANTIGRAVITY_AVAILABLE === '1';",
+  ].join("\n"));
   await mkdir(nodeModulesDir, { recursive: true });
   await copyFile(setupPath, join(binDir, "memorax-code-setup.mjs"));
-  const adapterCommonDir = join(libDir, "memorax-code-adapter-common", "src");
-  await mkdir(adapterCommonDir, { recursive: true });
-  for (const file of [
-    "backend-connection.mjs",
-    "hooks/capture-cwd-hook.mjs",
-    "hooks/client-hook-launcher.mjs",
-    "clients/codebuddy-command.mjs",
-    "windows-directory-retry.mjs",
-    "file-tree-match.mjs",
-    "clients/codex-plugin-artifact.mjs",
-    "automatic-update-state.mjs",
-    "config-utils.mjs",
-    "diagnostic-record.mjs",
-    "deployment-failure.mjs",
-    "hooks/ensure-backend-runner.mjs",
-    "hooks/hook-diagnostics.mjs",
-    "memorax-code-config-file.mjs",
-    "hooks/hook-runtime-generation.mjs",
-    "memorax-defaults.mjs",
-    "jev-config-defaults.mjs",
-    "hooks/memory-skill-reminder-hook.mjs",
-    "hooks/memory-skill-reminder-policy.mjs",
-    "repo-memory/repo-memory-auto-build.mjs",
-    "repo-memory/repo-memory-job-artifacts.mjs",
-    "repo-memory/repo-memory-job-marker.mjs",
-    "repo-memory/repo-memory-repository.mjs",
-    "repo-memory/repo-memory-shared-bundle.mjs",
-    "repo-memory/repo-memory-job-context.mjs",
-    "personal-memory/procedure-memory-context.mjs",
-    "personal-memory/user-profile-context.mjs",
-    "runtime-record.mjs",
-    "setup-completion.mjs",
-  ]) {
-    const target = join(adapterCommonDir, file);
-    await mkdir(dirname(target), { recursive: true });
-    await copyFile(join(adapterCommonSourceRoot, file), target);
-  }
+  const adapterCommonDir = await stageAdapterCommon(root);
   for (const file of ["src/config.mjs", "src/hook-manifest.mjs", "src/runtime-observation.mjs", ".codebuddy-plugin/plugin.json"]) {
     const target = join(libDir, "memorax-code-codebuddy-adapter", file);
     await mkdir(dirname(target), { recursive: true });
@@ -358,7 +327,6 @@ async function runSetup({ existingCache = false, explicitCache = false, codexReg
   }
   for (const file of [
     "adapter-paths.mjs",
-    "config-utils.mjs",
     "config.mjs",
     "session-registry.mjs",
   ]) {
@@ -520,51 +488,39 @@ async function runSetup({ existingCache = false, explicitCache = false, codexReg
     "  if (process.env.MEMORAX_CODE_BACKEND_SUPPRESS_GUIDANCE === '1') console.error('suppressed guidance env seen');",
     "}",
     "if (process.argv[2] === 'stop') console.error('fake memorax-code stop output');",
-    "const clientsIndex = process.argv.indexOf('--clients');",
-    "const clientMode = clientsIndex >= 0 ? process.argv[clientsIndex + 1] : 'all';",
-    "const selectedClients = new Set(clientMode === 'all' ? ['codex', 'claude', 'dsh', 'opencode', 'codebuddy', 'workbuddy', 'trae', 'cursor', 'qoder'] : clientMode.split(','));",
-    "const codexEnabled = selectedClients.has('codex');",
-    "const claudeEnabled = selectedClients.has('claude');",
-    "const opencodeEnabled = selectedClients.has('opencode');",
-    "const codebuddyEnabled = selectedClients.has('codebuddy') && process.env.MEMORAX_CODE_TEST_MISSING_BUDDY_STATUS !== 'codebuddy';",
-    "const workbuddyEnabled = selectedClients.has('workbuddy') && process.env.MEMORAX_CODE_TEST_MISSING_BUDDY_STATUS !== 'workbuddy';",
-    "const traeEnabled = selectedClients.has('trae');",
-    "const cursorEnabled = selectedClients.has('cursor');",
-    "const qoderEnabled = selectedClients.has('qoder');",
-    "const dshEnabled = selectedClients.has('dsh') && process.env.MEMORAX_CODE_TEST_DSH_ENABLED === '1';",
-    "if (process.argv[2] === 'status' && process.env.MEMORAX_CODE_TEST_UNAVAILABLE_STATUS === '1') {",
-    "  console.error('memorax-code: ok');",
-    "  console.error('backend: ok http://127.0.0.1:8787 status=200');",
-    "  console.error('codex adapter: not enabled integration=hooks');",
-    "  if (claudeEnabled) console.error('claude adapter: ok integration=hooks skills=ok');",
-    "  process.exit(0);",
-    "}",
     "if (process.argv[2] === 'status') {",
-    "  if (process.env.MEMORAX_CODE_TEST_PREFIXED_STATUS === '1') {",
-    "    console.error('[MemoraX Code Backend]: MemoraX Code Backend status: \\x1b[34m\\x1b[1mEnabled\\x1b[0m');",
-    "    console.error('[MemoraX Code Backend]: Backend status: \\x1b[34m\\x1b[1mEnabled\\x1b[0m http://127.0.0.1:8787 status=200');",
-    "    if (codexEnabled) console.error('[MemoraX Code Backend]: Codex adapter: \\x1b[32mok\\x1b[0m integration=hooks skills=plugin-managed');",
-    "    if (claudeEnabled) console.error('[MemoraX Code Backend]: Claude adapter: \\x1b[32mok\\x1b[0m integration=hooks skills=ok');",
-    "    if (opencodeEnabled) console.error('[MemoraX Code Backend]: OpenCode adapter: \\x1b[32mok\\x1b[0m integration=plugin skills=ok');",
-    "    if (codebuddyEnabled) console.error('[MemoraX Code Backend]: CodeBuddy adapter: \\x1b[32mok\\x1b[0m integration=hooks skills=ok');",
-    "    if (workbuddyEnabled) console.error('[MemoraX Code Backend]: WorkBuddy adapter: \\x1b[32mok\\x1b[0m integration=hooks skills=ok');",
-    "    if (traeEnabled) console.error('[MemoraX Code Backend]: Trae adapter: \\x1b[32mok\\x1b[0m integration=hooks skills=installed hook-runtime=unverified');",
-    "    if (cursorEnabled) console.error('[MemoraX Code Backend]: Cursor adapter: \\x1b[32mok\\x1b[0m integration=hooks skills=installed hook-runtime=unverified');",
-    "    if (qoderEnabled) console.error('[MemoraX Code Backend]: Qoder adapter: \\x1b[32mok\\x1b[0m integration=hooks skills=installed hook-runtime=unverified');",
-    "    if (dshEnabled) console.error('[MemoraX Code Backend]: DSH adapter: \\x1b[32mok\\x1b[0m integration=plugin profiles=ok');",
-    "    process.exit(0);",
+    "  const ids = ['codex', 'claude', 'dsh', 'opencode', 'codebuddy', 'workbuddy', 'trae', 'cursor', 'qoder', 'antigravity'];",
+    "  const selection = process.argv[process.argv.indexOf('--clients') + 1];",
+    "  const selected = ids.filter((id) => selection === 'all' || selection.split(',').includes(id));",
+    "  const humanStatus = process.env.MEMORAX_CODE_TEST_PREFIXED_STATUS === '1'",
+    "    ? '\\x1b[36mClient prêt : LIBELLÉ_DE_TEST\\x1b[0m'",
+    "    : ['memorax-code: ok', 'backend: ok', ...selected.map((id) => id + ' adapter: ok')].join('\\n');",
+    "  if (!process.argv.includes('--json')) { console.log(humanStatus); process.exit(0); }",
+    `  const fixture = ${JSON.stringify(statusFixture)};`,
+    "  if (fixture) {",
+    "    console.log(fixture.output);",
+    "    console.error(fixture.stderr ?? humanStatus);",
+    "    process.exit(fixture.exitCode ?? 0);",
     "  }",
-    "  console.error('memorax-code: ok');",
-    "  console.error('backend: ok http://127.0.0.1:8787 status=200');",
-    "  if (codexEnabled) console.error('codex adapter: ok integration=hooks skills=plugin-managed');",
-    "  if (claudeEnabled) console.error('claude adapter: ok integration=hooks skills=ok');",
-    "  if (opencodeEnabled) console.error('opencode adapter: ok integration=plugin skills=ok');",
-    "  if (codebuddyEnabled) console.error('codebuddy adapter: ok integration=hooks skills=ok');",
-    "  if (workbuddyEnabled) console.error('workbuddy adapter: ok integration=hooks skills=ok');",
-    "  if (traeEnabled) console.error('trae adapter: ok integration=hooks skills=installed hook-runtime=unverified');",
-    "  if (cursorEnabled) console.error('cursor adapter: ok integration=hooks skills=installed hook-runtime=unverified');",
-    "  if (qoderEnabled) console.error('qoder adapter: ok integration=hooks skills=installed hook-runtime=unverified');",
-    "  if (dshEnabled) console.error('dsh adapter: ok integration=plugin profiles=ok');",
+    "  const clients = {};",
+    "  const adapters = {};",
+    "  for (const id of selected) {",
+    "    if (id === process.env.MEMORAX_CODE_TEST_MISSING_BUDDY_STATUS) continue;",
+    "    const optionalUnavailable = id === 'dsh' && process.env.MEMORAX_CODE_TEST_DSH_ENABLED !== '1';",
+    "    const optionalClaude = id === 'claude' && selected.includes('codex') && process.env.MEMORAX_CODE_TEST_UNAVAILABLE_STATUS === '1';",
+    "    const ready = !optionalUnavailable && !optionalClaude;",
+    "    const integration = ['dsh', 'opencode'].includes(id) ? 'plugin' : 'hooks';",
+    "    clients[id] = { ready, accepted: ready || optionalUnavailable || optionalClaude, optionalUnavailable,",
+    "      installed: ready, enabled: ready, integration, activationRequired: id === 'trae',",
+    "      ...(id === 'trae' ? { hookStatus: 'unverified', configured: true, runtimeObserved: false } : {}) };",
+    "    adapters[id + 'Adapter'] = { ok: !optionalUnavailable, installed: ready, enabled: ready, integration };",
+    "  }",
+    "  let managedClients;",
+    "  try { managedClients = JSON.parse(readFileSync(join(process.env.MEMORAX_CODE_HOME, 'runtime', 'backend', 'managed-clients.json'), 'utf8')); } catch {}",
+    "  const ok = Object.values(clients).every((client) => client.accepted);",
+    "  console.log(JSON.stringify({ ok, action: 'status', backend: { ok: true }, ...adapters,",
+    "    summary: { version: 1, backendReady: true, clients, managedClients }, message: humanStatus }));",
+    "  process.exit(ok ? 0 : 1);",
     "}",
     "process.exit(0);",
     "",
@@ -682,6 +638,7 @@ async function runSetup({ existingCache = false, explicitCache = false, codexReg
   if (traeAvailable) await mkdir(traeHome, { recursive: true });
   if (cursorAvailable) await mkdir(cursorHome, { recursive: true });
   if (qoderAvailable) await mkdir(qoderHome, { recursive: true });
+  if (antigravityAvailable) await mkdir(antigravityHome, { recursive: true });
   const cacheMarketplace = existingCache ? "personal" : explicitCache ? "memorax-code" : undefined;
   if (cacheMarketplace) {
     const cacheDir = join(codexHome, "plugins", "cache", cacheMarketplace, "memorax-code-codex-adapter", "0.1.0");
@@ -795,6 +752,8 @@ async function runSetup({ existingCache = false, explicitCache = false, codexReg
     TRAE_CN_HOME: traeHome,
     CURSOR_HOME: cursorHome,
     QODER_CONFIG_DIR: qoderHome,
+    ANTIGRAVITY_CONFIG_DIR: antigravityHome,
+    GEMINI_CLI_HOME: home,
     TRAE_HOME: "",
     MEMORAX_CODE_HOME: memoraxCodeHome,
     PATH: codexAppOnly || vscodeOnly
@@ -814,9 +773,11 @@ async function runSetup({ existingCache = false, explicitCache = false, codexReg
     MEMORAX_CODE_SKIP_TRAE_ADAPTER_INSTALL: skipTraeAdapterInstall ? "1" : "0",
     MEMORAX_CODE_SKIP_CURSOR_ADAPTER_INSTALL: skipCursorAdapterInstall ? "1" : "0",
     MEMORAX_CODE_SKIP_QODER_ADAPTER_INSTALL: skipQoderAdapterInstall ? "1" : "0",
+    MEMORAX_CODE_SKIP_ANTIGRAVITY_ADAPTER_INSTALL: skipAntigravityAdapterInstall ? "1" : "0",
     MEMORAX_CODE_TEST_TRAE_AVAILABLE: traeAvailable ? "1" : "0",
     MEMORAX_CODE_TEST_CURSOR_AVAILABLE: cursorAvailable ? "1" : "0",
     MEMORAX_CODE_TEST_QODER_AVAILABLE: qoderAvailable ? "1" : "0",
+    MEMORAX_CODE_TEST_ANTIGRAVITY_AVAILABLE: antigravityAvailable ? "1" : "0",
     MEMORAX_CODE_TEST_FAIL_START_ONCE: failStartOnce ? "1" : "0",
     MEMORAX_CODE_TEST_ADAPTER_START_FAILURE: adapterStartFailure ? "1" : "0",
     MEMORAX_CODE_TEST_RUNTIME_AUTHORITY_FAILURE: runtimeAuthorityFailureCode
@@ -880,6 +841,7 @@ async function runSetup({ existingCache = false, explicitCache = false, codexReg
     traeHome,
     cursorHome,
     qoderHome,
+    antigravityHome,
     memoraxEndpoint: memoraxServer?.url,
     memoraxRequests: memoraxServer?.requests ?? [],
     activeHookRuntimeBefore,
@@ -1029,6 +991,52 @@ test("setup update mode skips MemoraX credentials and silently trusts verified H
   }
 });
 
+test("setup rejects unsupported status JSON even when human output reports readiness", async (t) => {
+  const base = { ok: true, action: "status", summary: { version: 1, backendReady: true, clients: {} } };
+  for (const [name, output] of [
+    ["malformed", "{malformed"],
+    ["missing summary", JSON.stringify({ ok: true, action: "status" })],
+    ["unknown version", JSON.stringify({ ...base, summary: { ...base.summary, version: 2 } })],
+    ["overall status failed", JSON.stringify({ ...base, ok: false })],
+    ["Backend unavailable", JSON.stringify({ ...base, summary: { ...base.summary, backendReady: false } })],
+  ]) {
+    await t.test(name, async () => {
+      const run = await runSetup({
+        updateMode: true, codexAvailable: false, claudeAvailable: false,
+        memoraxCodeConfig: "[clients]\ncodex = false\nclaude = false\ndsh = false\n",
+        statusFixture: { output, stderr: "memorax-code: ok\nbackend: ok" },
+      });
+      try {
+        assert.equal(run.result.code, 1, run.result.stderr);
+        assert.match(run.log, /^memorax-code status --clients none --json$/m);
+        assert.doesNotMatch(run.result.stderr, /\{malformed|"backendReady"/);
+        await assertSetupIncomplete(run);
+      } finally {
+        await rm(run.root, { recursive: true, force: true });
+      }
+    });
+  }
+});
+
+test("setup reuses the Backend's projected managed clients without reading its private marker", async () => {
+  const run = await runSetup({
+    codexAvailable: false, claudeAvailable: false, updateMode: true,
+    memoraxCodeConfig: "[clients]\ncodex = false\nclaude = false\ndsh = false\n",
+    statusFixture: { output: JSON.stringify({ ok: true, action: "status", summary: {
+      version: 1, backendReady: true, clients: {}, managedClients: { codex: false, claude: false, dsh: false, opencode: false },
+    } }) },
+    memoraxEnv: { MEMORAX_CODE_SETUP_REUSE_RESTORED_BACKEND: "1" },
+  });
+  try {
+    assert.equal(run.result.code, 0, run.result.stderr);
+    assert.doesNotMatch(run.log, /^memorax-code start /m);
+    assert.equal((run.log.match(/^memorax-code status --clients none --json$/gm) ?? []).length, 1);
+    await assertSetupComplete(run);
+  } finally {
+    await rm(run.root, { recursive: true, force: true });
+  }
+});
+
 test("setup update reuses a restored Backend when client selection is unchanged", async () => {
   const run = await runSetup({
     codexAvailable: false,
@@ -1069,6 +1077,32 @@ test("setup update falls back when a persisted client is no longer available", a
     await assertSetupComplete(run);
   } finally {
     await rm(run.root, { recursive: true, force: true });
+  }
+});
+
+test("unusable managed-client projections prevent restored reuse and permit normal reconciliation", async (t) => {
+  for (const [name, managedClients] of [
+    ["absent", undefined], ["empty", {}], ["array", []], ["invalid flag", { codex: false, claude: false, workbuddy: "false" }],
+  ]) {
+    await t.test(name, async () => {
+      const run = await runSetup({
+        codexAvailable: false, claudeAvailable: false, updateMode: true,
+        memoraxCodeConfig: "[clients]\ncodex = false\nclaude = false\ndsh = false\n",
+        activeManagedClients: { codex: false, claude: false, dsh: false },
+        statusFixture: { output: JSON.stringify({ ok: true, action: "status", summary: {
+          version: 1, backendReady: true, clients: {}, managedClients,
+        } }) },
+        memoraxEnv: { MEMORAX_CODE_SETUP_REUSE_RESTORED_BACKEND: "1" },
+      });
+      try {
+        assert.equal(run.result.code, 0, run.result.stderr);
+        assert.match(run.log, /^memorax-code start --clients none --json$/m);
+        assert.equal((run.log.match(/^memorax-code status --clients none --json$/gm) ?? []).length, 2);
+        await assertSetupComplete(run);
+      } finally {
+        await rm(run.root, { recursive: true, force: true });
+      }
+    });
   }
 });
 
@@ -1242,7 +1276,7 @@ test("setup fresh install auto-detects Codex and skips an unavailable Claude run
     assert.doesNotMatch(run.result.stderr, /DeepSeek Harness adapter: not ok/);
     assert.match(run.log, /^memorax-code codex-plugin install --json$/m);
     assert.match(run.log, /^memorax-code start --clients codex,dsh --json$/m);
-    assert.match(run.log, /^memorax-code status --clients codex,dsh$/m);
+    assert.match(run.log, /^memorax-code status --clients codex,dsh --json$/m);
     assert.match(run.log, /^dsh-adapter-optional start$/m);
     assert.match(run.log, /^dsh-adapter-optional status$/m);
     assert.match(run.result.stderr, /Backend and selected adapters: .*Enabled/);
@@ -1275,7 +1309,8 @@ test("setup detects CodeBuddy CLI and WorkBuddy independently and together", asy
       }
       const selected = `dsh,${clients.join(",")}`;
       assert.ok(run.log.includes(`memorax-code start --clients ${selected} --json\n`));
-      assert.ok(run.log.includes(`memorax-code status --clients ${selected}\n`));
+      assert.ok(run.log.includes(`memorax-code status --clients ${selected} --json\n`));
+      assert.doesNotMatch(run.result.stderr, /LIBELLÉ_DE_TEST|"backendReady"/);
       const config = await readFile(join(run.memoraxCodeHome, "config.toml"), "utf8");
       for (const client of ["codebuddy", "workbuddy"]) {
         assert.equal(parse(config).clients[client], clients.includes(client) ? true : undefined);
@@ -1321,6 +1356,29 @@ test("setup reports discovered CodeBuddy runtime failures before changing client
       await rm(run.root, { recursive: true, force: true });
     }
   }
+});
+
+test("a first setup interrupted during Hook staging leaves config absent", async (t) => {
+  const run = await runSetup({ hookRuntimeFailure: "stage" });
+  t.after(() => rm(run.root, { recursive: true, force: true }));
+  assert.equal(run.result.code, 1, run.result.stderr);
+  assert.match(run.result.stderr, /previously active runtime remains authoritative/);
+  await assert.rejects(readFile(join(run.memoraxCodeHome, "config.toml")), { code: "ENOENT" });
+});
+
+test("a first setup retries automatic client detection after a failed CodeBuddy preflight", async (t) => {
+  const options = { codexAvailable: false, claudeAvailable: false, codebuddyAvailable: true };
+  const failed = await runSetup({ ...options, failingBuddyVersion: "codebuddy" });
+  t.after(() => rm(failed.root, { recursive: true, force: true }));
+  assert.equal(failed.result.code, 1, failed.result.stderr);
+  const configPath = join(failed.memoraxCodeHome, "config.toml");
+  await assert.rejects(readFile(configPath), { code: "ENOENT" });
+
+  const retry = await runSetup({ ...options, memoraxEnv: { MEMORAX_CODE_HOME: failed.memoraxCodeHome } });
+  t.after(() => rm(retry.root, { recursive: true, force: true }));
+  assert.equal(retry.result.code, 0, retry.result.stderr);
+  assert.doesNotMatch(retry.result.stderr, /Existing setup detected/);
+  assert.deepEqual(parse(await readFile(configPath, "utf8")).clients, { dsh: true, codebuddy: true });
 });
 
 test("setup does not block on a broken CodeBuddy runtime explicitly disabled by the user", async () => {
@@ -1375,7 +1433,7 @@ test("setup fresh install auto-detects Trae and requests one-time Global Hooks a
     assert.match(run.result.stderr, /Trae application: detected/);
     assert.match(run.result.stderr, /Keeping Trae provider settings unchanged and installing the shared memory Global Hooks and Skill/);
     assert.match(run.log, /^memorax-code start --clients dsh,trae --json$/m);
-    assert.match(run.log, /^memorax-code status --clients dsh,trae$/m);
+    assert.match(run.log, /^memorax-code status --clients dsh,trae --json$/m);
     assert.match(run.result.stderr, /Open Trae Settings and enable Global Hooks once/);
     const config = await readFile(join(run.memoraxCodeHome, "config.toml"), "utf8");
     assert.match(config, /trae = true/);
@@ -1397,6 +1455,14 @@ test("setup seeds the default MemoraX Code config around trial memory preference
     assert.match(run.result.stderr, /MemoraX memory: .*Configured/);
     const config = await readFile(join(run.memoraxCodeHome, "config.toml"), "utf8");
     assert.match(tomlSectionText(config, "coding_sessions"), /^enabled = true(?:\s+#.*)?$/m);
+    const { seedMissingMemoraxCodeConfig } = await import("../../../ts/memorax-code-backend/dist/config/memorax-code.js");
+    const directHome = join(run.root, "direct-start");
+    assert.equal(await seedMissingMemoraxCodeConfig(directHome), true);
+    const direct = parse(await readFile(join(directHome, "config.toml"), "utf8"));
+    const setup = parse(config);
+    assert.deepEqual(setup.clients, { codex: true, claude: true, dsh: true });
+    assert.deepEqual(direct.clients, { codex: true, claude: true, dsh: true, opencode: true });
+    for (const section of ["jev", "memory", "trace"]) assert.deepEqual(setup[section], direct[section]);
     assert.match(tomlSectionText(config, "clients"), /^dsh = true(?:\s+#.*)?$/m);
     assert.doesNotMatch(config, /profile\s*=/);
     assert.doesNotMatch(config, /\[memory\]\s|provider\s*=/);
@@ -1413,15 +1479,15 @@ test("setup seeds the default MemoraX Code config around trial memory preference
     assert.match(config, /\[trace\.codex\]/);
     assert.match(config, /capture_content = true # Store content in local Codex trace events\./);
     assert.match(config, /\[trace\.claude\]/);
-    assert.match(config, /enabled = true # Enable local Claude session memory trace collection\./);
-    assert.match(config, /capture_content = true # Store content in local Claude trace events\./);
+    assert.match(config, /enabled = true # Enable local Claude Code session memory trace collection\./);
+    assert.match(config, /capture_content = true # Store content in local Claude Code trace events\./);
     assert.match(config, /\[trace\.dsh\]/);
     assert.match(config, /enabled = true # Enable local DSH session memory trace collection\./);
     assert.match(config, /capture_content = true # Store content in local DSH trace events\./);
     assert.match(config, /\[trace\.opencode\]/);
     assert.match(config, /capture_content = true # Store content in local OpenCode trace events\./);
     assert.match(config, /\[trace\.codebuddy\]/);
-    assert.match(config, /capture_content = true # Store content in local CodeBuddy trace events\./);
+    assert.match(config, /capture_content = true # Store content in local CodeBuddy CLI trace events\./);
     assert.match(config, /\[trace\.trae\]/);
     assert.match(config, /capture_content = true # Store content in local Trae trace events\./);
     assert.deepEqual(parse(config).jev, { enabled: false, api_key: "" });
@@ -1434,6 +1500,7 @@ test("setup seeds the default MemoraX Code config around trial memory preference
       "memory.repo_update",
       "memory.skill_reminder",
       "memory.writeback",
+      "trace.antigravity",
       "trace.claude",
       "trace.codebuddy",
       "trace.codex",
@@ -1514,8 +1581,8 @@ test("setup detects memory preferences before writing MemoraX config", async () 
     assert.match(config, /enabled = true # Enable local Codex session memory trace collection\./);
     assert.match(config, /capture_content = true # Store content in local Codex trace events\./);
     assert.match(config, /\[trace\.claude\]/);
-    assert.match(config, /enabled = true # Enable local Claude session memory trace collection\./);
-    assert.match(config, /capture_content = true # Store content in local Claude trace events\./);
+    assert.match(config, /enabled = true # Enable local Claude Code session memory trace collection\./);
+    assert.match(config, /capture_content = true # Store content in local Claude Code trace events\./);
     assert.match(config, /\[trace\.dsh\]/);
     assert.match(config, /enabled = true # Enable local DSH session memory trace collection\./);
     assert.match(config, /capture_content = true # Store content in local DSH trace events\./);
@@ -1894,7 +1961,7 @@ test("setup recovers from a failed backend start and prints red diagnostics", as
     assert.match(run.log, /^memorax-code start --clients codex,claude,dsh --json$/m);
     assert.match(run.log, /^memorax-code stop --clients codex,claude,dsh --json$/m);
     assert.match(run.log, /^memorax-code start --clients codex,claude,dsh --json$/m);
-    assert.match(run.log, /^memorax-code status --clients codex,claude,dsh$/m);
+    assert.match(run.log, /^memorax-code status --clients codex,claude,dsh --json$/m);
     assert.match(run.result.stderr, /MemoraX Code start failed during setup/);
     assert.match(run.result.stderr, /\[MemoraX Code Backend\]: fake memorax-code start failure/);
     assert.match(run.result.stderr, /Attempting automatic recovery: `memorax-code stop` then `memorax-code start`/);
@@ -1958,13 +2025,55 @@ test("setup does not stop adapters after a deterministic connection authority fa
 });
 
 
+test("failed structured status prints the Backend error and client detail without dumping the JSON", async () => {
+  const run = await runSetup({
+    claudeAvailable: false, updateMode: true, existingCache: true,
+    memoraxCodeConfig: "[clients]\ncodex = true\nclaude = false\ndsh = false\n",
+    statusFixture: {
+      exitCode: 1, stderr: "",
+      output: JSON.stringify({
+        ok: false, action: "status", backend: { ok: false, errorCode: "EIO", error: "fixture connection failed" },
+        codexAdapter: { ok: false, reason: "fixture adapter disabled" }, message: "raw-status-only",
+        summary: { version: 1, backendReady: false, clients: {
+          codex: { ready: false, accepted: false, activationRequired: false, optionalUnavailable: false },
+        } },
+      }),
+    },
+  });
+  try {
+    assert.equal(run.result.code, 1, run.result.stderr);
+    assert.match(run.result.stderr, /EIO.*fixture connection failed/);
+    assert.match(run.result.stderr, /Codex adapter: not ready.*fixture adapter disabled/);
+    assert.doesNotMatch(run.result.stderr, /raw-status-only|"backendReady"/);
+    await assertSetupIncomplete(run);
+  } finally {
+    await rm(run.root, { recursive: true, force: true });
+  }
+});
+
+test("automatic setup accepts unconfigured Claude when only Codex is required", async () => {
+  const run = await runSetup({
+    claudeAvailable: false, updateMode: true, existingCache: true, unavailableStatus: true,
+    memoraxCodeConfig: "[clients]\ncodex = true\nclaude = true\ndsh = false\n",
+    memoraxEnv: { MEMORAX_CODE_SETUP_AUTOMATIC_UPDATE: "1" },
+  });
+  try {
+    assert.equal(run.result.code, 0, run.result.stderr);
+    assert.match(run.log, /^memorax-code status --clients codex,claude --json$/m);
+    assert.match(run.result.stderr, /Claude Code adapter: skipped/);
+    await assertSetupComplete(run);
+  } finally {
+    await rm(run.root, { recursive: true, force: true });
+  }
+});
+
 test("setup reports unavailable status and prints red diagnostics instead of usage reminders", async () => {
   const run = await runSetup({ unavailableStatus: true });
   try {
     assert.equal(run.result.code, 1, run.result.stderr);
-    assert.match(run.log, /^memorax-code status --clients codex,claude,dsh$/m);
-    assert.match(run.result.stderr, /\[MemoraX Code Backend\]: codex adapter: not enabled integration=hooks/);
-    assert.match(run.result.stderr, /\[MemoraX Code Backend\]: claude adapter: ok integration=hooks skills=ok/);
+    assert.match(run.log, /^memorax-code status --clients codex,claude,dsh --json$/m);
+    assert.match(run.result.stderr, /\[MemoraX Code Backend\]: Codex adapter: ready/);
+    assert.match(run.result.stderr, /\[MemoraX Code Backend\]: Claude Code adapter: skipped/);
     assert.match(run.result.stderr, /Backend and selected adapters: .*Unavailable/);
     assert.match(run.result.stderr, /MemoraX Code is not enabled for new client sessions/);
     assert.match(run.result.stderr, /Check `memorax-code status` and the selected adapter status commands/);
@@ -2178,7 +2287,7 @@ test("a first setup that finds no client stays recognizable for later activation
 test("the first setup after an upgrade clears false only for clients that are not installed", async (t) => {
   const existingConfig = [
     "[clients]", "codex = true", "claude = false", "opencode = false",
-    "codebuddy = false", "workbuddy = true", "trae = false", "",
+    "codebuddy = false", "workbuddy = true", "trae = false", "antigravity = false", "",
   ].join("\n");
   for (const automatic of [false, true]) await t.test(automatic ? "automatic update" : "ordinary setup", async () => {
     const run = await runSetup({
@@ -2196,7 +2305,7 @@ test("the first setup after an upgrade clears false only for clients that are no
       assert.equal(run.result.code, 0, run.result.stderr);
       const config = parse(await readFile(join(run.memoraxCodeHome, "config.toml"), "utf8"));
       // Claude is installed and CodeBuddy was found but cannot run: both keep their opt-out.
-      assert.deepEqual(config.clients, { codex: true, claude: false, codebuddy: false, workbuddy: true });
+      assert.deepEqual(config.clients, { codex: true, claude: false, codebuddy: false, workbuddy: true, antigravity: false });
       assert.deepEqual(JSON.parse(await readFile(clientSelectionMigrationPath(run.memoraxCodeHome), "utf8")), { version: 1 });
       const disclosure = /Supported coding agents installed later are enabled automatically/;
       if (automatic) assert.doesNotMatch(run.result.stderr, disclosure);
@@ -2487,7 +2596,7 @@ test("automatic update setup preserves configured and legacy DSH client intent",
     assert.match(run.result.stderr, /OpenCode runtime or configuration was not detected; skipping its adapter setup/);
     assert.match(run.result.stderr, /CodeBuddy CLI runtime was not detected; skipping its adapter setup/);
     assert.match(run.log, /^memorax-code start --clients codex,claude,dsh,opencode,codebuddy --json$/m);
-    assert.match(run.log, /^memorax-code status --clients codex,claude,dsh,opencode,codebuddy$/m);
+    assert.match(run.log, /^memorax-code status --clients codex,claude,dsh,opencode,codebuddy --json$/m);
     await assertSetupComplete(run);
   } finally {
     await rm(run.root, { recursive: true, force: true });
@@ -2563,35 +2672,38 @@ test("Cursor-only setup succeeds without Claude and preserves later explicit exc
   }
 });
 
-test("Qoder-only setup succeeds without Claude and preserves later explicit exclusion", async () => {
-  for (const scenario of ["fresh", "update", "excluded"]) {
-    const excluded = scenario === "excluded";
-    const run = await runSetup({
-      codexAvailable: false,
-      claudeAvailable: false,
-      qoderAvailable: true,
-      ...(scenario !== "fresh" ? { updateMode: true, memoraxCodeConfig: `[clients]\ncodex = false\nclaude = false\ndsh = false\nopencode = false\ncodebuddy = false\nworkbuddy = false\ntrae = false\ncursor = false\nqoder = ${!excluded}\n` } : {}),
-    });
-    try {
-      assert.equal(run.result.code, 0, run.result.stderr);
-      assert.match(run.result.stderr, /Qoder application: detected/);
-      const mode = excluded ? "none" : scenario === "fresh" ? "dsh,qoder" : "qoder";
-      assert.ok(run.log.includes("memorax-code start --clients " + mode + " --json"), run.log);
-      assert.ok(run.log.includes("memorax-code status --clients " + mode), run.log);
-      assert.doesNotMatch(run.result.stderr, /Open Qoder Settings and enable Global Hooks/);
-      const config = await readFile(join(run.memoraxCodeHome, "config.toml"), "utf8");
-      assert.match(config, excluded ? /qoder = false/ : /qoder = true/);
-      if (!excluded) {
-        if (scenario === "fresh") assert.match(config, /\[trace\.qoder\]/);
-        assert.match(run.result.stderr, /memorax-code-qoder status/);
-        if (scenario === "update") {
-          assert.match(run.result.stderr, /Restart Qoder and open a new task/);
-          assert.doesNotMatch(run.result.stderr, /existing sessions with the stable shell|client adapters were skipped/);
+test("Qoder and Antigravity can each be the only installed client and retain explicit exclusion", async (t) => {
+  for (const [client, name] of [["qoder", "Qoder"], ["antigravity", "Antigravity"]]) await t.test(client, async () => {
+    for (const scenario of ["fresh", "update", "excluded"]) {
+      const excluded = scenario === "excluded";
+      const run = await runSetup({
+        codexAvailable: false,
+        claudeAvailable: false,
+        [`${client}Available`]: true,
+        ...(scenario !== "fresh" ? { updateMode: true,
+          memoraxCodeConfig: legacyClientConfig([], excluded ? "none" : client) } : {}),
+      });
+      try {
+        assert.equal(run.result.code, 0, run.result.stderr);
+        assert.ok(run.result.stderr.includes(`${name} application: detected`));
+        const mode = excluded ? "none" : scenario === "fresh" ? `dsh,${client}` : client;
+        assert.ok(run.log.includes("memorax-code start --clients " + mode + " --json"), run.log);
+        assert.ok(run.log.includes("memorax-code status --clients " + mode), run.log);
+        assert.equal(run.result.stderr.includes(`Open ${name} Settings and enable Global Hooks`), false);
+        const config = await readFile(join(run.memoraxCodeHome, "config.toml"), "utf8");
+        assert.equal(parse(config).clients[client], !excluded);
+        if (!excluded) {
+          if (scenario === "fresh") assert.ok(config.includes(`[trace.${client}]`));
+          assert.ok(run.result.stderr.includes(`memorax-code-${client} status`));
+          if (scenario === "update") {
+            assert.ok(run.result.stderr.includes(`Restart ${name} and open a new task`));
+            assert.doesNotMatch(run.result.stderr, /existing sessions with the stable shell|client adapters were skipped/);
+          }
+          await assertSetupComplete(run);
         }
-        await assertSetupComplete(run);
+      } finally {
+        await rm(run.root, { recursive: true, force: true });
       }
-    } finally {
-      await rm(run.root, { recursive: true, force: true });
     }
-  }
+  });
 });

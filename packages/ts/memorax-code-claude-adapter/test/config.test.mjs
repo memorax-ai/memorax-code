@@ -2,17 +2,34 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { access, lstat, mkdtemp, rm, writeFile, mkdir, readFile } from "node:fs/promises";
 import { createServer } from "node:http";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { homedir, tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
   RUNTIME,
+  defaultClaudeHome,
+  defaultMemoraxCodeHome,
   disableClaudeAdapter,
   enableClaudeAdapter,
   readClaudeAdapterStatus,
 } from "../src/config.mjs";
 import { buildClaudeMarketplace } from "../scripts/build-marketplace.mjs";
+
+test("Claude resolves the MemoraX home override and ignores blank values", () => {
+  for (const value of ["", " \t "]) {
+    assert.equal(defaultMemoraxCodeHome({ MEMORAX_CODE_HOME: value }), join(homedir(), ".memorax-code"));
+  }
+  assert.equal(defaultMemoraxCodeHome({ MEMORAX_CODE_HOME: " ./relative-home " }), resolve("relative-home"));
+});
+
+test("Claude resolves the first nonblank native home override", () => {
+  for (const value of ["", " \t "]) {
+    assert.equal(defaultClaudeHome({ CLAUDE_CONFIG_DIR: value, CLAUDE_HOME: value }), join(homedir(), ".claude"));
+    assert.equal(defaultClaudeHome({ CLAUDE_CONFIG_DIR: value, CLAUDE_HOME: " alias " }), resolve("alias"));
+  }
+  assert.equal(defaultClaudeHome({ CLAUDE_CONFIG_DIR: " ./primary ", CLAUDE_HOME: "alias" }), resolve("primary"));
+});
 
 async function prepareClaudePluginSkills(root) {
   const skillsRoot = join(root, "plugin", "skills");

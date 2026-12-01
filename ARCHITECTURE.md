@@ -26,7 +26,7 @@ authoritative.
 ## 2. System Shape and Package Ownership
 
 MemoraX Code integrates Codex, Claude Code, DeepSeek Harness (DSH), OpenCode,
-CodeBuddy CLI, WorkBuddy, Trae, Cursor, and Qoder with one local Backend. The Backend is a
+CodeBuddy CLI, WorkBuddy, Trae, Cursor, Qoder, and Antigravity with one local Backend. The Backend is a
 capability-oriented modular monolith. The clients retain ownership of models,
 model-provider credentials, native tools, model-provider traffic, and native
 transcript, message, or Hook-event creation. The Backend has one explicit
@@ -36,7 +36,7 @@ model-provider traffic.
 
 Around the Backend are:
 
-- eight client deployment adapters;
+- nine client deployment adapters;
 - one lower-level shared runtime source layer;
 - one npm assembly and installed-CLI layer; and
 - repository automation that builds, validates, stages, and tests artifacts.
@@ -53,6 +53,7 @@ flowchart LR
     Trae["Trae"]
     Cursor["Cursor"]
     Qoder["Qoder"]
+    Antigravity["Antigravity"]
   end
 
   subgraph Adapters["Client integrations"]
@@ -64,6 +65,7 @@ flowchart LR
     TraeAdapter["Trae adapter<br/>Global Hooks, skill"]
     CursorAdapter["Cursor adapter<br/>native Hooks, skill"]
     QoderAdapter["Qoder adapter<br/>native Hooks, skill"]
+    AntigravityAdapter["Antigravity adapter<br/>native Hooks, skill"]
   end
 
   Common["adapter-common<br/>records, locks, Hook and Repo Memory helpers"]
@@ -89,6 +91,7 @@ flowchart LR
   TraeAdapter -. "artifact source" .-> Build
   CursorAdapter -. "artifact source" .-> Build
   QoderAdapter -. "artifact source" .-> Build
+  AntigravityAdapter -. "artifact source" .-> Build
   Build -->|"assembles"| Artifact
   Artifact -->|"lifecycle start"| Service
   Artifact -->|"memory command"| MemoryCLI
@@ -103,6 +106,7 @@ flowchart LR
   TraeAdapter --> Common
   CursorAdapter --> Common
   QoderAdapter --> Common
+  AntigravityAdapter --> Common
 
   Codex --> CodexAdapter
   Claude --> ClaudeAdapter
@@ -113,6 +117,7 @@ flowchart LR
   Trae --> TraeAdapter
   Cursor --> CursorAdapter
   Qoder --> QoderAdapter
+  Antigravity --> AntigravityAdapter
   CodexAdapter -. "versioned local Hook HTTP" .-> Service
   ClaudeAdapter -. "versioned local Hook HTTP" .-> Service
   DshAdapter -. "versioned local plugin HTTP" .-> Service
@@ -121,6 +126,7 @@ flowchart LR
   TraeAdapter -. "versioned local Hook HTTP" .-> Service
   CursorAdapter -. "versioned local Hook HTTP" .-> Service
   QoderAdapter -. "versioned local Hook HTTP" .-> Service
+  AntigravityAdapter -. "versioned local Hook HTTP" .-> Service
 
   Clients -->|"shared Skill via client shell"| MemoryCLI
   Service -->|"automatic Add"| MemoraX
@@ -153,18 +159,19 @@ owns only normalized semantic evaluation requests.
 | [Trae adapter](packages/ts/memorax-code-trae-adapter) | Managed Global Hooks, versioned runtime and Skill deployment, and Hook observation | Global Hooks activation, provider settings, or guessed native Sessions |
 | [Cursor adapter](packages/ts/memorax-code-cursor-adapter) | Marker-owned native Hooks, versioned runtime, and independent shared Skill deployment | Native transcript interpretation or third-party import settings |
 | [Qoder adapter](packages/ts/memorax-code-qoder-adapter) | Marker-owned user settings Hooks, private runtime generations, canonical Skill and native Repo Memory subagent deployment, runtime observation, and native job coordination | Qoder plugin registry, provider settings, or native transcript interpretation |
+| [Antigravity adapter](packages/ts/memorax-code-antigravity-adapter) | Named Hook bundle, immutable runtime, per-conversation step tracking, shared Skill, and native subagent delegation | Language-server configuration, tool approval, or final answer selection |
 | [npm package](packages/npm/memorax-code) | Installed wrappers, setup and update reconciliation, trial provisioning, and package replacement | Backend lifecycle semantics, uninstall orchestration, or artifact staging |
 | [scripts](scripts) | Build, staging/materialization, and repository/artifact checks | Product runtime authority |
 | [.github](.github) | Contribution templates and CI workflows | Product runtime behavior |
 
 `memorax-code-adapter-common` is a source layer consumed by the Backend and all
-eight adapters; it is not an independently deployed service. The npm artifact
+nine adapters; it is not an independently deployed service. The npm artifact
 assembles all runtime trees, but package assembly does not make the npm wrapper
 the owner of their behavior.
 
 ### 2.2 Physical dependency directions
 
-- The Backend and the Codex, Claude Code, DSH, OpenCode, CodeBuddy, Trae, Cursor, and Qoder deployment adapters
+- The Backend and the Codex, Claude Code, DSH, OpenCode, CodeBuddy, Trae, Cursor, Qoder, and Antigravity deployment adapters
   may import adapter-common. Adapter-common must not import those higher-level
   components back.
 - Adapter Hook and plugin runtimes do not import Backend implementation. They
@@ -175,13 +182,27 @@ the owner of their behavior.
   payload construction, response decoding, status handling, and failure policy.
   The transport returns the original HTTP response; it does not retry commands
   or start the Backend.
+- CodeBuddy/WorkBuddy and Trae Hooks share `adapter-common/src/hooks/synthetic-turn-id.mjs`
+  with Backend ingress and native readers. The prompt digest covers the trimmed
+  prompt. The numeric component is a nonnegative transcript byte offset for
+  CodeBuddy/WorkBuddy and a positive observation timestamp for Trae.
+  Antigravity uses a native step index and prompt digest within the named
+  conversation. Its Hook and Backend share the envelope and turn-ID primitives;
+  only the Backend selects assistant content for writeback.
 - Backend lifecycle may load adapter configuration or installers through
   lifecycle participants. Request-time memory processing must not depend on
   plugin installation or install-watchdog behavior.
-- The npm layer locates staged entrypoints. `scripts` owns how source is
-  materialized into that staged layout.
+- The npm layer locates staged entrypoints and probes client commands for
+  lifecycle operations. Valid explicit client selections narrow the probe set.
+  Memory tools, log readers, and the managed service skip these npm probes.
+  Adapter-common owns shared WorkBuddy command candidates and package metadata
+  readers. Live Hooks resolve client commands in process. The Windows CLI and
+  npm wrappers and the Backend use the shim resolver in
+  `adapter-common/src/windows-cli-invocation.mjs`. Hooks that receive JSON on
+  stdin decode it with `adapter-common/src/config-utils.mjs` before dispatch.
+  `scripts` owns how source is materialized into the staged layout.
 - The canonical user-facing `memorax-code` skill lives in the Codex adapter.
-  Packaging materializes the Claude Code, DSH, OpenCode, CodeBuddy, Trae, Cursor, and Qoder
+  Packaging materializes the Claude Code, DSH, OpenCode, CodeBuddy, Trae, Cursor, Qoder, and Antigravity
   artifacts from that source; do not maintain independent skill copies.
 
 Client integration is deliberately not physically symmetric. Codex plugin
@@ -207,6 +228,8 @@ selection is recognized from owned installation metadata, and explicit new
 client choices take precedence. Lifecycle cleanup never treats the other
 client's directory as stale installation data. Hook recovery preserves the
 active client selection and each installation's recorded root and command.
+Cursor, Trae, Qoder, and Antigravity Hooks check the enabled generation at entry and again
+under the recovery lock, so cached Hooks cannot restart the Backend after a full stop.
 The Trae adapter merges only marker-owned Global Hooks and
 materializes the shared Skill without changing provider settings. The Cursor
 adapter independently owns its native Hooks, Skill, and Repo Memory background
@@ -219,13 +242,18 @@ Qoder independently owns its user settings Hooks, Skill, and native Repo Memory
 subagent under the Qoder configuration root, without editing its plugin registry.
 
 Lifecycle report interpretation is shared in `lifecycle/client-reports.ts`.
-Its static client catalog maps lifecycle IDs and display names to existing
-report keys. The report projection supplies readiness and presentation data
-to the orchestrator and CLI while preserving the raw client-specific JSON.
-It does not discover clients, select defaults, read installation state, or
-perform lifecycle mutations. Lifecycle configuration and orchestration own
-selection and defaults; native participants own client-specific discovery and
-mutations, including DSH Profile ordering and locks.
+It maps lifecycle IDs and display names from the shared client descriptors to
+existing report keys. Claude uses `claude` for lifecycle, configuration and
+trace, and `claude-code` for Hook commands, Turn coordination, writeback keys
+and the adapter state directory. `memorax-code status --json` retains the raw
+adapter reports and appends a version 1 `summary`. It reports Backend health
+and, for each checked client, its readiness and whether status accepts its
+current state. For example, an optional unavailable DSH installation can pass
+the status check. Setup reads this summary for readiness and activation hints.
+The projection operates on reports supplied by the orchestrator. Lifecycle
+configuration and orchestration own selection and defaults. Native participants
+own client-specific discovery and mutations, including DSH Profile ordering
+and locks.
 
 `lifecycle/cli-diagnostics.ts` interprets failed Backend and client deployment
 reports at the start, stop, and restart CLI boundary. Backend service helpers
@@ -338,13 +366,18 @@ also writes a private one-shot `package-restored.json` marker containing that
 identity. The update wrapper consumes the marker immediately after npm exits and
 passes only the matched boolean to setup; the marker is an optimization signal,
 not restoration authority. Setup may skip the normal lifecycle start/stop cycle
-only after a single status check proves the restored Backend and the effective
-client set are unchanged, then activates the staged Hook generation. A missing,
-unmatched, unverifiable, or consumed marker follows the complete reconciliation
-path. The marker is removed on consumption and never persists across updates.
+only after a single status check verifies readiness and matches the requested
+clients to `summary.managedClients`. The Backend supplies this field from its
+valid active-client record, including legacy WorkBuddy selections. Setup then
+activates the staged Hook generation. A missing, unmatched, unverifiable, or
+consumed marker follows the complete reconciliation path. The marker is removed
+on consumption and never persists across updates.
 
-`adapter-common` owns the Jev default block and the locked atomic configuration
-writer used by npm setup/update reconciliation and postinstall. Backfill adds
+`adapter-common` owns the shared Jev, memory and per-client trace defaults.
+Setup writes a new configuration after preflight and client selection. A direct
+`memorax-code start` before setup seeds a missing configuration with its
+historical defaults for Codex, Claude Code, DSH and OpenCode. Both paths and
+postinstall use the same configuration file lock. Backfill adds
 only a missing root-level `jev` entry and preserves existing configuration.
 Postinstall backfills after package-transition handling; fresh npm installation
 does not create the state home or configuration. The configuration lock remains
@@ -435,19 +468,43 @@ recorded choice, and runs one setup reconciliation per client under the update
 lock. A version reconciliation does not adopt new clients. An activation run
 writes `true` only after final verification and only if the field is still
 absent, so a selection changed during the run is kept. Its failure cannot fail
-the update check. Per-client retry deadlines live in a private record; setup
-remains the only writer of `[clients]`.
+the update check. Per-client retry deadlines live in a private record. Setup
+owns subsequent changes to `[clients]`.
 
-Hook generation staging and activation are separate decisions: failed Backend
-readiness must not replace the authoritative generation. Cross-process
-lifecycle decisions use versioned durable records and bounded locks, not only
-in-memory serialization.
+The npm wrapper and Backend use the first `--home DIR` in the argument list,
+or the first `--home=DIR` when all occurrences are inline. Each occurrence
+must supply a directory. Hook staging, Backend configuration, memory requests and
+package replacement use the same home, preserving spaces in its name. Trial
+credential storage derives its namespace from that home's resolved path.
 
-Concurrent shared Hook recovery is serialized per Backend home and rechecks
-connection authority and health before starting another Backend. Recovery
-preserves the current managed client set, falling back to configured selection
-when no valid active marker is available; the triggering client does not narrow the
-shared integration set. Saved child diagnostics are reused for every recognized
+Codex and Claude Code consume the shared Hook generation. With an explicit
+client subset, npm start and restart stage it when either client is selected.
+Implicit or preserved selections keep staging available. Publication syncs the
+new tree before its atomic rename, then syncs the generations directory. A
+cache hit validates the manifest, identity, and full content digest without
+resyncing the published tree. Backend readiness gates activation. Cross-process
+lifecycle decisions use versioned durable records and bounded locks.
+
+Shared Hooks serialize recovery per Backend home. For clients other than DSH,
+the recovery command acquires the lifecycle lock and rechecks the initiating
+client's selection and adapter readiness. It compares the requested URL with
+the current connection and PID records after URL normalization. A changed
+address or an invalid connection record ends recovery before any service stop.
+For a matching address, the probe uses the current connection credentials and
+checks the instance ID and session home. A revoked client or a healthy matching
+instance ends recovery before adapter preparation or Hook generation activation.
+An authorized recovery restores the full active selection, using the configured
+clients when the active marker is absent. The recovery client ID is consumed
+by the command. Codex takes the same lifecycle lock before repairing a missing
+or enabled adapter on a healthy Backend and rechecks its state inside the lock.
+
+If adapter preparation fails during start, the Backend disables newly enabled
+adapters in reverse order. It identifies them from each participant's status
+before preparation. A completed installation's persisted enabled state keeps
+Trae, Cursor, Qoder, and Antigravity enabled when their managed files need a refresh. A pending
+installation can still be rolled back. The managed-client record retains the
+scope for a later cleanup. DSH retains its separate quiesce and activation sequence.
+Saved child diagnostics are reused for every recognized
 lifecycle client; the accepted report bound follows the client map.
 
 Control-plane implementations are grouped by ownership:
@@ -528,6 +585,15 @@ native Repo Memory coordinator reuses common maintenance policy, locks, snapshot
 and publication; it does not invoke a Qoder CLI or edit the internal plugin registry.
 See [Qoder configuration](docs/configuration.md#qoder-integration-paths).
 
+The Antigravity adapter owns one named bundle in `hooks.json`, a Skill, and
+a subagent definition in the customization root shared by the app, IDE, and
+`agy`. It never reads or writes the language server's `config.json`.
+`SessionStart` observes the active generation. On `PreInvocation`, the Hook
+reads the latest completed explicit user input and locks its conversation
+record before accepting a new step. Tool-loop calls, subagent-only transcripts,
+and wakeups after Stop do not start another turn. Checkpoints restore reminders
+on the next eligible input. Stop allows termination even when writeback fails.
+
 Account-free setup creates or restores versioned trial credentials through
 adapter-common's secure credential port and calls MemoraX provisioning to
 complete an unprovisioned record. Existing-account setup and reuse of ready
@@ -595,7 +661,7 @@ Important distinctions:
 - The [native authority map](#native-writeback-authority) identifies each
   client's exact writeback source and owning tests.
 - Required client/session/turn identity and repository scope fail closed when
-  incomplete, conflicting, or unprovable. Cursor ingress preserves the bytes of
+  incomplete, conflicting, or unprovable. Cursor and Antigravity ingress preserve the bytes of
   validated workspace, database, and transcript paths, including meaningful
   trailing whitespace, so parsing cannot redirect them to another path.
 - Adapters identify supported default chat directories or contexts as `projectless`;
@@ -604,9 +670,9 @@ Important distinctions:
   precedence. Recognition is client-owned; scope derivation stays shared.
   General sharing does not merge client/session identity or physical workspace
   keys. The [directory rules](docs/configuration.md#memory-scope) apply to Codex,
-  WorkBuddy, OpenCode, Cursor, and Qoder. Cursor reports a no-folder conversation
+  WorkBuddy, OpenCode, Cursor, Qoder, and Antigravity. Cursor and Antigravity report no-folder conversations
   as `workspaceKind: projectless` without a `cwd`, so no physical workspace root
-  is required. Cursor ingress rejects an identity containing both `cwd` and
+  is required. Both reject an identity containing both `cwd` and
   `workspaceKind: projectless`. Qoder still requires `cwd`; its Hook identifies
   only the exact generated default task directory, and its Backend runtime
   independently validates the convention and real-path containment before
@@ -637,7 +703,9 @@ Important distinctions:
 - All supported clients delegate their common memory lifecycle
   to `memory/harness-runtime.ts`. Turn start resolves repository scope, records
   Turn metadata and current-turn trace state, claims supported pending writeback
-  quota notices, and returns authorized worktree information. Completion passes
+  quota notices, and returns authorized worktree information. Scope, trace,
+  quota notices, and automatic writeback use the same MemoraX Code home.
+  An explicit home takes precedence over the environment setting. Completion passes
   validated native user/assistant content, exact identity, and a scope resolver
   to the Turn coordinator. Their client runtimes retain native parsing,
   correlation guards, retries, interruption recovery, and client-specific
@@ -651,10 +719,10 @@ Important distinctions:
   and the requirement for a prior session scope binding at completion. Its
   start trace keeps the `opencode-plugin` source; Turn-start diagnostics use
   the common metadata-registration stage before trace writes. Trae publishes
-  its active Turn snapshot through the synchronous `onTurnRegistered` callback,
-  immediately after coordinator registration and before trace processing
-  can yield to a concurrent Stop. Its per-session start queue, interruption
-  records, and active-state cleanup remain client-owned. DSH supplies a
+  its active Turn snapshot through the synchronous `onTurnRegistered` callback.
+  Its client runtime processes starts and Stops in arrival order within each
+  Session, including scope lookup, interruption, and active-state cleanup.
+  Other Sessions can progress independently. DSH supplies a
   start-trace request containing only `start_seq`, keeps the `dsh-cordis` source,
   and disables pending quota-notice claims.
   Persisted event-interval validation, interruption handling, and restart scope
@@ -720,8 +788,12 @@ In an integrated client, the CLI validates the exact current-Turn context to
 reuse its workspace kind, including `projectless`, so explicit Add/Search and
 automatic writeback resolve the same General scope. WorkBuddy/CodeBuddy tools
 can supply native `CODEBUDDY_SESSION_ID` when the SessionStart environment-file
-bridge is unavailable. Without that context,
-standalone commands resolve their working directory. General changes the
+bridge is unavailable, and Antigravity tools can supply native
+`ANTIGRAVITY_CONVERSATION_ID` when explicit trace variables are absent. The trace Store checks the global current-Turn record
+only when the session file is missing. An unreadable, malformed, or conflicting
+session record stops the command before a provider request. An expired session
+record or the absence of a matching current Turn allows the CLI to resolve its
+working directory, as it does for standalone commands. General changes the
 remote namespace for subsequent operations; it neither migrates old memory nor
 searches both the old and new namespaces.
 Even when the current Turn has a projectless hint without cwd, the CLI validates
@@ -783,6 +855,10 @@ that recover do not produce terminal failure records.
   archive request. With a valid coding attachment, the native Turn ID also
   participates in deduplication: equal QA text in two different Turns must not
   discard either Turn's archive. QA-only writeback retains its text-based rule.
+  The coordinator keeps a bounded record of explicitly interrupted or
+  rolled-back Turns. It checks that record before and after asynchronous scope
+  resolution. Ordinary metadata replacement still permits an already
+  materialized Turn to enqueue.
   Unbuffered dispatch starts during enqueue. Buffering defers dispatch until a
   flush; turn or size limits can trigger that flush during enqueue.
 - Buffering and chunking belong to the memory capability; rollout, transcript,
@@ -1007,6 +1083,9 @@ Qoder also returns a supervised missing-bundle delegation after accepted turn-st
 with a Backend-authorized Git worktree. Its foreground agent launches
 `memorax-repo-memory` through Qoder's native Agent tool with
 `run_in_background: true`; no separate Qoder CLI installation or login is required.
+Antigravity hands the foreground agent the exact `TypeName`, `Role`, and
+`Prompt` for `invoke_subagent`. The child claims the ticket and finishes or
+aborts the job through its runtime-generation helper.
 
 Adapter-common coordinates jobs by the canonical Git common directory, resolved
 from local metadata without running Git for identity. Linked worktrees share
@@ -1016,6 +1095,11 @@ runtimes, which do not implement cross-worktree sharing.
 The startup lock remains owned while its process is alive, including slow snapshot
 preparation; elapsed initialization time alone does not permit takeover. Launchers
 recheck ownership before starting a worker or publishing a native delegation.
+The marker check is read-only. An active shared marker takes precedence. If
+the shared marker is missing or inactive, an active legacy worktree marker
+also prevents the supervisor from starting a second worker.
+CLI workers hold the repository startup lock while verifying ownership, publishing
+the shared baseline, recording success, and removing their marker.
 
 One mainline baseline is published under `MEMORAX_CODE_HOME/repo-memory-bases`.
 Any authorized worktree may trigger maintenance. The target commit comes only
@@ -1026,7 +1110,7 @@ The shared baseline commit and publication time feed the existing update policy.
 Mainline history replacement defers automatic updates but does not invalidate
 historical guidance for reading. An attempt record limits repeated failed jobs.
 
-For authoring, the common supervisor and Cursor and Qoder native launchers prepare a private
+For authoring, the common supervisor and the Cursor, Qoder, and Antigravity native launchers prepare a private
 local clone at the fixed target commit in the job directory. The clone borrows
 local Git objects, preserves the provider remote identity, disables checkout
 hooks, and never registers a linked worktree or changes source Git state.
@@ -1075,11 +1159,13 @@ helper stores the global file at
 `~/.memorax-code/personal-memory/user-profile/preferences.md`) and accepts
 `--home` instead of a repository argument. Its schema is
 `user_profile_memory.v0.1`, with `scope: user` and
-`owner: user-profile-memory`; mutations use a cross-process lock and atomic
-replacement. Existing personal-memory files under `.repo_memory/` are ignored
-and are not migrated. Procedure Memory remains global topic Markdown under
-`$MEMORAX_CODE_HOME/personal-memory/procedure-memory/`, managed through the
-shared Skill.
+`owner: user-profile-memory`. The helper and Hook readers share adapter-common's
+byte decoder and schema parser. The Backend owns mutation, duplicate detection,
+locking, and atomic replacement. Hooks skip invalid files and render active
+preferences within the prompt budget. Existing personal-memory files under
+`.repo_memory/` are ignored and are not migrated. Procedure Memory remains
+global topic Markdown under `$MEMORAX_CODE_HOME/personal-memory/procedure-memory/`,
+managed through the shared Skill.
 
 Standalone Skill metadata carries the installation's `memoraxCodeHome` so its
 reader and writer use the same store as the client runtime. An explicit Profile
@@ -1108,7 +1194,7 @@ completion and Hook delivery alone do not authorize it. This path does not promi
 immediate restoration inside a continuing long-running task.
 Repository Memory builders still require a Backend-resolved worktree. Global User
 Profile and Procedure Memory builders require neither repository scope nor an
-accepted turn-start: Claude Code, Codex, CodeBuddy/WorkBuddy, OpenCode, and Qoder read
+accepted turn-start: Claude Code, Codex, CodeBuddy/WorkBuddy, OpenCode, Qoder, and Antigravity read
 them from `MEMORAX_CODE_HOME` on the normal reminder cadence even when turn-start
 fails, while search guidance, reminder traces, and Backend user notices keep
 their Backend conditions. Trae and Cursor evaluate all reminders only after an
@@ -1133,7 +1219,7 @@ database and close it afterward. HTTP/session-response failures and later
 prompt failures do not select this fallback.
 Desktop-only installations with a reachable server do not require a standalone
 OpenCode CLI. Trae remains outside this supervised path until it exposes a
-suitable headless execution authority. Cursor and Qoder reuse the common maintenance
+suitable headless execution authority. Cursor, Qoder, and Antigravity reuse the common maintenance
 decision, policy, authoring instructions, and bundle validator with a native
 execution coordinator in each adapter. A versioned private job and bounded lease
 use the common repository marker and startup lock, so other runners also
@@ -1161,7 +1247,7 @@ The maintenance ticket authorizes local job operations, not native conversation
 identity; parent/child writeback authority remains in the Backend database reader.
 
 For Skill-driven maintenance, a helper supplied by the current native session
-takes precedence over the Skill's package-relative helper. Cursor and Qoder supply
+takes precedence over the Skill's package-relative helper. Cursor, Qoder, and Antigravity supply
 their runtime generation's helper, executable, and explicit MemoraX home environment
 through native context so an imported Skill uses the current client's runner. A supplied
 entrypoint that is missing or fails does not authorize a fallback to another
@@ -1210,8 +1296,7 @@ src/
     http/
 ```
 
-The source root also contains a small, tested set of stable compiled
-entrypoints and compatibility facades. It is not another implementation area.
+The source root contains the compiled entrypoints and server facade listed below.
 
 ### 4.3 Capability ownership
 
@@ -1221,7 +1306,7 @@ entrypoints and compatibility facades. It is not another implementation area.
 | `src/app` | Backend state/security, runtime resource assembly, observability fan-out, active requests, and graceful shutdown | Does not install plugins or own the lifecycle control plane |
 | `src/transport/http` | Shared Backend HTTP authorization, request/JSON helpers, error mapping, health, and Hook wire adaptation | Outbound provider HTTP remains with the provider capability |
 | `src/lifecycle` | Contracts, participants, client selection, locks, service orchestration, install watchdog, and client integration removal | Request-time memory flow does not depend on it |
-| `src/lifecycle/client-reports.ts` | Static lifecycle client identity and pure projections of adapter readiness and diagnostic summaries | No native discovery, filesystem or process access, lifecycle mutations, or replacement of raw client reports |
+| `src/lifecycle/client-reports.ts` | Maps shared client identities to lifecycle report keys and projects adapter readiness and diagnostic summaries | No native discovery, filesystem or process access, lifecycle mutations, or replacement of raw client reports |
 | `src/lifecycle/backend` | Managed process, PID/token/connection records, status probing, cleanup, and shutdown requests | Helper contracts do not depend back on the full service implementation |
 | `src/clients/<client>` | Native interpretation, correlation, interruption/recovery, trace adaptation, and lifecycle participation; delegates common memory workflows to the shared harness runtime | Request runtime stays HTTP-composition independent and uses only the matching [native authority](#native-writeback-authority); native deployment follows [package ownership](#22-physical-dependency-directions) |
 | `src/memory` | Memory commands, retrieval guidance, writeback, turn coordination, repository session pinning, manual CLI, and buffering/chunking | Client-neutral modules do not parse native transcript formats |
@@ -1232,7 +1317,7 @@ entrypoints and compatibility facades. It is not another implementation area.
 | `src/repository` | Read-only repository identity | Scope derivation does not execute Git or use synchronous filesystem reads |
 | `src/provider/memorax` | MemoraX config interpretation, Search/Add payloads, HTTP transport, and normalized results | Independent from server routing and plugin lifecycle |
 | `src/provider/jev` | Opt-in Jev configuration, bounded conversation text, semantic evaluation transport, binary Search/skip decisions, and distinct failure results | No native content acquisition, trace storage, session or scope authority, client model proxying, or Search execution |
-| `src/trace` | Client-qualified trace config/context/store, current-turn state, retention, and JSONL persistence | Trace core has no outbound-network authority |
+| `src/trace` | Client-qualified trace config/context/store, local project labels, current-turn state, retention, and JSONL persistence | Trace core has no outbound-network authority |
 | `src/config` | Backend, MemoraX Code, and proxy environment/config interpretation | Configuration parsing stays independent of route composition |
 | `src/shared` | Narrow utilities such as JSONL append, record guards, debug logging, and Windows invocation | Not a dumping ground for business types or policy |
 
@@ -1246,9 +1331,6 @@ entrypoints and compatibility facades. It is not another implementation area.
 | `user-profile.ts` | Global User Profile helper process entrypoint (`$MEMORAX_CODE_HOME/personal-memory`) |
 | `service-entrypoint.ts` | Guarded managed-child-process entrypoint |
 | `server.ts` | `memorax-code-backend` executable and stable `createBackendServer` export facade |
-| `codex-adapter-lifecycle.ts` | Compatibility re-export of the Codex lifecycle participant |
-| `jsonl-append.ts` | Compatibility re-export of the shared JSONL primitive |
-| `windows-cli-invocation.ts` | Compatibility re-export of the shared Windows invocation primitive |
 
 The exact root allowlist is enforced by the
 [Backend source boundary test](packages/ts/memorax-code-backend/test/architecture/source-boundaries.test.mjs).
@@ -1266,11 +1348,9 @@ graph remains acyclic:
 | Directory relationship | Why it exists |
 | --- | --- |
 | `app` and `transport` | The app composes routes; shared HTTP helpers consume the narrow `BackendState` contract |
-| `clients` and `memory` | Memory service composes client runtimes; client runtimes consume client-neutral memory contracts |
+| `clients` and `memory` | `memory/service.ts` composes client runtimes, which consume client-neutral memory contracts |
 | `clients` and `lifecycle` | Clients implement lifecycle participants; orchestration consumes those participants |
-| `clients` and `trace` | Client runtimes record trace; trace Store/model code consumes client activity, token, and identity types |
 | `memory` and `provider` | Memory invokes the provider; provider emits memory-owned observability contracts |
-| `memory` and `trace` | Memory carries trace context; trace context uses the memory project identity |
 
 These are directory-level relationships, not source-module cycles. Do not draw
 a fictional global `entrypoint -> application -> domain -> infrastructure`
@@ -1278,9 +1358,14 @@ rule over this repository. Move composition outward, define narrow ports in
 the capability that owns their meaning, and keep the complete module graph
 acyclic.
 
-Other dependencies are one-way: lifecycle process helpers consume app
-state/security primitives, and memory workflows consume repository-scope
-resolution. HTTP composition does not import lifecycle, and repository-scope
+Only `memory/service.ts` within the memory capability imports Backend client
+implementations. Native parsers supply activities and token usage in the
+event shapes defined by `trace/store.ts`. Trace modules are independent of
+the native parsers. Lifecycle process helpers consume app state/security
+primitives. Memory workflows consume repository-scope resolution and trace
+context. Trace uses the root directory's name for its local project label
+after checking that `.git` is a regular file or directory.
+HTTP composition does not import lifecycle, and repository-scope
 resolution does not import memory workflows.
 
 ### 5.2 Important ports and contracts
@@ -1304,18 +1389,23 @@ multiple directories does not automatically belong in `shared`.
 
 | Contract | Location | Enforces | Inspect or update when |
 | --- | --- | --- | --- |
-| Backend source boundaries | `packages/ts/memorax-code-backend/test/architecture/source-boundaries.test.mjs` | Root facade allowlist, discovered client-runtime coverage, selected direct forbidden imports including shared harness and lifecycle-report neutrality, lifecycle delegation, and an acyclic relative-import graph | Adding a client or root surface, crossing capability boundaries, or changing a composition root |
-| Local-only trace boundary | `scripts/check-local-trace-only.mjs` and its tests | Reviewed network-capable production modules, trace-core and diagnostic-storage isolation, unreviewed trace-aware outbound bridges, and staged artifact/symlink containment | Moving or adding network code, trace-aware outbound code, or staged paths |
+| Backend source boundaries | `packages/ts/memorax-code-backend/test/architecture/source-boundaries.test.mjs` | Root facade allowlist, client runtime coverage, trace client order and membership, direct import restrictions, lifecycle delegation, and an acyclic relative-import graph | Adding a client or root surface, crossing capability boundaries, or changing a composition root |
+| Backend Promise handling | `packages/ts/memorax-code-backend/test/architecture/floating-promises.test.mjs` | TypeScript expression statements with thenable results await, explicitly discard, or handle rejection | Changing asynchronous Backend operations |
+| Adapter-common imports | `packages/ts/memorax-code-adapter-common/test/architecture-boundaries.test.mjs` | Shared primitives stay independent of individual client implementations, and adapter-common stays below the Backend and deployment adapters | Adding a module dependency in adapter-common |
+| Local-only trace boundary | `scripts/check-local-trace-only.mjs` and its tests | Existence of reviewed network sources, network-capable production modules, trace-core and diagnostic-storage isolation, unreviewed trace-aware outbound bridges, and staged artifact/symlink containment | Moving or adding network code, trace-aware outbound code, or staged paths |
 | Package shape | npm package tests and package-build/check scripts | Executable wrappers, staged runtime layout, canonical source mapping, compatibility paths, and artifact allowlists | Changing entrypoints, packaging sources, materialization, or layout |
 | Harness integration coverage | `packages/npm/memorax-code/test/harness-coverage.test.mjs` | Discovered adapter packages match Backend client directories; runtime trees and the canonical Skill have npm source mappings; `make test` reaches every adapter suite and the independent common and shared Skill suites | Adding a harness, changing adapter directory layout, source mapping, or test recipes |
-| Documentation contract | `scripts/check-docs.mjs` and its tests | Relative file targets in registered documentation, personal absolute paths, and shipped-document consistency | Adding a root document or changing document/package layout |
+| Documentation contract | `scripts/check-docs.mjs` and its tests | Lifecycle client coverage in both READMEs, architecture and security guides, relative file targets, personal absolute paths, and shipped-document consistency | Adding a client or changing document/package layout |
 | Platform-specific consumers | Repository scripts and platform harnesses | Explicit test paths, test-name patterns, and platform lifecycle scenarios | Moving, splitting, or renaming tests or platform entrypoints |
 
-The forbidden-import rules are targeted direct-import checks for named
-modules; they are not a universal directory-level or transitive dependency
-checker. The cycle check covers recognized literal relative import/export
-edges among TypeScript modules within Backend `src`, including type-only
-imports. It does not traverse adjacent packages or computed import specifiers.
+The native CI scope selector follows exact repository-relative or runner-relative path literals to determine which native matrices consume a changed file.
+
+The forbidden-import rules check direct imports. They scan every `trace`
+module and every `memory` module except `memory/service.ts` for imports of
+Backend `clients/`, including type-only imports. The cycle check covers
+recognized literal relative import/export edges among TypeScript modules within
+Backend `src`, including type-only imports. It does not traverse adjacent
+packages or computed import specifiers.
 The local-only gate detects known network expressions and trace-storage
 imports in its registered source roots; it is not a complete data-flow
 analysis. The documentation gate checks file targets, not heading fragments.
@@ -1360,6 +1450,7 @@ and
 | Concern | Authority | Derived or non-authoritative views |
 | --- | --- | --- |
 | Client models, model-provider credentials, native tools, and model-provider traffic | The native client | Backend and adapters must not proxy or persist this authority |
+| CLI/config, Hook wire, trace and adapter state directory identities | `CLIENT_DESCRIPTORS` in `adapter-common/src/clients/client-descriptors.mjs` | Lifecycle reports, Hook diagnostics and writeback use the ID for their respective boundary |
 | Jev semantic evaluation | Explicit Jev configuration and separate credential; caller-supplied normalized text | A probabilistic recommendation, never session, scope, completion, or permission authority |
 | Hook command identity | Versioned, client-qualified command plus validated required session/turn fields | Parsed HTTP request objects |
 | Automatic writeback content | The matching client and Turn's [native authority](#native-writeback-authority) | Hook or plugin text is not a fallback outside Trae's primary authority; trace, latest-Turn guesses, local database guesses, and another client's format are never fallbacks |
@@ -1368,7 +1459,7 @@ and
 | Package replacement intent | Versioned private package-transition record plus its bounded lock | npm process state or the presence of installed package files |
 | Completed foreground setup | Versioned private setup-completion record written after final verification | Configuration-file presence, Backend liveness, or detected clients |
 | Automatic update cadence | Versioned private automatic-update record plus its bounded lock | Managed Backend timer state or client process lifetime |
-| Client selection | `[clients]` in `config.toml`, written only by setup: a boolean is an explicit choice and an absent field is undecided | Detected clients, Backend lifecycle state, and client-activation retry deadlines |
+| Client selection | `[clients]` in `config.toml`. Setup records explicit choices and leaves undecided fields absent. Direct startup can seed a missing file with the four historical defaults. | Detected clients, Backend lifecycle state, and client-activation retry deadlines |
 | Quota reminders | Versioned private local runtime record keyed by a one-way connection fingerprint for deduplication; normalized MemoraX balances for the quota amount; a ready secure trial record matching the active API key for optional anonymous Mark ID text | Account registration status, raw API keys, and in-memory reminder state are not quota-reminder authority |
 | MemoraX memory results and Add acceptance | Normalized response from `provider/memorax` | Observability and trace |
 | Persisted current-turn operational state | Client-qualified current-turn records with Session and Turn checks | CLI workspace association and exact recovery; native content is independently validated |
@@ -1393,6 +1484,13 @@ contract coverage, not real-client E2E results.
 | Trae | Validated Turn-ID and correlated `UserPromptSubmit`/`Stop` Hook pair | [Trae](packages/ts/memorax-code-backend/test/clients/trae) | [Trae adapter](packages/ts/memorax-code-trae-adapter/test) |
 | Cursor | Correlated native SQLite turn/steps, completed Stop, and matching final-response digest | [Cursor](packages/ts/memorax-code-backend/test/clients/cursor) | [Cursor adapter](packages/ts/memorax-code-cursor-adapter/test) |
 | Qoder | Exact human `uuid`/`requestSetId`, matching `parentUuid` branch, and final assistant `end_turn` in native transcript JSONL | [Qoder](packages/ts/memorax-code-backend/test/clients/qoder) | [Qoder adapter](packages/ts/memorax-code-qoder-adapter/test) |
+| Antigravity | Correlated explicit user step and final model text in native transcript JSONL, with `NO_TOOL_CALL` Stop | [Antigravity](packages/ts/memorax-code-backend/test/clients/antigravity) | [Antigravity adapter](packages/ts/memorax-code-antigravity-adapter/test) |
+
+Antigravity registers a `USER_INPUT:USER_EXPLICIT` step. On completed Stop,
+the Backend verifies the step and registered prompt before selecting the last
+completed, non-tool `PLANNER_RESPONSE:MODEL` ahead of the next explicit input
+or checkpoint. It reads truncated content only from the matching step in the
+sibling full transcript. Neither Hook stdin nor trace supplies content.
 
 Qoder requires a non-meta human record whose UUID and request-set ID both
 match the registered turn, using `humanInput.text` as prompt authority. It
@@ -1551,7 +1649,15 @@ Current-turn records share the trace Store and existing paths but serve an
 operational role. Their read, write, and outcome updates are independent of
 `trace.enabled`, so disabling event capture does not change CLI workspace scope
 or remove exact recovery context. They retain only identity, path, and lifecycle
-metadata; Session checks, freshness checks, and session retention still apply.
+metadata. Each global or session record is published by a same-directory rename,
+including terminal updates. A supplied working directory must be absolute as
+stored. Session checks, freshness checks, and session retention still apply.
+Cursor closes the current Turn even when its terminal event cannot be appended
+or its completed Stop is still waiting for native content.
+The Store bounds the number of sessions and roots cached for event counters,
+ID lookup, and retention checks. After eviction it reads retained events to avoid
+duplicate IDs. Trace also bounds the number of working directories cached for
+project lookup.
 The observability sink checks the effective trace configuration for each event
 rather than freezing the enabled clients at Backend startup.
 
@@ -1704,11 +1810,11 @@ Placement rules:
   final-message delivery, canonical-validator wiring, Hook context injection,
   and Backend-authorized worktree selection.
 - Backend, adapter-common, and shared Skill suites discover nested tests
-  recursively. The eight adapter suites currently discover only flat
+  recursively. The adapter suites currently discover only flat
   `test/*.test.mjs`; their package scripts must change before tests are nested.
 - Adapter-common and shared Skill suites have independent Make targets without
   separate package manifests. Common changes also require affected consumer
-  coverage: Backend, shared Skill, all eight adapters, and package checks when
+  coverage: Backend, shared Skill, all nine adapters, and package checks when
   staged runtime layout is involved.
 - Before moving, splitting, or renaming tests, search `scripts` and `.github`
   for explicit paths and test-name patterns.
@@ -1731,7 +1837,7 @@ contracts without introducing a separate adapter test framework.
 | Hook HTTP or adapter-visible command schema | `test/transport/http` and affected adapter suites | Backend source boundaries and package shape when staged | Backend + Adapter-common/shared Hook; add Install/artifacts when staged package shape changes |
 | Backend root entrypoint or compatibility facade | Entrypoint, architecture, and npm package tests | Source boundaries and package shape | Backend + Install/artifacts |
 | Client-native parsing or identity | `test/clients/<client>` | Source boundaries | Backend |
-| Client adapter plugin or Hook deployment | Matching adapter suite and affected Backend contract tests | Package shape when staged | Codex, Claude Code, DSH, OpenCode, CodeBuddy/WorkBuddy, Trae, Cursor, or Qoder; add Adapter-common/shared Hook for shared Hook source and Install/artifacts for staged package shape |
+| Client adapter plugin or Hook deployment | Matching adapter suite and affected Backend contract tests | Package shape when staged | Codex, Claude Code, DSH, OpenCode, CodeBuddy/WorkBuddy, Trae, Cursor, Qoder, or Antigravity; add Adapter-common/shared Hook for shared Hook source and Install/artifacts for staged package shape |
 | Adapter-common | Direct common contracts and affected Backend, shared Skill, and adapter tests | Package shape when staged layout changes | Adapter-common/shared Hook; add Install/artifacts when staged runtime or package layout changes |
 | MemoraX or Jev provider, trace, or outbound transport | Matching Backend tests | Local-only trace boundary | Backend + Trace/local-only boundary |
 | Test relocation | Moved owning suite | Platform-specific consumers | Matching named profile |

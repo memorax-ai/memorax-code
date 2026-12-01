@@ -4,10 +4,11 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { stageAdapterCommon } from "./support/stage-package-fixture.mjs";
 
 const packageRoot = dirname(dirname(fileURLToPath(import.meta.url)));
 const tsRoot = join(packageRoot, "..", "..", "ts");
-const SETUP_CLIENTS = ["codex", "claude", "opencode", "codebuddy", "workbuddy", "trae", "cursor", "qoder"];
+const SETUP_CLIENTS = ["codex", "claude", "opencode", "codebuddy", "workbuddy", "trae", "cursor", "qoder", "antigravity"];
 
 async function fixture(t) {
   const root = await mkdtemp(join(tmpdir(), "memorax-code-client-discovery-"));
@@ -16,13 +17,12 @@ async function fixture(t) {
     ...["client-discovery", "resolve-claude-command", "resolve-codebuddy-command", "resolve-codex-command",
       "vscode-extension-command", "windows-cli-invocation"]
       .map((name) => [join(packageRoot, "lib", `${name}.mjs`), join("lib", `${name}.mjs`)]),
-    [join(tsRoot, "memorax-code-adapter-common", "src", "clients", "codebuddy-command.mjs"),
-      join("lib", "memorax-code-adapter-common", "src", "clients", "codebuddy-command.mjs")],
-    ...["trae", "cursor", "qoder"].map((client) => [
+    ...["trae", "cursor", "qoder", "antigravity"].map((client) => [
       join(tsRoot, `memorax-code-${client}-adapter`, "src", "adapter-paths.mjs"),
       join("lib", `memorax-code-${client}-adapter`, "src", "adapter-paths.mjs"),
     ]),
   ];
+  await stageAdapterCommon(root);
   await Promise.all(files.map(async ([source, relativeTarget]) => {
     const target = join(root, relativeTarget);
     await mkdir(dirname(target), { recursive: true });
@@ -45,6 +45,8 @@ async function fixture(t) {
     TRAE_HOME: join(root, "trae"),
     CURSOR_HOME: join(root, "cursor"),
     QODER_CONFIG_DIR: join(root, "qoder"),
+    ANTIGRAVITY_CONFIG_DIR: join(root, "antigravity"),
+    GEMINI_CLI_HOME: join(root, "gemini"),
   };
   return {
     root,
@@ -76,14 +78,14 @@ test("discovery skips clients waiting for their next attempt", async (t) => {
 
 test("discovery requires a runtime that actually starts", async (t) => {
   const { discover, root, writeConfig } = await fixture(t);
-  await writeConfig("[clients]\ncodex = true\nopencode = true\ncodebuddy = true\nworkbuddy = true\ntrae = true\ncursor = true\nqoder = true\n");
+  await writeConfig("[clients]\ncodex = true\nopencode = true\ncodebuddy = true\nworkbuddy = true\ntrae = true\ncursor = true\nqoder = true\nantigravity = false\n");
   assert.deepEqual(discover({ MEMORAX_CODE_CLAUDE_COMMAND: join(root, "missing-claude") }), []);
   assert.deepEqual(discover(), ["claude"]);
 });
 
 test("discovery finds OpenCode from its configuration or PATH", async (t) => {
   const { discover, root, writeConfig } = await fixture(t);
-  await writeConfig("[clients]\ncodex = true\nclaude = true\ncodebuddy = true\nworkbuddy = true\ntrae = true\ncursor = true\nqoder = true\n");
+  await writeConfig("[clients]\ncodex = true\nclaude = true\ncodebuddy = true\nworkbuddy = true\ntrae = true\ncursor = true\nqoder = true\nantigravity = false\n");
   const absent = { OPENCODE_CONFIG_DIR: "", XDG_CONFIG_HOME: join(root, "xdg"), PATHEXT: ".CMD" };
   assert.deepEqual(discover(absent), []);
 

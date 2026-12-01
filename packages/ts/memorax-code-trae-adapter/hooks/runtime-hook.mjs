@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
@@ -8,16 +8,23 @@ import { writeTraeRuntimeObservation } from "../src/runtime-observation.mjs";
 
 // Capture Stop arrival before Backend startup or any local/HTTP work can delay it.
 const hookObservedAt = Date.now();
-const runtimeRoot = dirname(dirname(fileURLToPath(import.meta.url)));
+const runtimePath = fileURLToPath(import.meta.url);
+const runtimeRoot = dirname(dirname(runtimePath));
+const metadataPath = join(runtimeRoot, ".memorax-code-package.json");
 const commonRoot = join(runtimeRoot, "memorax-code-adapter-common", "src");
+if (!existsSync(metadataPath) || !existsSync(commonRoot)) process.exit(0);
+const { readEnabledHookGeneration } = await import(pathToFileURL(join(commonRoot, "hooks", "managed-hook-generation.mjs")).href);
 const { buildProcedureMemoryContext } = await import(pathToFileURL(join(commonRoot, "personal-memory", "procedure-memory-context.mjs")).href);
 const { buildUserProfilePreferencesContext } = await import(pathToFileURL(join(commonRoot, "personal-memory", "user-profile-context.mjs")).href);
+const { nonBlankPath } = await import(pathToFileURL(join(commonRoot, "runtime-record.mjs")).href);
 const { resolveBackendConnection } = await import(pathToFileURL(join(commonRoot, "backend-connection.mjs")).href);
 const { requestMemorySearchGuidance } = await import(pathToFileURL(join(commonRoot, "hooks", "memory-search-guidance.mjs")).href);
 const { postBackendCommand } = await import(pathToFileURL(join(commonRoot, "backend-command.mjs")).href);
+const { createSyntheticTurnId, parseSyntheticTurnId } = await import(pathToFileURL(join(commonRoot, "hooks", "synthetic-turn-id.mjs")).href);
 const {
   atomicWriteJson,
   readJsonFile,
+  readStdinJson,
   withJsonFileLock,
 } = await import(pathToFileURL(join(commonRoot, "config-utils.mjs")).href);
 const { ensureBackendAvailable, stringValue: commonStringValue } = await import(pathToFileURL(join(commonRoot, "hooks", "ensure-backend-runner.mjs")).href);
@@ -33,20 +40,24 @@ if (isRepoMemoryJobWorker()) process.exit(0);
 
 const MEMORY_SKILL_INVOCATION = "the `memorax-code` skill";
 const REMINDER_TRACE_TIMEOUT_MS = 1000;
-const input = await readJsonStdin();
-const event = stringValue(input?.hook_event_name) ?? stringValue(input?.hookEventName);
-const sessionId = stringValue(input?.session_id) ?? stringValue(input?.sessionId);
+const input = await readStdinJson();
+const event = stringValue(input.hook_event_name) ?? stringValue(input.hookEventName);
+const sessionId = stringValue(input.session_id) ?? stringValue(input.sessionId);
 if (!event || !sessionId || !["SessionStart", "UserPromptSubmit", "Stop"].includes(event)) process.exit(0);
 
-const packageMetadata = await readRecord(join(runtimeRoot, ".memorax-code-package.json"));
-const home = commonStringValue(process.env.MEMORAX_CODE_HOME)
-  ?? commonStringValue(packageMetadata.memoraxCodeHome)
+const packageMetadata = await readRecord(metadataPath);
+const home = nonBlankPath(process.env.MEMORAX_CODE_HOME)
+  ?? nonBlankPath(packageMetadata.memoraxCodeHome)
   ?? join(homedir(), ".memorax-code");
 const traeHome = commonStringValue(process.env.TRAE_CN_HOME)
   ?? commonStringValue(process.env.TRAE_HOME)
   ?? commonStringValue(packageMetadata.traeHome)
   ?? join(homedir(), ".trae-cn");
-const runtimeDigest = commonStringValue(packageMetadata.runtimeDigest);
+const runtimeDigest = packageMetadata.runtimeDigest;
+const generation = { client: "trae", memoraxCodeHome: home, clientHome: traeHome, runtimeDigest, runtimePath };
+const currentGeneration = () => packageMetadata.version === 1 ? readEnabledHookGeneration(generation) : undefined;
+const hookEnabled = () => Boolean(currentGeneration());
+if (!hookEnabled()) process.exit(0);
 const debugEnabled = process.env.MEMORAX_CODE_TRAE_HOOK_DEBUG === "1";
 if (runtimeDigest) {
   try {
@@ -71,6 +82,7 @@ const personalMemoryContextOptions = {
 };
 const activeTurnsPath = join(home, "adapters", "trae", "active-turns.json");
 
+if (!hookEnabled()) process.exit(0);
 await ensureBackendAvailable({
   client: "trae",
   ensureBackendValue: process.env.MEMORAX_CODE_TRAE_ENSURE_BACKEND
@@ -80,6 +92,7 @@ await ensureBackendAvailable({
   memoraxCodeCommand: commonStringValue(process.env.MEMORAX_CODE_TRAE_LIFECYCLE_COMMAND)
     ?? commonStringValue(process.env.MEMORAX_CODE_COMMAND),
   pluginRoot: runtimeRoot,
+  shouldRecover: hookEnabled,
   resolveHomes: () => ({ memoraxCodeHome: home, traeHome }),
   buildStartArgs: (homes, recoveryArguments) => [
     "start",
@@ -89,6 +102,7 @@ await ensureBackendAvailable({
   ],
   debug,
 }, input);
+if (!hookEnabled()) process.exit(0);
 
 if (event === "SessionStart") {
   markSupplementalReminderAfterCompact(reminderOptions, input);
@@ -110,10 +124,10 @@ if (event === "SessionStart") {
   };
   const response = await post("/memory/turn-start", turnStartCommand);
   // Only accepted starts may replace the persisted prompt used to pair Stop.
-  if (response?.ok !== true || !commitActiveTurn(activeTurnPlan)) process.exit(0);
+  if (!hookEnabled() || response?.ok !== true || !commitActiveTurn(activeTurnPlan)) process.exit(0);
   const reminderResult = await evaluateMemorySkillReminder({
     ...reminderOptions,
-    evaluateSearchGuidance: () => requestMemorySearchGuidance({ body: turnStartCommand, memoraxCodeHome: home }),
+    evaluateSearchGuidance: () => hookEnabled() && requestMemorySearchGuidance({ body: turnStartCommand, memoraxCodeHome: home }),
     additionalReminderContext: personalMemoryReminderContext(MEMORY_SKILL_INVOCATION),
     memorySkillInvocation: MEMORY_SKILL_INVOCATION,
     remindOnFirstTurn: true,
@@ -166,7 +180,7 @@ function prepareActiveTurn({ sessionId, prompt, cwd, workspaceKind }) {
       : {
           version: 1,
           sessionId,
-          turnId: createTraeTurnId(sessionId, now, prompt),
+          turnId: createSyntheticTurnId("createdAt", sessionId, now, prompt),
           prompt,
           ...(cwd ? { cwd } : {}),
           ...(workspaceKind ? { workspaceKind } : {}),
@@ -241,24 +255,11 @@ function validActiveTurn(value, sessionId) {
   if (!isRecord(value)
     || value.version !== 1
     || value.sessionId !== sessionId
-    || !validTraeTurnId(sessionId, value.turnId, value.prompt)
     || !contentValue(value.prompt)
+    || !parseSyntheticTurnId("createdAt", sessionId, value.turnId, value.prompt)
     || !Number.isSafeInteger(value.createdAt)
     || !Number.isSafeInteger(value.updatedAt)) return undefined;
   return value;
-}
-
-function createTraeTurnId(sessionId, createdAt, prompt) {
-  const digest = createHash("sha256").update(prompt.trim()).digest("hex");
-  return `${sessionId}:${createdAt}:${digest}`;
-}
-
-function validTraeTurnId(sessionId, turnId, prompt) {
-  if (typeof turnId !== "string" || !turnId.startsWith(`${sessionId}:`)) return false;
-  const match = /^([1-9]\d*):([a-f0-9]{64})$/.exec(turnId.slice(sessionId.length + 1));
-  return Boolean(match
-    && Number.isSafeInteger(Number(match[1]))
-    && match[2] === createHash("sha256").update(String(prompt).trim()).digest("hex"));
 }
 
 async function recordReminder(reminder) {
@@ -276,6 +277,7 @@ async function recordReminder(reminder) {
 }
 
 async function post(path, body, timeoutMs = 12_000) {
+  if (!hookEnabled()) return;
   let connection;
   try {
     connection = resolveBackendConnection({ memoraxCodeHome: home });
@@ -299,16 +301,6 @@ function assistantMessage(value) {
     return undefined;
   }
   return last ?? text;
-}
-
-async function readJsonStdin() {
-  try {
-    let text = "";
-    for await (const chunk of process.stdin) text += chunk;
-    return JSON.parse(text);
-  } catch {
-    return {};
-  }
 }
 
 async function readRecord(path) {

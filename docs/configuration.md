@@ -45,15 +45,15 @@ are not a compatibility contract.
 
 ## New configuration
 
-The generated template selects the existing client integrations, including the
-optional CodeBuddy/WorkBuddy, Trae, Cursor, and Qoder adapters, enables automatic
-writeback and coding-session collection, sets the preferred language to Chinese
-(`zh`), uses a five-turn skill reminder and a 72-hour repository-update interval, and
-enables content-bearing local traces for every supported client. Foreground
-setup records the clients it detects on the host and leaves the others
-undecided. The tables below
-list all fallbacks, including tuning fields omitted from the generated file.
-Fresh setup also includes the disabled [Jev configuration](#jev-provider-configuration).
+Foreground setup creates `config.toml` after checking the installed clients
+and determining their selection. If you run `memorax-code start` first, it
+seeds a missing file with Codex, Claude Code, DSH and OpenCode enabled.
+Both paths enable automatic writeback and coding-session collection, use Chinese (`zh`) for new memories,
+set the skill reminder to five turns and the repository-update interval to
+72 hours, and enable content-bearing local traces for every supported client.
+They also include the disabled [Jev configuration](#jev-provider-configuration).
+The tables below list all fallbacks, including tuning fields omitted from the
+generated file.
 
 On POSIX systems MemoraX Code creates `$MEMORAX_CODE_HOME` with mode `0700`
 and a new `config.toml` with mode `0600`. Windows relies on the current user's
@@ -68,10 +68,10 @@ fails rather than performing an unlocked update.
 ## Client selection
 
 If `[clients]` is absent, lifecycle commands select Codex, Claude Code, DSH,
-and OpenCode; CodeBuddy/WorkBuddy, Trae, Cursor, and Qoder are opt-in unless detected during
+and OpenCode; CodeBuddy/WorkBuddy, Trae, Cursor, Qoder, and Antigravity are opt-in unless detected during
 foreground setup. If the table is present, `codex`, `claude`, `dsh`,
-`opencode`, `codebuddy`, `workbuddy`, `trae`, `cursor`, and `qoder` are boolean fields. Direct lifecycle
-commands treat omitted `codex`, `claude`, `opencode`, `codebuddy`, `workbuddy`, `trae`, `cursor`, or `qoder`
+`opencode`, `codebuddy`, `workbuddy`, `trae`, `cursor`, `qoder`, and `antigravity` are boolean fields. Direct lifecycle
+commands treat omitted `codex`, `claude`, `opencode`, `codebuddy`, `workbuddy`, `trae`, `cursor`, `qoder`, or `antigravity`
 values as disabled. Setup and update reconciliation retain an omitted field as
 an undecided choice, so a client installed or supported after the configuration
 was written can still be enabled. An omitted `dsh` value remains enabled so configurations written
@@ -80,7 +80,7 @@ explicitly to disable that integration. The command-line override accepts a
 comma-separated subset:
 
 ```text
---clients codex|claude|dsh|opencode|codebuddy|workbuddy|trae|cursor|qoder|<comma-separated subset>|all|none
+--clients codex|claude|dsh|opencode|codebuddy|workbuddy|trae|cursor|qoder|antigravity|<comma-separated subset>|all|none
 ```
 
 The first `memorax-code setup` records `true` for each client available at that
@@ -96,6 +96,9 @@ detected, or when `CURSOR_HOME` explicitly selects its configuration root.
 Qoder is available when `QODER_CONFIG_DIR`, `QODER_CLI_HOME`, or
 `QODER_CONFIG_DIR_NAME` selects its configuration root, the
 default `~/.qoder` directory exists, or its macOS application is detected.
+Antigravity is available when its configuration root is explicitly selected,
+its default configuration or runtime data directory exists, or a supported app
+or `agy` installation is found.
 
 On later setup runs, explicit `true` and `false` client choices are preserved.
 This also applies to partial `[clients]` tables that omit `codex` or `claude`.
@@ -727,6 +730,54 @@ Restart Qoder and open a new task after setup. `memorax-code-qoder status --json
 reports configuration and runtime observation separately. See
 [Qoder troubleshooting](troubleshooting.md#qoder-hooks-or-skill-is-inactive).
 
+## Antigravity integration paths
+
+The Antigravity app, IDE, and `agy` use the same customization root. To select
+it, use `--antigravity-home DIR` or set `ANTIGRAVITY_CONFIG_DIR`. Otherwise
+the adapter uses `.gemini/config` beneath `GEMINI_CLI_HOME`, or
+`~/.gemini/config` when neither variable is set. Quote paths with spaces;
+leading and trailing spaces in a nonblank path are significant.
+
+| Relative to the customization root | Managed content |
+| --- | --- |
+| `hooks.json` | Only the named `memorax-code` bundle: `SessionStart`, `PreInvocation`, and `Stop` |
+| `skills/memorax-code/` | The shared Skill for Search, Add, and local memory |
+| `agents/memorax-repo-memory.md` | The native subagent for supervised Repo Memory jobs |
+
+Setup does not open or change the language server's `config.json`. Use the
+same customization root for the client and setup. The installed Hook runs
+from a private generation under `$MEMORAX_CODE_HOME/adapters/antigravity/`.
+Stop disables recovery before removing the named Hook bundle. Uninstall removes
+the managed Skill and subagent as well; unrelated Hook bundles are preserved.
+
+For Skill-driven Search and Add, use the command environment supplied in the
+conversation: the installation's `MEMORAX_CODE_HOME`,
+`MEMORAX_CODE_MEMORY_CLI_TRACE_CLIENT=antigravity`, and
+`MEMORAX_CODE_MEMORY_CLI_TRACE_SESSION_ID` set to the exact conversation ID.
+When explicit trace variables are absent, `memorax-cli` also binds to the
+native `ANTIGRAVITY_CONVERSATION_ID` injected by Antigravity shell tools.
+Session-binding precedence is `DSH_SHELL=1` (`DSH_SESSION_ID`), then the
+explicit `MEMORAX_CODE_MEMORY_CLI_TRACE_CLIENT` and
+`MEMORAX_CODE_MEMORY_CLI_TRACE_SESSION_ID` pair, then `CODEBUDDY_SESSION_ID`,
+then `CODEX_THREAD_ID`, and finally `ANTIGRAVITY_CONVERSATION_ID`. Precedence
+terminates fail-closed: an incomplete DSH identity (`DSH_SHELL=1` without
+`DSH_SESSION_ID`) or an invalid or incomplete explicit trace pair does not fall
+through to lower-priority native variables. The CLI can then match its working
+directory to that conversation. In a no-folder chat, run the command from a
+readable, non-Git directory to use `General`; a Git directory belongs to a
+different scope. Shell tools need not inherit the Hook environment. A
+standalone CLI without the conversation binding uses its working directory.
+
+A new explicit user step starts a turn. Later model calls in its tool loop
+reuse that turn; a subagent transcript without explicit user input starts none.
+A checkpoint or `/compact` restores supplemental reminders on the next
+eligible prompt. Quota notices appear in the user's Markdown channel, separate
+from the model's reminders. Only `NO_TOOL_CALL` completion qualifies for
+automatic Add. The Backend matches the user step, prompt, and final model text
+in the native log, using the sibling full transcript only for fields marked
+truncated in the compact record.
+See [Antigravity troubleshooting](troubleshooting.md#antigravity-hooks-or-writeback-is-inactive).
+
 ## MemoraX connection
 
 MemoraX is the required remote-memory service:
@@ -784,6 +835,7 @@ workspaces. Recognized default chat directories instead share
 | WorkBuddy | A valid `YYYY-MM-DD-HH-mm-ss` direct child of `~/WorkBuddy`, or of WorkBuddy's configured `defaultWorkspacePath`. |
 | OpenCode | The exact `Default Project` directory under the system Documents directory, including supported Documents redirection. |
 | Cursor | A conversation with no selected workspace or folder (`workspace_roots: []`); no physical directory is required. |
+| Antigravity | A conversation with an explicitly empty `workspacePaths` list, or with both `workspacePaths` and `cwd` omitted by protojson; the Hook omits `cwd`. Otherwise it requires an absolute workspace path. |
 | Qoder | The exact generated `~/Documents/Qoder/<YYYY-MM-DD>/<session-key>` task directory, with a valid date and native session key; real-path containment is required. |
 
 A verified Git repository takes precedence over default-directory detection.
@@ -795,8 +847,10 @@ Claude Code, DSH, and Trae retain their existing scope rules. Claude Cowork is
 not included in this integration.
 
 Automatic writeback and Skill Add/Search use the same resolved scope. The CLI
-uses the matching current-Turn context when invoked by an integrated client;
-standalone CLI commands resolve their working directory. Local client/session
+uses the matching current-Turn context when invoked by an integrated client.
+A damaged, unreadable, or conflicting record for that session stops the
+operation with a workspace scope error. An expired record allows the CLI to
+resolve its working directory, as standalone commands do. Local client/session
 identity and physical workspace identity remain separate even when remote
 memory is shared. Resolution never falls back to the bare base user ID.
 
@@ -1007,7 +1061,7 @@ uses default mode, independently of explicit Add's configured mode.
 --reason 'User requested storing the report.'` reads an explicit JSON array of
 messages. Do not combine it with `--memory` or `--memory-file`. It defaults to
 auto/default and accepts strings or the backend's text/input_text, input_image,
-and file parts. This is message-shape compatibility, not a complete OpenAI API:
+and input_file parts. This is message-shape compatibility, not a complete OpenAI API:
 the endpoint remains MemoraX Add and requires its user/session/metadata fields.
 For example, the file can contain:
 
@@ -1017,14 +1071,19 @@ For example, the file can contain:
     "role": "user",
     "content": [
       {"type": "text", "text": "Remember this report."},
-      {"type": "file", "file": {"filename": "report.pdf", "file_data": "JVBERi0xLjQ="}}
+      {"type": "input_file", "filename": "report.pdf", "file_data": "JVBERi0xLjQ="}
     ]
   }
 ]
 ```
 
 The Base64 above is illustrative; use real authorized file bytes. Alternatively,
-use a UUID `file_id` from the same server/project/user scope. File parts require
+use `{"type": "input_file", "file_id": "<UUID>"}` with a file ID from the same
+server/project/user scope. An `input_file` part carries either `file_id` or
+`filename` plus `file_data`, and no other fields. The nested
+`{"type": "file", "file": {...}}` form from earlier releases is still accepted;
+the plugin converts it to `input_file` before sending. MemoraX servers that do
+not support `input_file` reject file parts with HTTP 422. File parts require
 user messages and dialogue/work/auto with default mode; they go through the
 document parser. An `input_image` part retains the separate image-understanding
 route. Internal media IDs and unknown part types are rejected. The plugin does
@@ -1287,6 +1346,7 @@ native content records when available. The selected sources are:
 | CodeBuddy/WorkBuddy | Selected transcript user record, when supplied | Selected completed assistant record, when supplied |
 | Trae | Persisted prompt Hook observation | Stop Hook observation |
 | Cursor | Persisted prompt Hook observation | Matching response Hook observation |
+| Antigravity | Explicit user step’s `created_at` | Final model step’s `created_at` |
 
 A native record timestamp is not necessarily the exact UI submit or last-token
 time. Missing or invalid native timestamps use a known Turn-start observation
@@ -1380,7 +1440,7 @@ fall back to `daily`. The `daily` policy uses `cooldown_hours` as its interval;
 despite its name, it is not fixed to 24 hours. `commit_threshold` applies only
 to `commit-count` and `adaptive`, so it does not bypass the default interval.
 
-In Codex, Claude Code, CodeBuddy/WorkBuddy, DSH, OpenCode, Cursor, and Qoder, an eligible
+In Codex, Claude Code, CodeBuddy/WorkBuddy, DSH, OpenCode, Cursor, Qoder, and Antigravity, an eligible
 prompt checks initialization when the Backend has authorized a Git worktree and
 its repository has no shared baseline. Backend or workspace-authority failures
 skip the attempt. Trae reads through the shared Skill but has no automatic worker.
@@ -1488,7 +1548,10 @@ Qoder uses its own managed native background subagent and helper, inherits the
 session model and normal tool permissions, and needs no Qoder CLI installation
 or login.
 
-The Cursor and Qoder helpers return a delegation only for a newly reserved job. The child
+Antigravity uses `invoke_subagent` with the exact `TypeName`, `Role`, and
+`Prompt` supplied by the managed helper. The native client controls tool approval.
+
+The Cursor, Qoder, and Antigravity helpers return a delegation only for a newly reserved job. The child
 claims that job before entering the shared build/update workflow and finalizes
 it through local snapshot and bundle checks. Repository jobs deduplicate across
 clients using the shared marker. Requested and claimed tasks are not completed
@@ -1637,7 +1700,7 @@ nor configuration or response content. See
 ## Local traces
 
 `[trace.codex]`, `[trace.claude]`, `[trace.dsh]`, `[trace.opencode]`,
-`[trace.codebuddy]`, `[trace.workbuddy]`, `[trace.trae]`, `[trace.cursor]`, and `[trace.qoder]` support the same fields:
+`[trace.codebuddy]`, `[trace.workbuddy]`, `[trace.trae]`, `[trace.cursor]`, `[trace.qoder]`, and `[trace.antigravity]` support the same fields:
 
 | Field | Codex environment | Claude environment | DSH environment | OpenCode environment | CodeBuddy CLI environment | Trae environment | Fallback |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -1652,7 +1715,8 @@ falling back to the older `MEMORAX_CODE_CODEBUDDY_TRACE_*` variables when absent
 When `[trace.workbuddy]` is absent, its configuration inherits the older
 `[trace.codebuddy]` settings so existing trace preferences survive migration.
 Cursor uses the corresponding `MEMORAX_CODE_CURSOR_TRACE_*` environment variables.
-Qoder uses `MEMORAX_CODE_QODER_TRACE_*` and keeps native transcript files local.
+Qoder and Antigravity use `MEMORAX_CODE_QODER_TRACE_*` and
+`MEMORAX_CODE_ANTIGRAVITY_TRACE_*`, respectively. Native transcripts stay local.
 
 Depending on the enabled client capabilities, content capture can include
 prompts, responses, recalled memory, writeback content, reminder text, and
@@ -1738,6 +1802,7 @@ memorax-code-codebuddy status --json
 memorax-code-trae status --json
 memorax-code-cursor status --json
 memorax-code-qoder status --json
+memorax-code-antigravity status --json
 ```
 
 The status commands do not print the MemoraX API key or Backend token.

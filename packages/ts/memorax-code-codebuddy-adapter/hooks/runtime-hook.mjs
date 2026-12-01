@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-import { createHash } from "node:crypto";
 import { appendFile, readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -12,14 +11,17 @@ import { writeCodeBuddyRuntimeObservation } from "../src/runtime-observation.mjs
 
 const pluginRoot = dirname(dirname(fileURLToPath(import.meta.url)));
 const commonRoot = resolveCommonSourceRoot(pluginRoot);
+const { readStdinJson } = await import(pathToFileURL(join(commonRoot, "config-utils.mjs")).href);
 const { codeBuddyMetadataClient, defaultCodeBuddyHome, defaultWorkBuddyHome, readCodeBuddyPackageMetadata } = await import(pathToFileURL(join(commonRoot, "clients", "codebuddy-command.mjs")).href);
 const { scheduleMissingRepoMemoryBuild } = await import(pathToFileURL(join(commonRoot, "repo-memory", "repo-memory-auto-build.mjs")).href);
 const { isRepoMemoryJobWorker } = await import(pathToFileURL(join(commonRoot, "repo-memory", "repo-memory-job-context.mjs")).href);
 const { buildProcedureMemoryContext } = await import(pathToFileURL(join(commonRoot, "personal-memory", "procedure-memory-context.mjs")).href);
 const { buildUserProfilePreferencesContext } = await import(pathToFileURL(join(commonRoot, "personal-memory", "user-profile-context.mjs")).href);
+const { nonBlankPath } = await import(pathToFileURL(join(commonRoot, "runtime-record.mjs")).href);
 const { resolveBackendConnection } = await import(pathToFileURL(join(commonRoot, "backend-connection.mjs")).href);
 const { requestMemorySearchGuidance } = await import(pathToFileURL(join(commonRoot, "hooks", "memory-search-guidance.mjs")).href);
 const { postBackendCommand } = await import(pathToFileURL(join(commonRoot, "backend-command.mjs")).href);
+const { createSyntheticTurnId } = await import(pathToFileURL(join(commonRoot, "hooks", "synthetic-turn-id.mjs")).href);
 const { resolveWorkBuddyWorkspaceKind } = await import(pathToFileURL(join(commonRoot, "default-workspace.mjs")).href);
 const { ensureBackendAvailable, stringValue: commonStringValue } = await import(pathToFileURL(join(commonRoot, "hooks", "ensure-backend-runner.mjs")).href);
 const {
@@ -34,12 +36,12 @@ if (isRepoMemoryJobWorker()) process.exit(0);
 const MEMORY_SKILL_INVOCATION = "the `memorax-code` skill";
 const REMINDER_TRACE_TIMEOUT_MS = 1000;
 
-const input = await readJsonStdin();
-const event = stringValue(input?.hook_event_name) ?? stringValue(input?.hookEventName);
-const sessionId = stringValue(input?.session_id) ?? stringValue(input?.sessionId);
-const transcriptPath = stringValue(input?.transcript_path) ?? stringValue(input?.transcriptPath);
+const input = await readStdinJson();
+const event = stringValue(input.hook_event_name) ?? stringValue(input.hookEventName);
+const sessionId = stringValue(input.session_id) ?? stringValue(input.sessionId);
+const transcriptPath = stringValue(input.transcript_path) ?? stringValue(input.transcriptPath);
 if (!event || !sessionId || !transcriptPath) process.exit(0);
-const home = process.env.MEMORAX_CODE_HOME?.trim() || join(homedir(), ".memorax-code");
+const home = nonBlankPath(process.env.MEMORAX_CODE_HOME) ?? join(homedir(), ".memorax-code");
 const packageMetadata = readCodeBuddyPackageMetadata(pluginRoot);
 const client = codeBuddyMetadataClient(packageMetadata);
 // Shared Hook code needs installation authority before touching either client's state.
@@ -106,7 +108,7 @@ if (event === "SessionStart") {
   const prompt = stringValue(input.prompt);
   if (!prompt) process.exit(0);
   const boundary = await fileBoundary(transcriptPath);
-  const turnId = provisionalTurnId(sessionId, boundary, prompt);
+  const turnId = createSyntheticTurnId("boundary", sessionId, boundary, prompt);
   const workspaceKind = client === "workbuddy" ? resolveWorkBuddyWorkspaceKind(input)
     : stringValue(input.workspace_kind) ?? stringValue(input.workspaceKind);
   await updatePending(pendingPath, (state) => {
@@ -192,7 +194,6 @@ async function post(path, body, timeoutMs = 12_000) {
   }
 }
 async function fileBoundary(path) { try { return (await stat(path)).size; } catch { return 0; } }
-async function readJsonStdin() { try { let text = ""; for await (const chunk of process.stdin) text += chunk; return JSON.parse(text); } catch { return {}; } }
 async function readRecord(path) { try { const value = JSON.parse(await readFile(path, "utf8")); return value && typeof value === "object" && !Array.isArray(value) ? value : {}; } catch { return {}; } }
 async function bindMemoryCliTraceSession(sessionId) {
   const envFile = stringValue(process.env.CODEBUDDY_ENV_FILE);
@@ -211,7 +212,3 @@ async function bindMemoryCliTraceSession(sessionId) {
 }
 function shellSingleQuote(value) { return `'${value.replaceAll("'", "'\"'\"'")}'`; }
 function stringValue(value) { return typeof value === "string" && value.trim() ? value.trim() : undefined; }
-
-function provisionalTurnId(sessionId, boundary, prompt) {
-  return `${sessionId}:${boundary}:${createHash("sha256").update(prompt.trim()).digest("hex")}`;
-}

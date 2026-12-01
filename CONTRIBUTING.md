@@ -7,10 +7,10 @@ change.
 ## Development Setup
 
 Run the commands below from the repository root. Source development requires
-Git, Node.js 24 with npm, Python 3 (`python3`), GNU Make, Bash, `curl`, and standard
+Git, Node.js 24 with npm, GNU Make, Bash, `curl`, and standard
 Unix command-line tools. The Makefile and package gates invoke Bash scripts,
 so PowerShell alone is insufficient. Use macOS or Linux for these examples.
-If using WSL on Windows, keep the checkout and Node, npm, Git, and Python in
+If using WSL on Windows, keep the checkout, Node, npm, and Git in
 the Linux environment; those results cover Linux behavior, not native Windows.
 Native Windows checks use Windows Node.js and PowerShell 7+ where required by
 the platform scripts. Shared Skill provider-response fixtures also require Git
@@ -59,9 +59,9 @@ would override a test's own `WORKBUDDY_HOME` fixture.
 For direct lifecycle experiments, isolate every affected client's home and
 inject synthetic command fixtures. The primary overrides are `CODEX_HOME`,
 `CLAUDE_CONFIG_DIR`, `DSH_HOME`, `OPENCODE_CONFIG_DIR`, `CODEBUDDY_HOME`,
-`TRAE_CN_HOME`, `CURSOR_HOME`, and `QODER_CONFIG_DIR`; account for the aliases
-`CLAUDE_HOME`, `WORKBUDDY_HOME`, `TRAE_HOME`, `QODER_CLI_HOME`, and
-`QODER_CONFIG_DIR_NAME` as well. `PATH` still contains installed programs, so a temporary
+`TRAE_CN_HOME`, `CURSOR_HOME`, `QODER_CONFIG_DIR`, and `ANTIGRAVITY_CONFIG_DIR`; account for the aliases
+`CLAUDE_HOME`, `WORKBUDDY_HOME`, `TRAE_HOME`, `QODER_CLI_HOME`,
+`QODER_CONFIG_DIR_NAME`, and `GEMINI_CLI_HOME` as well. `PATH` still contains installed programs, so a temporary
 home alone does not prevent real-client execution. Inspect the affected path
 and command resolvers when adding a client or changing discovery.
 
@@ -296,9 +296,8 @@ CI script contract tests and `make npm-package-check`, and the WorkBuddy
 releases job's contract tests. The scope job compares the pull request merge
 commit with its base and selects the clients whose native matrices the changed
 files can affect, using the rules in
-[native-scope.mjs](scripts/ci/shared/native-scope.mjs). It narrows the native
-matrices for documentation, standalone tests and client CI files; a product
-adapter change still runs every client's matrix, as described below.
+[native-scope.mjs](scripts/ci/shared/native-scope.mjs). The pull request runs
+the union of the native matrices selected for its changed files.
 
 - Documentation (`docs/`, root Markdown files, `LICENSE`, issue and pull request
   templates, and lint configuration) selects no client.
@@ -311,32 +310,37 @@ adapter change still runs every client's matrix, as described below.
 - A client's CI file selects that client: `scripts/ci/<client>/`, and
   `scripts/fixtures/cursor-app/` for Cursor App. A test, under a `test/`
   directory or named `*.test.*`, selects no client by itself.
-- Either one also selects every client whose native job names it, directly or
-  by glob, or names or owns a file that names it. These references are followed
-  by file name across directories, so a Codex helper that every client's checks
-  import selects every client, and a file named by a shared or unclassified file
-  selects every client. Mentions in documentation, workflows and the `Makefile`
-  do not count.
-- DSH and Qoder CI files select no client; this workflow has no native matrix
-  for them.
+- Each native job can name a file, directory or glob in its workflow steps.
+  The selector also follows references from those files and from files a client
+  owns. A path literal must match the complete repository-relative path or
+  resolve to it from the referencing file's directory. This includes quoted
+  path literals inside `${...}` template expressions and shell paths with one
+  leading directory variable such as `$repo_root/` or `$script_dir/`. The Codex helper
+  `codex-lifecycle-assertions.mjs` selects every client because all six clients'
+  checks use it. Mentions in documentation, other workflow jobs and the
+  `Makefile` do not add references.
+- The Antigravity, DSH, and Qoder CI directories have no native matrix of their own.
 
-Product adapter changes are the conservative boundary of this version: they
-still run every client's complete native matrix, and the scope does not route
-adapter changes precisely. It assigns each adapter
-(`packages/ts/memorax-code-<client>-adapter/`) to its clients (the CodeBuddy
-adapter to CodeBuddy and WorkBuddy, and the DSH, Qoder and Trae adapters to
-none), but shared code names every adapter file other than tests, so the
-references above select every client. Some of these references are real:
-`memorax-code-setup.mjs` imports adapter path and configuration modules, and the
-Backend loads client plugin installers and configuration to clean up removed
-plugins. Others only match a file of the same name. An adapter's tests run in
-`Tests` and select no client. Narrow an adapter path only when it is shown to be
+Outside the shared directories listed above, product files under
+`packages/ts/memorax-code-<client>-adapter/` select the clients assigned to
+that adapter. The CodeBuddy adapter selects both CodeBuddy and WorkBuddy. The
+Antigravity, DSH, Qoder, and Trae adapters have no native matrix of their own. A path
+referenced by shared or unclassified code selects every client, including
+through a chain of imports. The Backend's OpenCode lifecycle module
+loads the OpenCode adapter's `src/plugin-install.mjs`. The Cursor adapter's
+`src/adapter-paths.mjs`, used by `memorax-code-setup.mjs` and the Backend,
+also selects every client.
+
+The Codex and Claude adapters each have a `hooks/hook-launcher.mjs` that
+selects only its own client. The Cursor adapter's `agents/memorax-repo-memory.md`
+selects Cursor App, and the Codex adapter's `assets/logo.png` selects Codex.
+Adapter tests run in `Tests` and acquire native coverage through the workflow
+steps and references above. Narrow an adapter path only when it is shown to be
 independent and keeps blocking unrelated pull requests.
 
-The rules follow file names, not paths a script builds at run time; such a file
-is covered only through its client's directory. A repository file that cannot
-be read, other than a link to a directory, fails the scope job instead of being
-skipped.
+When a runner builds a path at run time without a literal naming the target,
+directory ownership still applies. A repository file that cannot be read,
+other than a link to a directory, fails the scope job instead of being skipped.
 Contract tests that only the package or WorkBuddy releases job runs, such as
 `codebuddy-native-content-check.test.mjs`, select no client, because every pull
 request runs them. The scope job's summary lists each changed file with its
@@ -676,8 +680,9 @@ Shared Skill and native launcher tests cover the real canonical Skill validator.
 | Trae | `npm test --prefix packages/ts/memorax-code-trae-adapter` |
 | Cursor | `npm test --prefix packages/ts/memorax-code-cursor-adapter` |
 | Qoder | `npm test --prefix packages/ts/memorax-code-qoder-adapter` |
+| Antigravity | `npm test --prefix packages/ts/memorax-code-antigravity-adapter` |
 | Repo Memory | Backend + Shared Skill + `make test-adapter-common`: collector, validator, and updater cases use compiled Backend helpers through the canonical Skill launcher; common tests own scheduling and policy behavior. Add affected adapter profiles when their scheduling or launchers change |
-| Adapter-common/shared Hook | `make test-adapter-common`, affected Backend tests, and all eight adapter suites; add Shared Skill for changes used by Skill readers or launchers and Install/artifacts when staged runtime or package layout changes |
+| Adapter-common/shared Hook | `make test-adapter-common`, affected Backend tests, and all adapter suites; add Shared Skill for changes used by Skill readers or launchers and Install/artifacts when staged runtime or package layout changes |
 | Lifecycle report interpretation | Backend; add Install/artifacts for CLI or lifecycle behavior changes |
 | Trace/local-only boundary | Affected package tests plus `make test-npm-package` |
 | Documentation | `make docs-check` |
@@ -756,7 +761,7 @@ or native Windows behavior.
 Native-client runners, helpers, and their adjacent tests are grouped under
 `scripts/ci/`:
 
-- `codex/`, `claude/`, `dsh/`, `opencode/`, `cursor/`, and `qoder/` own each client's checks.
+- `codex/`, `claude/`, `dsh/`, `opencode/`, `cursor/`, `qoder/`, and `antigravity/` own each client's checks.
 - `codebuddy-workbuddy/` owns both clients' entrypoints and shared checks.
 - `shared/` owns cross-client cleanup tests, Windows user PATH utilities, the
   first-failure evidence recorder, the workflow scenario contract, the pull

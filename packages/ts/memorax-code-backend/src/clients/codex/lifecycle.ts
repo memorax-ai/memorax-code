@@ -1,15 +1,15 @@
 import { attachDeploymentFailure, deploymentFailure } from "../../../../memorax-code-adapter-common/src/deployment-failure.mjs";
 import { createInterface } from "node:readline/promises";
-import {
+import type {
+  BackendRemovalCleanupReport,
+  CodexPluginRemoveReport,
   installCodexPlugin,
-  isCodexPluginActive,
-  isCodexPluginStaged,
-  removeCodexPlugin,
-  type CodexPluginRemoveReport,
 } from "./plugin-install.js";
+import { recordedRemovalHome, resolveRemovalOptions } from "../../lifecycle/adapter-participant.js";
+import { argValue, hasFlag } from "../../lifecycle/cli-args.js";
+import { backendServiceHome } from "../../lifecycle/lock.js";
 import type {
   AdapterLifecycleParticipant,
-  AdapterPluginLifecycleReport,
   AdapterReport,
 } from "../../lifecycle/participant.js";
 import type { BackendServiceOptions } from "../../lifecycle/contracts.js";
@@ -24,10 +24,11 @@ export async function enableCodexAdapterForStart(
   backendUrl: string,
 ): Promise<AdapterReport> {
   try {
+    const { installCodexPlugin, isCodexPluginActive, isCodexPluginStaged } = await import("./plugin-install.js");
     let options = codexAdapterOptions(argv, serviceOptions, backendUrl);
     const codexHome = typeof options.codexHome === "string" ? options.codexHome : undefined;
     if (!isCodexPluginActive({ codexHome }) && !isCodexPluginStaged({ codexHome })) {
-      const installed = await maybeInstallCodexPluginForStart(argv, serviceOptions.home);
+      const installed = await maybeInstallCodexPluginForStart(argv, backendServiceHome(serviceOptions), installCodexPlugin);
       if (installed) {
         backendLog(green("Codex plugin source registered. Activate the MemoraX Code Codex Adapter plugin, then restart or refresh Codex."));
       } else if (installed === false) {
@@ -79,8 +80,22 @@ export const codexAdapterLifecycle = {
   disable: ({ argv, serviceOptions }) => (
     disableCodexAdapterForLifecycle(argv, serviceOptions)
   ),
-  remove: ({ argv }) => removeCodexPlugin(codexPluginRemoveOptions(argv)),
-} satisfies AdapterLifecycleParticipant<CodexPluginRemoveReport>;
+  async remove({ argv }) {
+    return (await import("./plugin-install.js")).removeCodexPlugin(codexPluginRemoveOptions(argv));
+  },
+  packageRemovalAction: "backend-removal-cleanup",
+  async prepareRemove(options) {
+    const { cleanupCodexAfterBackendRemoval } = await import("./plugin-install.js");
+    const resolved = resolveRemovalOptions(options);
+    const target = {
+      memoraxCodeHome: resolved.memoraxCodeHome,
+      homeDir: resolved.homeDir,
+      codexHome: recordedRemovalHome(resolved, "codex", "codexHome"),
+      codexCommand: resolved.codexCommand,
+    };
+    return () => cleanupCodexAfterBackendRemoval(target);
+  },
+} satisfies AdapterLifecycleParticipant<CodexPluginRemoveReport, BackendRemovalCleanupReport>;
 
 function codexAdapterOptions(
   argv: string[],
@@ -90,7 +105,7 @@ function codexAdapterOptions(
   const codexHome = argValue(argv, "--codex-home");
   return {
     ...(codexHome ? { codexHome } : {}),
-    memoraxCodeHome: serviceOptions.home,
+    memoraxCodeHome: backendServiceHome(serviceOptions),
     ...(backendUrl ? { backendUrl } : {}),
   };
 }
@@ -115,10 +130,12 @@ function codexPluginActivationRequired(): AdapterReport {
   };
 }
 
-async function maybeInstallCodexPluginForStart(argv: string[], memoraxCodeHome?: string): Promise<boolean | undefined> {
-  if (argv.includes("--json")) return undefined;
-  if (argv.includes("--yes")) {
-    await installCodexPlugin({ ...codexPluginInstallOptions(argv), memoraxCodeHome });
+async function maybeInstallCodexPluginForStart(
+  argv: string[], memoraxCodeHome: string, install: typeof installCodexPlugin,
+): Promise<boolean | undefined> {
+  if (hasFlag(argv, "--json")) return undefined;
+  if (hasFlag(argv, "--yes")) {
+    await install({ ...codexPluginInstallOptions(argv), memoraxCodeHome });
     return true;
   }
   if (!canPromptOnStdin()) return undefined;
@@ -127,7 +144,7 @@ async function maybeInstallCodexPluginForStart(argv: string[], memoraxCodeHome?:
     const answer = await rl.question(`${BACKEND_PREFIX} Install MemoraX Code Codex Adapter plugin now? [y/N] `);
     if (!process.stdout.isTTY) process.stdout.write("\n");
     if (!/^y(?:es)?$/i.test(answer.trim())) return false;
-    await installCodexPlugin({ ...codexPluginInstallOptions(argv), memoraxCodeHome });
+    await install({ ...codexPluginInstallOptions(argv), memoraxCodeHome });
     return true;
   } finally {
     rl.close();
@@ -160,11 +177,6 @@ function backendLog(message: string): void {
 
 function green(value: string): string {
   return `${GREEN}${value}${RESET}`;
-}
-
-function argValue(argv: string[], name: string): string | undefined {
-  const index = argv.indexOf(name);
-  return index >= 0 ? argv[index + 1] : undefined;
 }
 
 async function loadCodexAdapterConfig(): Promise<{

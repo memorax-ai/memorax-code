@@ -5,11 +5,12 @@ import { tmpdir } from "node:os";
 import { basename, delimiter, dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { stageAdapterCommon } from "./support/stage-package-fixture.mjs";
 
 const packageRoot = dirname(dirname(fileURLToPath(import.meta.url)));
 
 test("automatic update installs an exact latest version and runs non-interactive reconciliation", async (t) => {
-  const fixture = await createFixture(t);
+  const fixture = await createFixture(t, process.platform === "win32" ? "auto = home\u00a0" : "auto = home ");
   await writeSetupCompletion(fixture.memoraxCodeHome, "0.1.9");
   const result = runAutomaticUpdate(fixture);
 
@@ -28,6 +29,7 @@ test("automatic update installs an exact latest version and runs non-interactive
     join(fixture.memoraxCodeHome, "runtime", "install", "automatic-update.json"),
     "utf8",
   ));
+  await assert.rejects(readdir(fixture.memoraxCodeHome.trimEnd()), { code: "ENOENT" });
   assert.equal(state.installedVersion, "0.1.10");
   assert.deepEqual(Object.keys(state).sort(), ["installedVersion", "nextCheckAt", "version"]);
 });
@@ -38,7 +40,7 @@ test("automatic update activates a newly installed client inside the registry wi
   // Claude is the only undecided client, so other local installs cannot affect the result.
   await writeFile(join(fixture.memoraxCodeHome, "config.toml"), [
     "[clients]", "codex = true", "opencode = false", "codebuddy = false", "workbuddy = false",
-    "trae = false", "cursor = false", "qoder = false", "",
+    "trae = false", "cursor = false", "qoder = false", "antigravity = false", "",
   ].join("\n"));
   const statePath = join(fixture.memoraxCodeHome, "runtime", "install", "automatic-update.json");
   await mkdir(dirname(statePath), { recursive: true });
@@ -117,9 +119,9 @@ test("automatic update respects the explicit opt-out", async (t) => {
   assert.deepEqual(await readJsonLines(fixture.setupLogPath), []);
 });
 
-async function createFixture(t) {
+async function createFixture(t, homeName = "memorax-code-home") {
   const root = await mkdtemp(join(tmpdir(), "memorax-code-automatic-entrypoint-"));
-  const memoraxCodeHome = join(root, "memorax-code-home");
+  const memoraxCodeHome = join(root, homeName);
   const home = join(root, "home");
   const fakeBin = join(root, "fake-bin");
   const npmLogPath = join(root, "npm.jsonl");
@@ -148,21 +150,8 @@ async function createFixture(t) {
     await mkdir(dirname(target), { recursive: true });
     await cp(join(packageRoot, relativePath), target);
   }));
-  const commonRoot = join(packageRoot, "..", "..", "ts", "memorax-code-adapter-common", "src");
-  await Promise.all([
-    "clients/codebuddy-command.mjs",
-    "config-utils.mjs", "diagnostic-record.mjs", "deployment-failure.mjs",
-    "automatic-update-state.mjs",
-    "runtime-record.mjs",
-    "windows-directory-retry.mjs",
-    "package-recovery.mjs",
-    "setup-completion.mjs",
-  ].map(async (relativePath) => {
-    const target = join(root, "lib", "memorax-code-adapter-common", "src", relativePath);
-    await mkdir(dirname(target), { recursive: true });
-    await cp(join(commonRoot, relativePath), target);
-  }));
-  await Promise.all(["trae", "cursor", "qoder"].map(async (client) => {
+  await stageAdapterCommon(root);
+  await Promise.all(["trae", "cursor", "qoder", "antigravity"].map(async (client) => {
     const adapterPaths = join(`memorax-code-${client}-adapter`, "src", "adapter-paths.mjs");
     const target = join(root, "lib", adapterPaths);
     await mkdir(dirname(target), { recursive: true });

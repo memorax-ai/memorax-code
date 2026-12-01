@@ -1,6 +1,7 @@
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import {
+  nonBlankPath,
   readJsonRuntimeRecord,
   RuntimeRecordError,
   writePrivateJsonRecord,
@@ -84,7 +85,7 @@ export function readBackendConnectionAuthority(memoraxCodeHome = defaultMemoraxC
 }
 
 export function writeBackendConnectionAuthority(options, runtime) {
-  const memoraxCodeHome = stringValue(options?.memoraxCodeHome) ?? defaultMemoraxCodeHome();
+  const memoraxCodeHome = nonBlankPath(options?.memoraxCodeHome) ?? defaultMemoraxCodeHome();
   const url = normalizedManagedBackendUrl(options?.url);
   if (!url) throw new Error("Backend connection authority requires a root HTTP URL");
   const suppliedTokenPath = stringValue(options?.tokenPath);
@@ -141,7 +142,7 @@ export function readBackendTokenRecordState(memoraxCodeHome = defaultMemoraxCode
 }
 
 export function writeBackendTokenRecord(options, runtime) {
-  const memoraxCodeHome = stringValue(options?.memoraxCodeHome) ?? defaultMemoraxCodeHome();
+  const memoraxCodeHome = nonBlankPath(options?.memoraxCodeHome) ?? defaultMemoraxCodeHome();
   const token = stringValue(options?.token);
   if (!token) throw new TypeError("Backend token record requires a non-empty token");
   const createdAt = timestampValue(options?.createdAt);
@@ -165,8 +166,8 @@ export function writeBackendTokenRecord(options, runtime) {
 
 export function resolveBackendConnection(options = {}) {
   const env = options.env ?? process.env;
-  const memoraxCodeHome = stringValue(options.memoraxCodeHome)
-    ?? stringValue(env.MEMORAX_CODE_HOME)
+  const memoraxCodeHome = nonBlankPath(options.memoraxCodeHome)
+    ?? nonBlankPath(env.MEMORAX_CODE_HOME)
     ?? defaultMemoraxCodeHome();
   const authorityPath = backendConnectionPath(memoraxCodeHome);
   const authorityState = readBackendConnectionAuthority(memoraxCodeHome);
@@ -257,7 +258,7 @@ function normalizedHttpUrl(value) {
   }
 }
 
-function normalizedManagedBackendUrl(value) {
+export function normalizedManagedBackendUrl(value) {
   const url = normalizedHttpUrl(value);
   if (!url) return undefined;
   const parsed = new URL(url);

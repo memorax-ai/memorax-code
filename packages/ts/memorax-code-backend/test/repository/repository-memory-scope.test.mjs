@@ -178,8 +178,8 @@ test("linked worktrees share canonical common-dir identity and one session scope
     ["upstream", "https://github.com/other/ignored.git"],
     ["origin", "https://u:p@example.test/owner/Project.git?x=1#fragment"],
   ]);
-  await createWorktreeAdmin(relativeAdmin);
-  await createWorktreeAdmin(absoluteAdmin);
+  await createWorktreeAdmin(relativeAdmin, relative(relativeAdmin, join(relativeWorktree, ".git")));
+  await createWorktreeAdmin(absoluteAdmin, join(absoluteWorktree, ".git"), commonDir);
   await mkdir(relativeNested, { recursive: true });
   await mkdir(absoluteWorktree, { recursive: true });
   await createGitRepository(unrelated, [
@@ -448,6 +448,110 @@ test("malformed or incomplete direct Git metadata falls back to the workspace fo
   }
 });
 
+test("separate Git directories retain their verified repository scope", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "memorax-code-separate-git-"));
+  t.after(() => fsPromises.rm(root, { recursive: true, force: true }));
+  const main = join(root, "Project");
+  const separate = join(root, "separate");
+  await createGitRepository(main);
+  await mkdir(separate);
+  await writeFile(join(separate, ".git"), `gitdir: ${relative(separate, join(main, ".git"))}\r\n`);
+  const scope = await resolveRepositoryMemoryScope({ workspaceRoot: separate, baseUserId: "alice" });
+  assert.equal(scope.ok, true);
+  assert.equal(scope.scope.scopeKind, "git-repository");
+  assert.equal(await repositoryMemoryScopeContainsWorkspace(scope.scope, main), true);
+});
+
+test("linked worktree scope requires its administrative directory and exact backlink", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "memorax-code-worktree-backlink-"));
+  t.after(() => fsPromises.rm(root, { recursive: true, force: true }));
+  const main = join(root, "main");
+  await createGitRepository(main);
+  const common = join(main, ".git");
+  const bound = await resolveRepositoryMemoryScope({ workspaceRoot: main, baseUserId: "alice" });
+  assert.equal(bound.ok, true);
+  for (const name of ["outside-worktrees", "nested-admin", "missing-backlink", "other-backlink"]) {
+    await t.test(name, async () => {
+      const workspace = join(root, name);
+      await mkdir(workspace);
+      const marker = join(workspace, ".git");
+      const admin = name === "outside-worktrees" ? join(common, "elsewhere", name)
+        : name === "nested-admin" ? join(common, "worktrees", "nested", name) : join(common, "worktrees", name);
+      const other = join(root, "other");
+      await mkdir(other, { recursive: true });
+      await writeFile(join(other, ".git"), `gitdir: ${admin}\n`);
+      await createWorktreeAdmin(admin, name === "other-backlink" ? join(other, ".git") : marker, common);
+      if (name === "missing-backlink") await fsPromises.unlink(join(admin, "gitdir"));
+      await writeFile(marker, `gitdir: ${admin}\n`);
+      await assertUnavailableWorkspace(workspace, bound.scope);
+    });
+  }
+});
+
+test("Git metadata file links deny new and already-bound scopes", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "memorax-code-git-file-links-"));
+  t.after(() => fsPromises.rm(root, { recursive: true, force: true }));
+  for (const layout of ["direct", "linked"]) {
+    for (const name of ["HEAD", "commondir", "gitdir", "config"]) {
+      for (const dangling of [false, true]) {
+        await t.test(`${layout} ${name} ${dangling ? "dangling" : "readable"}`, async (t) => {
+          const main = join(root, `${layout}-${name}-${dangling}`);
+          await createGitRepository(main);
+          const common = join(main, ".git");
+          const workspace = layout === "direct" ? main : join(main, "linked");
+          const marker = join(workspace, ".git");
+          const admin = layout === "direct" ? common : join(common, "worktrees", "linked");
+          if (layout === "linked") {
+            await mkdir(workspace);
+            await createWorktreeAdmin(admin, marker);
+            await writeFile(marker, `gitdir: ${admin}\n`);
+          }
+          const bound = await resolveRepositoryMemoryScope({ workspaceRoot: workspace, baseUserId: "alice" });
+          assert.equal(bound.ok, true);
+          const file = join(name === "config" ? common : admin, name);
+          const target = `${file}.fixture`;
+          if (layout === "direct" && ["commondir", "gitdir"].includes(name)) {
+            await writeFile(file, name === "commondir" ? ".\n" : `${marker}\n`);
+          }
+          await rename(file, target);
+          try { await symlink(dangling ? `${target}.missing` : target, file, "file"); } catch (error) {
+            if (error.code !== "EPERM" && error.code !== "EACCES") throw error;
+            t.skip("file symlinks are unavailable");
+            return;
+          }
+          await assertUnavailableWorkspace(workspace, bound.scope);
+          if (layout === "direct" && name !== "HEAD") {
+            await fsPromises.unlink(join(admin, "HEAD"));
+            await assertUnavailableWorkspace(workspace, bound.scope);
+          }
+        });
+      }
+    }
+  }
+});
+
+test("an incomplete direct Git directory cannot adopt a foreign common directory", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "memorax-code-direct-git-common-"));
+  t.after(() => fsPromises.rm(root, { recursive: true, force: true }));
+  const workspace = join(root, "workspace");
+  const other = join(root, "other");
+  await mkdir(join(workspace, ".git"), { recursive: true });
+  const bound = await resolveRepositoryMemoryScope({ workspaceRoot: workspace, baseUserId: "alice" });
+  assert.equal(bound.scope.fallbackReason, "git_metadata_invalid");
+  await createGitRepository(other);
+  for (const target of [join(other, ".git"), join(other, "missing")]) {
+    await writeFile(join(workspace, ".git", "commondir"), `${target}\n`);
+    await assertUnavailableWorkspace(workspace, bound.scope);
+  }
+});
+
+async function assertUnavailableWorkspace(workspaceRoot, previousScope) {
+  const result = await resolveRepositoryMemoryScope({ workspaceRoot, baseUserId: previousScope.baseUserId });
+  assert.equal(result.ok, false);
+  assert.equal(result.reason, "workspace_scope_unavailable");
+  assert.equal(await repositoryMemoryScopeContainsWorkspace(previousScope, workspaceRoot), false);
+}
+
 test("malformed Git pointer metadata remains fail closed", async () => {
   const root = await mkdtemp(join(tmpdir(), "memorax-code-workspace-invalid-git-pointer-"));
   const malformedFile = join(root, "malformed-file");
@@ -531,6 +635,8 @@ test("unreadable Git marker and common config fail closed", { skip: process.plat
   let exercised = 0;
 
   for (const [workspaceRoot, protectedPath] of cases) {
+    const bound = await resolveRepositoryMemoryScope({ workspaceRoot, baseUserId: "alice" });
+    assert.equal(bound.ok, true);
     await chmod(protectedPath, 0o000);
     try {
       try {
@@ -540,9 +646,11 @@ test("unreadable Git marker and common config fail closed", { skip: process.plat
         if (error?.code !== "EACCES" && error?.code !== "EPERM") throw error;
       }
       exercised += 1;
-      const result = await resolveRepositoryMemoryScope({ workspaceRoot, baseUserId: "alice" });
-      assert.equal(result.ok, false);
-      assert.equal(result.reason, "workspace_scope_unavailable");
+      await assertUnavailableWorkspace(workspaceRoot, bound.scope);
+      if (workspaceRoot === configWorkspace) {
+        await fsPromises.unlink(join(workspaceRoot, ".git", "HEAD"));
+        await assertUnavailableWorkspace(workspaceRoot, bound.scope);
+      }
     } finally {
       await chmod(protectedPath, 0o600);
     }
@@ -1258,8 +1366,9 @@ async function createGitRepository(workspace, remotes = [], extraConfig = "") {
   );
 }
 
-async function createWorktreeAdmin(adminDir) {
+async function createWorktreeAdmin(adminDir, backlink, commonDir = "../..") {
   await mkdir(adminDir, { recursive: true });
   await writeFile(join(adminDir, "HEAD"), "ref: refs/heads/main\n", "utf8");
-  await writeFile(join(adminDir, "commondir"), "../..\r\n", "utf8");
+  await writeFile(join(adminDir, "commondir"), `${commonDir}\r\n`, "utf8");
+  await writeFile(join(adminDir, "gitdir"), `${backlink}\r\n`, "utf8");
 }
