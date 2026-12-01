@@ -63,7 +63,7 @@ test("install, reconcile, disable and remove own a single Hook bundle and only t
   assert.deepEqual(manifest["post-compact-rehydrate"], sibling["post-compact-rehydrate"]);
   assert.equal(await readFile(join(installed.skillPath, "SKILL.md"), "utf8"), await readFile(join(f.options.skillSourcePath, "SKILL.md"), "utf8"));
   const agent = await readFile(installed.antigravityRepoMemoryAgent.path, "utf8");
-  assert.match(agent, /subagent: true\nmainAgent: false\ntools: \[read_file, edit_file, write_file, run_command\]/);
+  assert.match(agent, /subagent: true\r?\nmainAgent: false\r?\ntools: \[read_file, edit_file, write_file, run_command\]/);
   assert.match(agent, /<!-- memorax-code-antigravity-repo-memory-agent-v1 -->/);
   assert.equal((await enableAntigravityAdapter(f.options)).changed, false);
   // Key reordering inside the managed Hook bundle must remain equivalent and idempotent.

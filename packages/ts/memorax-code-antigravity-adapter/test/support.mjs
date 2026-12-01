@@ -1,8 +1,10 @@
 import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
 import { createServer } from "node:http";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { enableAntigravityAdapter } from "../src/config.mjs";
 
 export async function fixture(t, { install = true, server = false } = {}) {
@@ -39,8 +41,12 @@ export async function fixture(t, { install = true, server = false } = {}) {
     await new Promise((resolve) => value.server.listen(0, "127.0.0.1", resolve));
   }
   t.after(async () => {
-    if (value.server) await new Promise((resolve) => value.server.close(resolve));
-    await rm(root, { recursive: true, force: true });
+    if (value.server) {
+      value.server.closeAllConnections?.();
+      await new Promise((resolve) => value.server.close(resolve));
+    }
+    await waitForRepoMemoryLeaseGuards(memoraxCodeHome);
+    await rm(root, { recursive: true, force: true, maxRetries: 15, retryDelay: 100 });
   });
   if (install) {
     const installed = await enableAntigravityAdapter(options);
@@ -88,4 +94,33 @@ export function hook(value, input, overrides = {}) {
 
 export async function json(path) {
   return JSON.parse(await readFile(path, "utf8"));
+}
+
+async function waitForRepoMemoryLeaseGuards(memoraxCodeHome) {
+  const jobsDir = join(memoraxCodeHome, "repo-memory-jobs");
+  if (!existsSync(jobsDir)) return;
+  const entries = await readdir(jobsDir).catch(() => []);
+  const pids = [];
+  for (const name of entries) {
+    if (name === "in-progress") continue;
+    const jobPath = join(jobsDir, name, "job.json");
+    if (!existsSync(jobPath)) continue;
+    try {
+      const pid = JSON.parse(await readFile(jobPath, "utf8")).leasePid;
+      if (Number.isSafeInteger(pid) && pid > 0) pids.push(pid);
+    } catch {}
+    await rm(jobPath, { force: true }).catch(() => {});
+  }
+  const deadline = Date.now() + 6_000;
+  for (const pid of pids) {
+    while (Date.now() < deadline) {
+      try {
+        process.kill(pid, 0);
+      } catch (error) {
+        if (error?.code === "ESRCH") break;
+        throw error;
+      }
+      await delay(25);
+    }
+  }
 }
