@@ -872,6 +872,12 @@ that recover do not produce terminal failure records.
   enqueue. When collection is enabled, automatic QA Add can carry an optional
   `coding_context` attachment; explicit Add and clients without a supported projection
   remain QA-only. There is no event-only archive request.
+- Search forwards the repository resolver's verified native TraceContext to the
+  MemoraX adapter. The adapter sends only the supported archive client and native
+  session ID as `coding_session`; unresolved context is omitted and cannot be
+  replaced with a CLI run ID or local path. The server owns delayed OSS reading,
+  cross-batch N..N+2 validation and Helpful scheduling. Add remains the archive
+  transport and does not submit an evaluation directly.
 - QA's existing Turn-count, character, inactivity, and shutdown triggers also
   dispatch its optional archive data. A combined request groups one connection,
   client, session, and scope. The archive size budget applies only to the

@@ -10,6 +10,15 @@ import { memoryWritebackAddParts, type MemoryWritebackAddPart, type WritebackMes
 export type CombinedWritebackPart = MemoryWritebackAddPart & { codingContext?: CodingSessionAttachment };
 type MaterializedTurn = { index: number; messages: WritebackMessage[]; archive?: PreparedSessionTurn };
 
+function hasValidArchiveShape({ items }: PreparedSessionTurn): boolean {
+  // The Add contract requires a single opening user and a single closing final answer.
+  return items.length >= 2 && items.every((item, index) => {
+    const user = item.type === "message" && item.role === "user";
+    const final = item.type === "message" && item.role === "assistant" && item.phase === "final_answer";
+    return user === (index === 0) && final === (index === items.length - 1);
+  });
+}
+
 export async function combinedMemoryWritebackParts(
   decision: {
     contentType?: "auto" | "work" | "code" | "dialogue";
@@ -50,7 +59,14 @@ export async function combinedMemoryWritebackParts(
   if (contentType !== "code") {
     try {
       const archives = turns.flatMap((turn) => turn.archive ? [turn.archive] : []);
-      const codingContext = codingSessionAttachment(archives, scope);
+      const valid = archives.filter(hasValidArchiveShape);
+      if (valid.length < archives.length) {
+        options.diagnosticLogger("coding_sessions.attachment_skipped", {
+          reason: "invalid_turn_shape", count: archives.length - valid.length,
+        });
+      }
+      if (!valid.length) return qaParts();
+      const codingContext = codingSessionAttachment(valid, scope);
       if (Buffer.byteLength(JSON.stringify(codingContext), "utf8") <= CODING_SESSION_BATCH_MAX_BYTES) {
         return [{ ...qaParts()[0], codingContext }];
       }

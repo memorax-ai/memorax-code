@@ -425,3 +425,41 @@ test("the existing idle fallback uploads QA and archive together below eight Tur
   await run.runtime.drain();
   assert.equal(run.requests.length, 1, "shutdown must not upload an already flushed Turn again");
 });
+
+test("auto keeps every QA pair and preserves native gaps in a partial archive", async (t) => {
+  const run = setup(t, { MEMORAX_CODE_MEMORAX_ADD_CONTENT_TYPE: "auto" });
+  for (const index of [7, 8, 9]) {
+    const turn = sourceTurn(index);
+    if (index === 8) turn.items.push({ type: "function_call", call_id: "tail", name: "read", arguments: "{}" },
+      { type: "function_call_output", call_id: "tail", output: "done" });
+    run.enqueue(turn);
+  }
+  await run.runtime.drain();
+  assert.equal(run.requests.length, 1);
+  const { body } = run.requests[0];
+  assert.deepEqual(body.messages.map(m => m.content), [7, 8, 9].flatMap(i => [`Question ${i}.`, `Answer ${i}.`]));
+  assert.deepEqual(body.coding_context.turns.map(turn => turn.turn_index), [7, 9]);
+  assert.deepEqual(run.diagnostics.find(event => event.fields?.reason === "invalid_turn_shape")?.fields,
+    { reason: "invalid_turn_shape", count: 1 });
+});
+
+for (const contentType of ["work", "dialogue"]) {
+  test(`${contentType} retains QA and idempotency key when no archive turn qualifies`, async () => {
+    const source = sourceTurn(1);
+    const [user, final] = source.items;
+    const messages = [{ role: "user", content: "Question." }, { role: "assistant", content: "Answer." }];
+    const idempotencyKey = "synthetic-key-for-qa";
+    for (const items of [[user, user, final], [user, final, final], [final, user]]) {
+      const turn = { ...source, items };
+      const codingTurn = preparePendingCodingSessionTurn(turn, scope);
+      assert.ok(codingTurn);
+      const diagnostics = [];
+      const parts = await combinedMemoryWritebackParts({ contentType, idempotencyKey, messages, codingTurn }, {
+        repositoryScope: scope, env, readCodingSessionTurn: async () => turn,
+        diagnosticLogger: (event, fields) => diagnostics.push([event, fields]),
+      });
+      assert.deepEqual(parts, [{ idempotencyKey, messages }]);
+      assert.deepEqual(diagnostics, [["coding_sessions.attachment_skipped", { reason: "invalid_turn_shape", count: 1 }]]);
+    }
+  });
+}

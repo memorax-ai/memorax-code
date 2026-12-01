@@ -166,7 +166,6 @@ export function createCodexMemoryHookRuntime(options: CodexMemoryHookRuntimeOpti
       const existing = jobs.get(key);
       if (existing) return existing;
       if (closing) return Promise.resolve({ ok: true, scheduled: false, reason: "runtime_closed" });
-      if (jobs.size >= 256) return Promise.resolve({ ok: true, scheduled: false, reason: "deferred_capacity_exhausted" });
       const job = processWriteback(command, key);
       jobs.set(key, job);
       void job.then(result => { if (!("deferred" in result && result.deferred)) jobs.delete(key); }, () => jobs.delete(key));
@@ -310,6 +309,7 @@ export function createCodexMemoryHookRuntime(options: CodexMemoryHookRuntimeOpti
     };
     const first = await attempt();
     if (closing || first.scheduled || first.reason !== "assistant_message_missing") return first;
+    if (backgrounds.size >= 256) return { ok: true, scheduled: false, reason: "deferred_capacity_exhausted" };
     const background = (async () => {
       let result: CodexMemoryHookWritebackResult = first;
       try {

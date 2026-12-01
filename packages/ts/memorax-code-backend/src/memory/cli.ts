@@ -177,6 +177,7 @@ async function memorySearch(args: string[], options: MemoryCliOptions): Promise<
       observability: observability.hook,
       observabilitySource: "memory_cli",
       repositoryScope: repositoryMemory.memory.scope,
+      traceContext: repositoryMemory.traceContext,
     },
   );
   await observability.flush();

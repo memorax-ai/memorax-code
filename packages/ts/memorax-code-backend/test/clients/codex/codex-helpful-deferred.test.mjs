@@ -83,3 +83,51 @@ test("Codex missing final exhausts exactly five additional reads and records the
   const diagnostic = JSON.parse(await readFile(join(dir, files[0]), "utf8"));
   assert.equal(diagnostic.failureReason, "deferred_assistant_message_missing");
 });
+
+test("a full deferred pool still accepts completed Codex turns", async (t) => {
+  const home = await mkdtemp(join(tmpdir(), "helpful-capacity-"));
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const accepted = [];
+  const runtime = createCodexMemoryHookRuntime({
+    memoraxCodeHome: home,
+    env: { MEMORAX_CODE_HOME: home, MEMORAX_CODE_MEMORAX_API_KEY: "synthetic",
+      MEMORAX_CODE_MEMORAX_USER_ID: "synthetic", MEMORAX_CODE_CODEX_TRACE_ENABLED: "false" },
+    automaticWriteback: value => { accepted.push(value.sessionKey); return { accepted: true }; },
+  });
+  t.after(async () => {
+    await runtime.drain();
+    await rm(home, { recursive: true, force: true });
+  });
+  async function command(sessionId, reply) {
+    const transcriptPath = await writeRollout(home, sessionId, [{ turnId: "n", prompt: "question", reply }]);
+    return { version: 1, client: "codex", sessionId, turnId: "n", cwd: home, transcriptPath, lastAssistantMessage: "hook completion" };
+  }
+
+  for (let i = 0; i < 256; i++) {
+    const pending = await command(`pending-${i}`, "");
+    if (i === 0) await runtime.recordTurnStart({ ...pending, prompt: "question" });
+    const result = await runtime.writeback(pending);
+    assert.equal(result.deferred, true, JSON.stringify(result));
+  }
+  const overflow = await command("overflow", "");
+  assert.equal((await runtime.writeback(overflow)).reason, "deferred_capacity_exhausted");
+  const ready = await command("ready", "complete");
+  await runtime.recordTurnStart({ ...ready, prompt: "question" });
+  const [first, duplicate] = await Promise.all([runtime.writeback(ready), runtime.writeback(ready)]);
+  assert.equal(first.scheduled, true);
+  assert.deepEqual(duplicate, first);
+  assert.equal(accepted.length, 1);
+
+  // Complete one of the pending turns and explicitly advance the first retry timer.
+  await command("pending-0", "now complete");
+  t.mock.timers.tick(100);
+  const deadline = Date.now() + 5000;
+  let result;
+  do {
+    result = await runtime.writeback(overflow);
+    if (result.deferred) break;
+    await new Promise(resolve => setImmediate(resolve));
+  } while (Date.now() < deadline);
+  assert.equal(result.deferred, true);
+  assert.deepEqual(accepted, ["ready", "pending-0"]);
+});

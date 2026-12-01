@@ -173,6 +173,7 @@ test("memory CLI preserves non-Git turn scope across trace settings", async (t) 
     assert.equal(result.ok, true);
     assert.equal(result.effectiveUserId, "user-1@notes", `trace enabled=${enabled}, captureContent=${captureContent}`);
     assert.equal(requests[0].user_id, "user-1@notes");
+    assert.deepEqual(requests[0].coding_session, { client: "codex", session_id: "session-local-turn", turn_id: "turn-local-turn" });
     if (enabled === "false") {
       const added = await runMemoryCli([
         "add", "--memory", "Keep the original workspace scope.", "--type", "procedural", "--reason", "Explicit test save.",

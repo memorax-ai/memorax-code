@@ -271,6 +271,9 @@ Hook 继续提供本地记忆上下文与提醒，不发起 Search 请求。
 不会上传整份原生 session 文件或思维链。这是选定的 OpenAI Responses items 子集，
 需要 MemoraX 服务端支持 QA 与附件合并的协议；仅支持独立 event 请求的服务端需要同步更新。
 Add 回执只确认 QA 已接收，不代表 OSS 已落盘。
+Search 在原生上下文已核实时还会发送最小的 `coding_session` 定位，供服务端按配置延迟读取 OSS 会话归档；
+完整 Helpful 窗口可以跨上传批次，第7、8轮可使用后续上传轮次。Add 本身不再触发评价。
+`auto`、`work`、`dialogue` 写回发送全部已接收的问答。归档仅收录首项为唯一用户消息、末项为唯一助手最终回答的轮次，并保留原生轮号。整批都不符合条件时，Add 只发送问答。
 已有配置缺少该设置时保持关闭，详见[采集控制](docs/configuration.md#coding-session-collection)。
 附件沿用 QA 的现有触发规则：默认每 8 轮、达到 QA 字数上限、空闲或正常退出时上报；`work` 仍立即写回。
 默认的 `auto` 路由以及 `work`、`dialogue` 保持整条消息发送；归档超限时省略附件，不改变 QA 调度。

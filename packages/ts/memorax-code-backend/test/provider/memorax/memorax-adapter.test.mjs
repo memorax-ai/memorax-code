@@ -4,7 +4,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { invokeMemoraxMemoryProvider } from "../../../dist/provider/memorax/adapter.js";
+import { invokeMemoraxMemoryProvider, buildMemoraxSearchPayload } from "../../../dist/provider/memorax/adapter.js";
 import { memoraxConfigFromEnv } from "../../../dist/provider/memorax/config.js";
 import { CODING_SESSION_BATCH_MAX_BYTES } from "../../../dist/coding-sessions/contracts.js";
 import { listen } from "../../support/helpers.mjs";
@@ -1267,4 +1267,25 @@ test("MemoraX adapter bounds only the archive object and leaves QA outside its b
     },
   });
   assert.equal(plain.ok, true);
+});
+
+for (const [client, expected] of [["codex", "codex"], ["claude", "claude-code"], ["opencode", "opencode"], ["codebuddy", "codebuddy"], ["workbuddy", "workbuddy"], ["cursor", undefined]]) {
+  test(`Search locator preserves native session and only archive clients: ${client}`, () => {
+    const config = memoraxConfigFromEnv({ MEMORAX_CODE_MEMORAX_USER_ID: "user-1" });
+    const payload = buildMemoraxSearchPayload(config, "query", {}, testRepositoryScope(), {
+      client, sessionId: "native-session", transcriptPath: "/private/local.jsonl", cwd: "/private/workspace",
+      turnId: "private-turn", capturedAt: "2026-11-23T00:00:00Z", contextOrigin: "current-turn-file",
+    });
+    assert.deepEqual(payload.coding_session, expected ? { client: expected, session_id: "native-session", ...(client === "codex" ? { turn_id: "private-turn" } : {}) } : undefined);
+    assert.equal(JSON.stringify(payload).includes("/private/"), false);
+    assert.equal(JSON.stringify(payload).includes("private-turn"), client === "codex");
+  });
+}
+
+test("Search never guesses a native session from caller context", () => {
+  const config = memoraxConfigFromEnv({ MEMORAX_CODE_MEMORAX_USER_ID: "user-1" });
+  const payload = buildMemoraxSearchPayload(config, "query", {
+    coding_session: { client: "codex", session_id: "untrusted" }, session_id: "default",
+  }, testRepositoryScope());
+  assert.equal("coding_session" in payload, false);
 });

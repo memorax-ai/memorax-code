@@ -1745,9 +1745,20 @@ The status commands do not print the MemoraX API key or Backend token.
 
 ## Server-side Helpful evaluation
 
-The server derives Helpful evaluation windows from automatic Add's `coding_context`.
+Search sends optional `coding_session: {client, session_id}` from its verified native
+TraceContext. It uses the same native session ID as Add's archive attachment, normalizes
+`claude` to `claude-code`, and supports codex, claude-code, opencode, codebuddy and workbuddy.
+It omits the locator for unsupported or unresolved native context; local paths and turn
+metadata are not sent in this field. No locator is invented from a CLI run or workspace.
+The server registers eligible Search results and, after a configurable delay (default
+one hour), reads the corresponding OSS archive to build Helpful evaluation windows.
+Add continues to upload `coding_context` but does not directly trigger evaluation.
 The existing `coding_sessions.enabled` setting controls whether that attachment is available.
 There is no client Helpful switch or window-size configuration. Search returns `search_id`
 before its result body, and tool-output redaction preserves valid UUID values under that exact key.
 User messages, tool arguments, credentials, and unrelated identifiers retain their existing redaction.
-The server accepts only complete same-batch windows and may skip incomplete or truncated evidence.
+The server can join complete consecutive N through N+2 native Turns across archived batches
+within the same authenticated account, project, business user and session. Turns 7 and 8
+can use later uploads; if they are still missing at the delayed read, evaluation ends.
+Missing, truncated, conflicting or unreadable evidence is skipped, not negative feedback.
+Search/Add receipts do not confirm evaluation, and process restarts may lose delayed tasks.
