@@ -418,6 +418,7 @@ async function runTransitionLifecycleCommand(options, transitionId, operation) {
 
 export function isConfirmedWindowsClientlessReplacementStop(options, operation, env, { result, report }) {
   const expectedArgs = ["stop", "--home", options.memoraxCodeHome, "--clients", "none", "--json"];
+  const dshAdapter = report?.dshAdapter;
   return (options.platform ?? process.platform) === "win32"
     && operation === "install.retire"
     && env.MEMORAX_CODE_PACKAGE_REPLACEMENT === "1"
@@ -427,8 +428,10 @@ export function isConfirmedWindowsClientlessReplacementStop(options, operation, 
     && report !== null && typeof report === "object" && !Array.isArray(report)
     && report.action === "stop" && report.ok === true && report.degraded !== true
     && report.backend?.ok === true && report.backend.skipped !== true
-    && report.dshAdapter?.ok === true && report.dshAdapter.skipped === true
-    && report.dshAdapter.managed === false && report.dshAdapter.reason === "not_managed"
+    && dshAdapter?.ok === true && dshAdapter.action === "dsh-plugin-quiesce"
+    && ((dshAdapter.skipped === true && dshAdapter.managed === false && dshAdapter.reason === "not_managed")
+      || (dshAdapter.skipped !== true && dshAdapter.managed === true
+        && dshAdapter.enabled === false && dshAdapter.authorityEnabled === false))
     && Object.keys(report).every(key => !key.endsWith("Adapter") || key === "dshAdapter");
 }
 
