@@ -36,6 +36,84 @@ function timedOutProcessProbe() {
   };
 }
 
+test("Backend start rejects invalid or exhausted lifecycle deadlines before spawning", async (t) => {
+  const home = await mkdtemp(join(tmpdir(), "memorax-code-backend-expired-start-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  for (const [deadlineMs, code] of [[0, "LIFECYCLE_DEADLINE_INVALID"], [Date.now() - 1, "LIFECYCLE_DEADLINE_EXCEEDED"]]) {
+    const result = await startBackendService({ home, deadlineMs }, {
+      spawnProcess: () => assert.fail("deadline rejection must precede spawning"),
+    });
+    assert.equal(result.ok, false);
+    assert.equal(result.errorCode, code);
+    assert.equal(result.stage, "lifecycle");
+    assert.equal(result.processState, "not-started");
+    assert.equal(result.failureReason, code === "LIFECYCLE_DEADLINE_EXCEEDED" ? "deadline" : undefined);
+    assert.equal(readBackendServiceState({ home }), undefined);
+  }
+});
+
+test("Backend startup cleanup does not receive a fresh budget after health exhausts the deadline", async (t) => {
+  const home = await mkdtemp(join(tmpdir(), "memorax-code-backend-start-budget-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  let now = Date.now();
+  const deadlineMs = now + 100;
+  t.mock.method(Date, "now", () => now);
+  let terminationBudget;
+  const result = await startBackendService({ home, timeoutMs: 5000, deadlineMs }, {
+    spawnProcess: () => {
+      const child = new EventEmitter();
+      child.pid = 4242;
+      child.unref = () => undefined;
+      process.nextTick(() => child.emit("spawn"));
+      return child;
+    },
+    fetch: async () => { now = deadlineMs; return new Response(null, { status: 503 }); },
+    isProcessAlive: () => true,
+    terminateProcessTree: (_pid, options) => { terminationBudget = options.timeoutMs; return true; },
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.processState, "running");
+  assert.equal(result.cleanupErrorCode, "BACKEND_STOP_TIMEOUT");
+  assert.equal(terminationBudget, 0);
+  assert.equal(readBackendServiceState({ home }).pid, 4242);
+});
+
+test("Backend stop shares its deadline between health ownership and termination", async (t) => {
+  const home = await mkdtemp(join(tmpdir(), "memorax-code-backend-stop-budget-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const runtimeDir = join(home, "runtime", "backend");
+  await mkdir(runtimeDir, { recursive: true });
+  const statePath = join(runtimeDir, "backend.pid.json");
+  const state = { version: 1, pid: 4242, instanceId: "deadline-instance", host: "127.0.0.1", port: 18789,
+    url: "http://127.0.0.1:18789", logPath: join(runtimeDir, "backend.log"), startedAt: new Date().toISOString() };
+  await writeFile(statePath, JSON.stringify(state));
+  let now = Date.now();
+  const deadlineMs = now + 100;
+  t.mock.method(Date, "now", () => now);
+  const result = await stopBackendService({ home, timeoutMs: 5000, deadlineMs }, {
+    isProcessAlive: () => true,
+    fetch: async () => {
+      now += 70;
+      return Response.json({ ok: true, service: "memorax-code-backend", instanceId: state.instanceId, state: { sessionHome: home } });
+    },
+    probeProcessCommandLine: (_pid, options) => {
+      assert.equal(options.timeoutMs, 30);
+      now = deadlineMs;
+      return successfulProcessProbe(`node /package/memorax-code-backend/dist/service-entrypoint.js --memorax-code-backend-instance ${state.instanceId}`);
+    },
+    terminateProcessTree: () => assert.fail("no termination command may start after the deadline"),
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.errorCode, "LIFECYCLE_DEADLINE_EXCEEDED");
+  assert.equal(result.stage, "terminate");
+  assert.equal(result.systemCode, "ETIMEDOUT");
+  assert.equal(readBackendServiceState({ home }).pid, state.pid);
+  const diagnostic = diagnoseLifecycleReport({ ok: false, action: "stop", backend: result }, { home });
+  const lines = lifecycleDiagnosticLines(diagnostic).join("\n");
+  assert.match(lines, /lifecycle time budget/);
+  assert.doesNotMatch(lines, /startup deadline|health check could run/);
+});
+
 async function listen(server) {
   await new Promise((resolve, reject) => {
     server.once("error", reject);

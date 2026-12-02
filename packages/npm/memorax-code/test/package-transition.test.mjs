@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
+import { PassThrough } from "node:stream";
+import { setTimeout as delay } from "node:timers/promises";
 import { spawn, spawnSync } from "node:child_process";
 import {
   chmod,
@@ -157,18 +160,19 @@ test("a live Backend is retired before replacement and restored once afterward",
         packageVersion: "9.8.7-test",
         env: fixture.env,
         commandTimeoutMs,
-        spawnSyncImpl: (command, args, spawnOptions) => {
-          budgets.push([args[1], spawnOptions.timeout]);
-          return spawnSync(command, args, spawnOptions);
+        spawnImpl: (command, args, spawnOptions) => {
+          budgets.push({ command: args[1], deadline: Number(spawnOptions.env.MEMORAX_CODE_LIFECYCLE_DEADLINE_MS), now: Date.now() });
+          assert.equal(spawnOptions.detached, process.platform !== "win32");
+          return spawn(command, args, spawnOptions);
         },
       };
-      transition.runNpmPreinstallPackageTransition(options);
+      await transition.runNpmPreinstallPackageTransition(options);
       await transition.runNpmPostinstallPackageTransition(options);
-      assert.deepEqual(budgets, [
-        ["stop", commandTimeoutMs ?? 45_000],
-        ["start", commandTimeoutMs ?? 45_000],
-        ["status", commandTimeoutMs ?? 45_000],
-      ]);
+      assert.deepEqual(budgets.map(({ command }) => command), ["stop", "start", "status"]);
+      for (const { deadline, now } of budgets) {
+        assert.ok(deadline > now);
+        assert.ok(deadline - now <= (commandTimeoutMs ?? 45_000) - 10_000);
+      }
       assert.equal(await pathExists(fixture.transitionPath), false);
     }
   } finally {
@@ -419,21 +423,16 @@ test("a recovered restoration is recorded without repeating the successful start
   }
 });
 
-test("postinstall retries only the failed stage and preserves the first failure across stages", async () => {
-  const fixture = await createFixture({ transitionText: recordText() });
+test("postinstall retries only a confirmed failed stage and preserves the first failure across stages", async () => {
+  const fixture = await createFixture({ transitionText: recordText(), startMode: "hang-once", statusMode: "fail" });
   try {
     const api = await import(pathToFileURL(join(fixture.root, "lib", "package-transition.mjs")).href);
-    const calls = [];
     await assert.rejects(api.runNpmPostinstallPackageTransition({
       memoraxCodeHome: fixture.home,
       memoraxCodeBin: join(fixture.root, "bin", "memorax-code.mjs"),
       retryRestore: true,
-      spawnSyncImpl: (_command, args) => {
-        calls.push(args[1]);
-        if (calls.length === 1) return { status: null, error: { code: "ETIMEDOUT" }, stdout: "" };
-        if (args[1] === "status") return { status: 7, stdout: JSON.stringify({ ok: false }) };
-        return { status: 0, stdout: JSON.stringify({ ok: true }) };
-      },
+      commandTimeoutMs: 300,
+      env: fixture.env,
     }), (error) => {
       assert.equal(error.code, "PACKAGE_TRANSITION_COMMAND_FAILED");
       assert.equal(error.stage, "restore");
@@ -443,12 +442,13 @@ test("postinstall retries only the failed stage and preserves the first failure 
       assert.equal(error.recovery.commandExitCode, 7);
       return true;
     });
-    assert.deepEqual(calls, ["start", "start", "status", "status"]);
+    assert.deepEqual((await readCalls(fixture)).map(({ command }) => command), ["start", "start", "status", "status"]);
     assert.equal(JSON.parse(await readFile(fixture.transitionPath, "utf8")).state, "retired");
   } finally {
     await fixture.cleanup();
   }
 });
+
 
 test("stop failure, residual PID authority, and timeout retain retiring state", async (t) => {
   for (const scenario of [
@@ -596,6 +596,31 @@ test("restoration reuses Backend and client diagnostic IDs without leaking child
   }
 });
 
+test("update diagnostics retain Backend deadline failures without using process proof as diagnostic authority", async (t) => {
+  const fixture = await createFixture();
+  t.after(fixture.cleanup);
+  const { updateFailure } = await import(pathToFileURL(join(fixture.root, "lib", "update-diagnostics.mjs")).href);
+  for (const [errorCode, stage, systemCode] of [
+    ["LIFECYCLE_DEADLINE_INVALID", "lock", "EINVAL"],
+    ["LIFECYCLE_DEADLINE_EXCEEDED", "health", "ETIMEDOUT"],
+  ]) {
+    const diagnostic = { id: "mc-1760000000000-123e4567-e89b-42d3-a456-426614174000", recorded: true };
+    const failure = updateFailure({
+      code: "PACKAGE_TRANSITION_COMMAND_NOT_OK",
+      command: { status: 1, processTreeTerminated: true, stdout: JSON.stringify({
+        ok: false, backend: { ok: false }, diagnostic,
+        failure: { errorCode, stage, systemCode, processTreeTerminated: true },
+      }) },
+    }, "PACKAGE_TRANSITION_FAILED", "restore");
+    assert.equal(failure.children.length, 1);
+    assert.deepEqual(failure.children[0].diagnostic, diagnostic);
+    assert.equal(failure.children[0].fields.errorCode, errorCode);
+    assert.equal(failure.children[0].fields.stage, stage);
+    assert.equal(failure.children[0].fields.systemCode, systemCode);
+    assert.equal(JSON.stringify(failure).includes("processTreeTerminated"), false);
+  }
+});
+
 test("status failures retain retired state", async (t) => {
   for (const mode of ["fail", "invalid-json", "not-ok"]) {
     await t.test(mode, async () => {
@@ -659,6 +684,278 @@ test("absent postinstall never waits for an open stdin pipe", { timeout: 3_000 }
     await fixture.cleanup();
   }
 });
+
+
+for (const scenario of [
+  { name: "timed-out stop", command: "stop", exit: undefined, stdout: '{"ok":true}' },
+  { name: "successful stop whose child exits first", command: "stop", exit: 0, stdout: '{"ok":true}' },
+  { name: "failed start whose child exits first", command: "start", exit: 7, stdout: '{"ok":false}' },
+  { name: "failed start reporting ok=false with exit zero", command: "start", exit: 0, stdout: '{"ok":false}' },
+  { name: "failed start with malformed JSON", command: "start", exit: 0, stdout: 'not-json' },
+]) {
+  test(`lifecycle supervision confirms the entire group after ${scenario.name}`, {
+    skip: process.platform === "win32", timeout: 10_000,
+  }, async (t) => {
+    const { fixture, api, options } = await lifecycleRunnerFixture(t);
+    const grandchildPath = join(fixture.root, "grandchild.mjs");
+    const childPidPath = join(fixture.root, "grandchild.pid");
+    const lateWritePath = join(fixture.root, "late-profile-write");
+    await writeFile(grandchildPath, `import { writeFileSync } from "node:fs";
+writeFileSync(${JSON.stringify(childPidPath)}, String(process.pid));
+process.on("SIGTERM", () => { setTimeout(() => writeFileSync(${JSON.stringify(lateWritePath)}, "late mutation"), 200); });
+process.send("ready");
+setInterval(() => {}, 1000);
+`);
+    await writeFile(options.memoraxCodeBin, `import { spawn } from "node:child_process";
+const child = spawn(process.execPath, [${JSON.stringify(grandchildPath)}], { stdio: ["ignore", "inherit", "inherit", "ipc"] });
+process.on("SIGTERM", () => {});
+child.once("message", () => {
+  console.log(${JSON.stringify(scenario.stdout)});
+  ${scenario.exit === undefined ? "setInterval(() => {}, 1000);" : `process.exit(${scenario.exit});`}
+});
+`);
+    let group;
+    let grandchild;
+    t.after(() => {
+      if (group) { try { process.kill(-group, "SIGKILL"); } catch {} }
+      if (grandchild) { try { process.kill(grandchild, "SIGKILL"); } catch {} }
+    });
+    const run = api.runLifecycleCommand({
+      ...options, args: [scenario.command], label: scenario.command,
+      commandTimeoutMs: 1_000, terminationGraceMs: 50, terminationTimeoutMs: 1_000,
+      spawnImpl: (...args) => {
+        const child = spawn(...args);
+        group = child.pid;
+        assert.equal(args[2].detached, true);
+        return child;
+      },
+    });
+    if (scenario.exit === 0 && scenario.command === "stop") {
+      assert.equal((await run).result.processTreeTerminated, true);
+    } else {
+      await assert.rejects(run, error => {
+        assert.equal(error.command.processTreeTerminated, true);
+        return true;
+      });
+    }
+    grandchild = Number(await readFile(childPidPath, "utf8"));
+    assert.throws(() => process.kill(-group, 0), { code: "ESRCH" });
+    assert.throws(() => process.kill(grandchild, 0), { code: "ESRCH" });
+    await delay(250);
+    assert.equal(await pathExists(lateWritePath), false);
+  });
+}
+
+for (const ok of [true, false]) {
+  test(`lifecycle supervision excludes a handed-off detached Backend from ${ok ? "successful" : "failed"} start`, {
+    skip: process.platform === "win32",
+  }, async (t) => {
+    const { fixture, api, options } = await lifecycleRunnerFixture(t);
+    const backendPath = join(fixture.root, "detached-backend.mjs");
+    const backendPidPath = join(fixture.root, "detached-backend.pid");
+    await writeFile(backendPath, `import { writeFileSync } from "node:fs";
+writeFileSync(${JSON.stringify(backendPidPath)}, String(process.pid));
+process.send("ready");
+process.disconnect();
+setInterval(() => {}, 1000);
+`);
+    await writeFile(options.memoraxCodeBin, `import { spawn } from "node:child_process";
+const backend = spawn(process.execPath, [${JSON.stringify(backendPath)}], { detached: true, stdio: ["ignore", "ignore", "ignore", "ipc"] });
+backend.once("message", () => { backend.unref(); console.log(JSON.stringify({ ok: ${ok} })); process.exit(${ok ? 0 : 7}); });
+`);
+    let pid;
+    t.after(async () => {
+      if (!pid && await pathExists(backendPidPath)) pid = Number(await readFile(backendPidPath, "utf8"));
+      if (pid) { try { process.kill(-pid, "SIGKILL"); } catch {} }
+    });
+    const command = api.runLifecycleCommand({ ...options, args: ["start"], label: "start" });
+    if (ok) assert.equal((await command).report.ok, true);
+    else await assert.rejects(command, error => error.command.processTreeTerminated === true);
+    pid = Number(await readFile(backendPidPath, "utf8"));
+    assert.doesNotThrow(() => process.kill(pid, 0));
+  });
+}
+
+test("lifecycle supervision fails closed for an unconfirmed group and never retries that start", async (t) => {
+  const { fixture, api, options } = await lifecycleRunnerFixture(t);
+  for (const reason of ["permission", "still-alive"]) {
+    let calls = 0;
+    const signals = [];
+    const runtime = {
+      ...options, platform: "linux", terminationGraceMs: 1, terminationTimeoutMs: 1,
+      spawnImpl: () => {
+        calls += 1;
+        return simulatedLifecycleChild(child => finishSimulatedChild(child, 7, '{"ok":false}'));
+      },
+      killImpl: (_pid, signal) => {
+        signals.push(signal);
+        if (reason === "permission") throw Object.assign(new Error("permission denied"), { code: "EPERM" });
+      },
+    };
+    await assert.rejects(api.runLifecycleCommand({ ...runtime, args: ["start"], label: "start" }), error => {
+      assert.equal(error.command.processTreeTerminated, false);
+      return true;
+    });
+    assert.equal(calls, 1);
+    if (reason === "still-alive") assert.ok(signals.includes("SIGKILL"));
+    else assert.deepEqual(signals, [0]);
+    await writeFile(fixture.transitionPath, recordText());
+    calls = 0;
+    await assert.rejects(api.runNpmPostinstallPackageTransition({ ...runtime, retryRestore: true }));
+    assert.equal(calls, 1);
+    assert.equal(JSON.parse(await readFile(fixture.transitionPath, "utf8")).state, "retired");
+  }
+});
+
+test("group exit confirmation distinguishes transient probes from denied termination", async (t) => {
+  const { api, options } = await lifecycleRunnerFixture(t);
+  for (const scenario of ["transient-probe", "persistent-probe", "denied-signal"]) {
+    let signalled = false;
+    let probesAfterSignal = 0;
+    const run = api.runLifecycleCommand({
+      ...options, args: ["stop"], label: "stop", platform: "darwin",
+      terminationGraceMs: 60, terminationTimeoutMs: 60,
+      spawnImpl: () => simulatedLifecycleChild(child => finishSimulatedChild(child, 0, '{"ok":true}')),
+      killImpl: (_pid, signal) => {
+        if (signal === "SIGTERM") {
+          signalled = true;
+          if (scenario === "denied-signal") throw Object.assign(new Error("denied"), { code: "EPERM" });
+          return;
+        }
+        if (signalled) {
+          probesAfterSignal += 1;
+          throw Object.assign(new Error("group probe"), {
+            code: scenario === "transient-probe" && probesAfterSignal > 1 ? "ESRCH" : "EPERM",
+          });
+        }
+      },
+    });
+    if (scenario === "transient-probe") {
+      assert.equal((await run).result.processTreeTerminated, true);
+      assert.equal(probesAfterSignal, 2);
+    } else {
+      await assert.rejects(run, error => error.command.processTreeTerminated === false);
+      if (scenario === "denied-signal") assert.equal(probesAfterSignal, 0);
+    }
+  }
+});
+
+test("Windows supervision requires taskkill before leader exit and explicit tree termination", async (t) => {
+  const { api, options } = await lifecycleRunnerFixture(t);
+  for (const scenario of ["normal-exit", "timeout", "taskkill-failed", "missing-system-root", "relative-system-root"]) {
+    const calls = [];
+    let leader;
+    await assert.rejects(api.runLifecycleCommand({
+      ...options, args: ["stop"], label: "stop", platform: "win32",
+      commandTimeoutMs: 30, terminationTimeoutMs: 30,
+      env: {
+        SystemRoot: scenario === "missing-system-root" ? undefined : scenario === "relative-system-root" ? "Windows" : "C:\\Windows",
+        PATH: "C:\\untrusted-bin",
+      },
+      spawnImpl: (command, args, spawnOptions) => {
+        calls.push({ command, args, detached: spawnOptions.detached });
+        if (command === "C:\\Windows\\System32\\taskkill.exe") {
+          assert.equal(spawnOptions.env.SystemRoot, "C:\\Windows");
+          return simulatedLifecycleChild(child => {
+            finishSimulatedChild(child, scenario === "timeout" ? 0 : 1);
+            finishSimulatedChild(leader, null, "", "SIGKILL");
+          });
+        }
+        leader = simulatedLifecycleChild(child => {
+          if (scenario === "normal-exit") finishSimulatedChild(child, 0, '{"ok":true}');
+        });
+        return leader;
+      },
+    }), error => {
+      assert.equal(error.command.processTreeTerminated, scenario === "timeout");
+      return true;
+    });
+    assert.equal(calls[0].detached, false);
+    assert.equal(calls.length, ["normal-exit", "missing-system-root", "relative-system-root"].includes(scenario) ? 1 : 2);
+    if (calls[1]) assert.deepEqual(calls[1].args, ["/PID", "12345", "/T", "/F"]);
+  }
+});
+
+test("lifecycle capture overflow uses bounded cancellation and verifies the process group", async (t) => {
+  const { api, options } = await lifecycleRunnerFixture(t);
+  let child;
+  let exited = false;
+  const signals = [];
+  await assert.rejects(api.runLifecycleCommand({
+    ...options, args: ["start"], label: "start", platform: "linux",
+    spawnImpl: () => {
+      child = simulatedLifecycleChild(leader => leader.stdout.write("x".repeat(1024 * 1024 + 1)));
+      return child;
+    },
+    killImpl: (_pid, signal) => {
+      signals.push(signal);
+      if (exited) throw Object.assign(new Error("gone"), { code: "ESRCH" });
+      if (signal === "SIGTERM") {
+        exited = true;
+        finishSimulatedChild(child, null, "", "SIGTERM");
+      }
+    },
+  }), error => {
+    assert.equal(error.command.error.code, "ENOBUFS");
+    assert.equal(error.command.processTreeTerminated, true);
+    assert.ok(Buffer.byteLength(error.command.stdout) <= 1024 * 1024);
+    return true;
+  });
+  assert.ok(signals.includes("SIGTERM"));
+});
+
+test("lifecycle deadline overrides cannot exceed the soft deadline and invalid budgets never spawn", async (t) => {
+  const { api, options } = await lifecycleRunnerFixture(t);
+  for (const deadlineMs of [0, -1, NaN, Infinity, "invalid", Date.now() - 1]) {
+    let calls = 0;
+    await assert.rejects(api.runLifecycleCommand({
+      ...options, args: ["start"], label: "start", deadlineMs,
+      spawnImpl: () => { calls += 1; },
+    }));
+    assert.equal(calls, 0);
+  }
+  for (const requested of [Date.now() + 60_000, Date.now() + 1_000]) {
+    let observed;
+    const startedAt = Date.now();
+    await api.runLifecycleCommand({
+      ...options, args: ["start"], label: "start", deadlineMs: requested,
+      spawnImpl: (_command, _args, spawnOptions) => {
+        observed = Number(spawnOptions.env.MEMORAX_CODE_LIFECYCLE_DEADLINE_MS);
+        return simulatedLifecycleChild(child => finishSimulatedChild(child, 0, '{"ok":true}'));
+      },
+    });
+    assert.ok(observed <= requested);
+    assert.ok(observed <= startedAt + 35_000 + 20);
+  }
+});
+
+async function lifecycleRunnerFixture(t) {
+  const fixture = await createFixture();
+  t.after(fixture.cleanup);
+  await mkdir(join(fixture.home, "runtime", "install"), { recursive: true });
+  const api = await import(pathToFileURL(join(fixture.root, "lib", "package-transition.mjs")).href);
+  return { fixture, api, options: {
+    memoraxCodeHome: fixture.home, memoraxCodeBin: join(fixture.root, "bin", "memorax-code.mjs"),
+  } };
+}
+
+function simulatedLifecycleChild(run) {
+  const child = new EventEmitter();
+  child.pid = 12345;
+  child.stdout = new PassThrough();
+  child.stderr = new PassThrough();
+  child.unref = () => {};
+  child.kill = () => {};
+  process.nextTick(() => run(child));
+  return child;
+}
+
+function finishSimulatedChild(child, code, stdout = "", signal = null) {
+  child.stdout.end(stdout);
+  child.stderr.end();
+  child.emit("exit", code, signal);
+  child.emit("close", code, signal);
+}
 
 async function createFixture({
   homeName = "memorax-code-home",
@@ -779,7 +1076,7 @@ function fakeNpmSource({ root, npmLogPath, npmMode }) {
     `import { runNpmPreinstallPackageTransition, runNpmPostinstallPackageTransition } from ${JSON.stringify(pathToFileURL(join(root, "lib", "package-transition.mjs")).href)};`,
     `import { reportUpdateFailure } from ${JSON.stringify(pathToFileURL(join(root, "lib", "update-diagnostics.mjs")).href)};`,
     `const options = { memoraxCodeHome: process.env.MEMORAX_CODE_HOME, env: process.env, memoraxCodeBin: ${JSON.stringify(join(root, "bin", "memorax-code.mjs"))}, packageVersion: "9.8.7-test" };`,
-    'runNpmPreinstallPackageTransition(options);',
+    'await runNpmPreinstallPackageTransition(options);',
     'if (process.env.MEMORAX_CODE_TEST_NPM_MODE === "foreign-transition") {',
     '  const path = join(options.memoraxCodeHome, "runtime", "install", "package-transition.json");',
     '  const record = JSON.parse(readFileSync(path, "utf8"));',
@@ -841,7 +1138,7 @@ if (mode === "backend-diagnostic" || mode === "backend-exited-diagnostic" || mod
     : { ok: false, backend: { ok: false }, failure: displayFailure, diagnostic }));
   process.exit(7);
 }
-if (mode === "hang") setInterval(() => {}, 1000);
+if (mode === "hang" || (mode === "hang-once" && readFileSync(${JSON.stringify(logPath)}, "utf8").trim().split("\\n").map(JSON.parse).filter((call) => call.command === command).length === 1)) setInterval(() => {}, 1000);
 if (mode === "fail-once" && readFileSync(${JSON.stringify(logPath)}, "utf8").trim().split("\\n").map(JSON.parse).filter((call) => call.command === command).length === 1) { console.log(JSON.stringify({ ok: false })); process.exit(7); }
 if (mode === "fail") { console.log(JSON.stringify({ ok: false })); process.exit(7); }
 if (mode === "invalid-json") { console.log("not-json"); process.exit(0); }

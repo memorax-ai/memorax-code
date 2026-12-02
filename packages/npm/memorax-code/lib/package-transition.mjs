@@ -1,10 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { readPackageRecoveryRevision } from "./memorax-code-adapter-common/src/package-recovery.mjs";
-import { spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
+import { LIFECYCLE_DEADLINE_ENV, lifecycleTimeoutMs, resolveLifecycleDeadline } from "./memorax-code-adapter-common/src/lifecycle-deadline.mjs";
 import { existsSync, unlinkSync } from "node:fs";
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { join, resolve, win32 } from "node:path";
 import { reportUpdateFailure, updateFailure } from "./update-diagnostics.mjs";
 import { withJsonFileLock, withJsonFileLockAsync } from "./memorax-code-adapter-common/src/config-utils.mjs";
 import {
@@ -124,16 +125,16 @@ export function readPackageTransitionRecord(memoraxCodeHome = defaultMemoraxCode
   return { status: "valid", record };
 }
 
-export function runNpmPreinstallPackageTransition(options = {}) {
+export async function runNpmPreinstallPackageTransition(options = {}) {
   const context = { stage: "transition_read" };
   try {
-    return preinstallPackageTransition(options, context);
+    return await preinstallPackageTransition(options, context);
   } catch (error) {
     throw updateFailure(error, "PACKAGE_TRANSITION_FAILED", context.stage, { lockStage: "transition_lock" });
   }
 }
 
-function preinstallPackageTransition(options, context) {
+async function preinstallPackageTransition(options, context) {
   const memoraxCodeHome = resolve(nonBlankPath(options.memoraxCodeHome) ?? defaultMemoraxCodeHome());
   const memoraxCodeBin = requiredString(options.memoraxCodeBin, "memoraxCodeBin");
   const packageVersion = requiredString(options.packageVersion, "packageVersion");
@@ -180,7 +181,7 @@ function preinstallPackageTransition(options, context) {
 
   if (!shouldStop) return { disposition: "noop" };
   context.stage = "retire";
-  const stopped = runLifecycleCommand({
+  const stopped = await runLifecycleCommand({
     ...options,
     memoraxCodeHome,
     memoraxCodeBin,
@@ -274,7 +275,7 @@ async function postinstallPackageTransition(options, context) {
       context.stage = command === "start" ? "restore" : "verify";
       for (let attempt = 1; ; attempt += 1) {
         try {
-          runLifecycleCommand({
+          await runLifecycleCommand({
             ...options, memoraxCodeHome, memoraxCodeBin,
             args: [command, "--home", memoraxCodeHome, "--json"],
             env: command === "start" ? startEnv : { ...options.env, MEMORAX_CODE_PACKAGE_TRANSITION_ID: "" },
@@ -284,7 +285,7 @@ async function postinstallPackageTransition(options, context) {
         } catch (error) {
           const failure = updateFailure(error, "PACKAGE_TRANSITION_FAILED", context.stage);
           context.firstFailure ??= failure;
-          if (attempt >= attempts || !retryableRestore(error)) throw failure;
+          if (attempt >= attempts || !retryableRestore(error, command)) throw failure;
           context.retried = true;
           await delay(500);
         }
@@ -339,7 +340,8 @@ function requestedTransitionId(env) {
   return value;
 }
 
-function retryableRestore(error) {
+function retryableRestore(error, command) {
+  if (command === "start" && error.command?.processTreeTerminated !== true) return false;
   if (error.command?.error?.code === "ETIMEDOUT") return true;
   if (error.code !== "PACKAGE_TRANSITION_COMMAND_FAILED" && error.code !== "PACKAGE_TRANSITION_COMMAND_NOT_OK") return false;
   // Identity, permission and lock errors need intervention, not another start.
@@ -373,35 +375,187 @@ function readBackendPidState(path) {
   }
 }
 
-function runLifecycleCommand(options) {
-  const spawn = options.spawnSyncImpl ?? spawnSync;
+export async function runLifecycleCommand(options) {
   const timeoutMs = positiveInteger(options.commandTimeoutMs, PACKAGE_TRANSITION_COMMAND_TIMEOUT_MS);
-  const result = spawn(process.execPath, [options.memoraxCodeBin, ...options.args], {
-    cwd: join(options.memoraxCodeHome, "runtime", "install"),
-    encoding: "utf8",
-    env: { ...process.env, ...options.env, MEMORAX_CODE_HOME: options.memoraxCodeHome },
-    stdio: ["ignore", "pipe", "pipe"],
-    timeout: timeoutMs,
-    killSignal: "SIGKILL",
-    windowsHide: true,
-  });
-  if (result.error || result.signal || result.status !== 0) {
-    const detail = result.error?.code === "ETIMEDOUT"
-      ? `${options.label} timed out after ${timeoutMs} ms`
-      : result.error?.message
-      ?? (result.signal ? `${options.label} exited from signal ${result.signal}` : `${options.label} exited with status ${result.status ?? "unknown"}`);
-    throw transitionError("PACKAGE_TRANSITION_COMMAND_FAILED", detail, result);
-  }
-  let report;
+  const env = { ...process.env, ...options.env, MEMORAX_CODE_HOME: options.memoraxCodeHome };
+  const startedAt = Date.now();
+  // Leave ten seconds before the production hard limit for inner shutdown and
+  // lock release. Small injected budgets retain the same strict ordering.
+  const reserveMs = Math.min(10_000, Math.max(1, Math.floor(timeoutMs / 4)));
+  let deadlineMs;
   try {
-    report = JSON.parse(String(result.stdout ?? ""));
-  } catch {
-    throw transitionError("PACKAGE_TRANSITION_COMMAND_INVALID_JSON", `${options.label} did not return valid JSON`, result);
+    const requested = resolveLifecycleDeadline({ deadlineMs: options.deadlineMs, env });
+    deadlineMs = Math.min(requested ?? Infinity, startedAt + timeoutMs - reserveMs);
+    lifecycleTimeoutMs(timeoutMs, { deadlineMs });
+  } catch (error) {
+    throw transitionError("PACKAGE_TRANSITION_COMMAND_FAILED", error.message, {
+      error: error.cause ?? error, processTreeTerminated: true,
+    });
   }
-  if (!report || typeof report !== "object" || Array.isArray(report) || report.ok !== true) {
-    throw transitionError("PACKAGE_TRANSITION_COMMAND_NOT_OK", `${options.label} did not report ok=true`, result);
+  env[LIFECYCLE_DEADLINE_ENV] = String(deadlineMs);
+  const platform = options.platform ?? process.platform;
+  const result = { status: null, signal: null, stdout: "", stderr: "" };
+  let child;
+  try {
+    child = (options.spawnImpl ?? spawn)(process.execPath, [options.memoraxCodeBin, ...options.args], {
+      cwd: join(options.memoraxCodeHome, "runtime", "install"),
+      env,
+      detached: platform !== "win32",
+      stdio: ["ignore", "pipe", "pipe"],
+      windowsHide: true,
+    });
+  } catch (error) {
+    throw transitionError("PACKAGE_TRANSITION_COMMAND_FAILED", error.message, {
+      ...result, error, processTreeTerminated: true,
+    });
   }
-  return { result, report };
+
+  let exited = false;
+  let resolveExit;
+  let resolveClose;
+  let resolveAbort;
+  const exit = new Promise((resolve) => { resolveExit = resolve; });
+  const closed = new Promise((resolve) => { resolveClose = resolve; });
+  const aborted = new Promise((resolve) => { resolveAbort = resolve; });
+  const abort = (error) => {
+    result.error ??= error;
+    resolveAbort();
+  };
+  child.once("error", (error) => { exited = true; abort(error); resolveExit(); });
+  child.once("exit", (status, signal) => {
+    exited = true;
+    result.status = status;
+    result.signal = signal;
+    resolveExit();
+  });
+  child.once("close", () => resolveClose());
+  for (const stream of ["stdout", "stderr"]) {
+    let bytes = 0;
+    child[stream].setEncoding("utf8");
+    child[stream].on("data", (chunk) => {
+      bytes += Buffer.byteLength(chunk);
+      // Preserve spawnSync's bounded capture instead of retaining unbounded
+      // native command output after switching to asynchronous supervision.
+      if (bytes > 1024 * 1024) {
+        abort(Object.assign(new Error("lifecycle command output exceeded its limit"), { code: "ENOBUFS" }));
+      } else {
+        result[stream] += String(chunk);
+      }
+    });
+  }
+  const timer = setTimeout(() => abort(Object.assign(new Error("lifecycle command timed out"), {
+    code: "ETIMEDOUT",
+  })), Math.max(1, startedAt + timeoutMs - Date.now()));
+  const command = options.args[0];
+  let confirmation;
+  const confirm = async () => {
+    confirmation ??= await confirmLifecycleProcessTree(child, () => exited, options);
+    result.processTreeTerminated = confirmation.terminated;
+  };
+  try {
+    await Promise.race([exit, aborted]);
+    if (command === "stop" || result.error || result.signal || result.status !== 0) {
+      await confirm();
+    }
+    // Descendants may hold inherited pipes after their parent exits. Never let
+    // that postpone cancellation or extend the outer command deadline.
+    if (confirmation?.terminated !== false) await Promise.race([closed, aborted]);
+    let report;
+    let failure;
+    if (result.error || result.signal || result.status !== 0) {
+      const detail = result.error?.code === "ETIMEDOUT"
+        ? `${options.label} timed out after ${timeoutMs} ms`
+        : result.error?.message
+        ?? (result.signal ? `${options.label} exited from signal ${result.signal}` : `${options.label} exited with status ${result.status ?? "unknown"}`);
+      failure = transitionError("PACKAGE_TRANSITION_COMMAND_FAILED", detail, result);
+    } else {
+      try {
+        report = JSON.parse(result.stdout);
+      } catch {
+        failure = transitionError("PACKAGE_TRANSITION_COMMAND_INVALID_JSON", `${options.label} did not return valid JSON`, result);
+      }
+      if (!failure && (!report || typeof report !== "object" || Array.isArray(report) || report.ok !== true)) {
+        failure = transitionError("PACKAGE_TRANSITION_COMMAND_NOT_OK", `${options.label} did not report ok=true`, result);
+      }
+    }
+    if (failure && (command === "start" || result.error)) await confirm();
+    if (confirmation?.terminated === false) {
+      throw failure ?? transitionError("PACKAGE_TRANSITION_COMMAND_FAILED", `${options.label} process tree termination could not be confirmed`, {
+        ...result, ...(confirmation.error ? { error: confirmation.error } : {}),
+      });
+    }
+    if (failure) throw failure;
+    return { result, report };
+  } finally {
+    clearTimeout(timer);
+    child.stdout.destroy();
+    child.stderr.destroy();
+    child.unref();
+  }
+}
+
+async function confirmLifecycleProcessTree(child, hasExited, options) {
+  if (!Number.isSafeInteger(child.pid) || child.pid <= 0) return { terminated: false };
+  if ((options.platform ?? process.platform) === "win32") {
+    // A reparented Windows descendant is no longer provably in this PID tree.
+    if (hasExited()) return { terminated: false };
+    const killed = await taskkillLifecycleTree(child.pid, options);
+    const stopped = await waitForLifecycleExit(hasExited, positiveInteger(options.terminationTimeoutMs, 2_500));
+    return { terminated: killed && stopped };
+  }
+  const kill = options.killImpl ?? process.kill;
+  const probe = () => {
+    try { kill(-child.pid, 0); return { terminated: false }; }
+    catch (error) { return error.code === "ESRCH" ? { terminated: true } : { terminated: false, error }; }
+  };
+  let state = probe();
+  if (state.terminated || state.error) return state;
+  for (const [signal, timeoutMs] of [
+    ["SIGTERM", positiveInteger(options.terminationGraceMs, 2_500)],
+    ["SIGKILL", positiveInteger(options.terminationTimeoutMs, 2_500)],
+  ]) {
+    try { kill(-child.pid, signal); }
+    catch (error) { return error.code === "ESRCH" ? { terminated: true } : { terminated: false, error }; }
+    const deadline = Date.now() + timeoutMs;
+    do {
+      state = probe();
+      if (state.terminated || (state.error && state.error.code !== "EPERM")) return state;
+      // macOS can temporarily reject a signal-0 probe while a successfully
+      // signalled group is exiting. Only a later ESRCH confirms termination.
+      await delay(Math.min(20, Math.max(1, deadline - Date.now())));
+    } while (Date.now() < deadline);
+    if (state.error) return state;
+  }
+  return probe();
+}
+
+async function taskkillLifecycleTree(pid, options) {
+  const env = { ...process.env, ...options.env };
+  const systemRoot = nonEmptyString(env.SystemRoot);
+  if (!systemRoot || !win32.isAbsolute(systemRoot)) return false;
+  const taskkill = win32.join(systemRoot, "System32", "taskkill.exe");
+  let child;
+  try {
+    child = (options.spawnImpl ?? spawn)(taskkill, ["/PID", String(pid), "/T", "/F"], {
+      stdio: "ignore", windowsHide: true, env,
+    });
+  } catch { return false; }
+  return await new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      try { child.kill("SIGKILL"); } catch { /* The tree remains unconfirmed. */ }
+      child.unref();
+      resolve(false);
+    },
+      positiveInteger(options.terminationTimeoutMs, 2_500));
+    child.once("error", () => { clearTimeout(timer); resolve(false); });
+    child.once("exit", (code) => { clearTimeout(timer); resolve(code === 0); });
+  });
+}
+
+async function waitForLifecycleExit(hasExited, timeoutMs) {
+  const deadline = Date.now() + timeoutMs;
+  while (!hasExited() && Date.now() < deadline) await delay(Math.min(20, Math.max(1, deadline - Date.now())));
+  return hasExited();
 }
 
 function transitionError(code, message, command) {

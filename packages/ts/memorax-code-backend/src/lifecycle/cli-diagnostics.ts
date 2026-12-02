@@ -58,7 +58,7 @@ const REASON_MESSAGES: Record<NonNullable<BackendServiceResult["failureReason"]>
   identity_mismatch: "The health response did not match the expected Backend identity.",
   transport: "The health request failed before a valid response was received.",
   timeout: "The health request timed out.",
-  deadline: "The startup deadline expired before a health check could run.",
+  deadline: "The lifecycle time budget expired before the next operation could run.",
   health_conflict: "The health response conflicts with the recorded Backend identity.",
   process_mismatch: "The process command does not match the recorded Backend identity.",
   process_not_found: "The recorded process was not found during the ownership check.",
@@ -103,11 +103,15 @@ function diagnoseBackendReport(
     stage,
     // Existing reports may include private paths and raw exception text.
     // Persist only fixed summaries and the service's safe machine fields.
-    error: errorCode === "BACKEND_LIFECYCLE_LOCK_TIMEOUT"
-      ? "Timed out waiting for Backend lifecycle authority."
-      : errorCode === "BACKEND_EXITED_BEFORE_READY"
-        ? "Backend process exited before becoming ready."
-        : STAGE_MESSAGES[stage] ?? "Backend lifecycle operation failed.",
+    error: errorCode === "LIFECYCLE_DEADLINE_INVALID"
+      ? "The lifecycle deadline is invalid."
+      : errorCode === "LIFECYCLE_DEADLINE_EXCEEDED"
+        ? "The lifecycle time budget was exhausted."
+        : errorCode === "BACKEND_LIFECYCLE_LOCK_TIMEOUT"
+          ? "Timed out waiting for Backend lifecycle authority."
+          : errorCode === "BACKEND_EXITED_BEFORE_READY"
+            ? "Backend process exited before becoming ready."
+            : STAGE_MESSAGES[stage] ?? "Backend lifecycle operation failed.",
     ...(backend.systemCode ? { systemCode: backend.systemCode } : {}),
     ...(backend.failureReason ? { failureReason: backend.failureReason } : {}),
     ...(backend.recordReason ? { recordReason: backend.recordReason } : {}),
@@ -258,6 +262,8 @@ export function lifecycleDiagnosticLines(report: LifecycleCliReport): string[] {
 
 function recoveryAction(code: string, stage: string, backend: BackendServiceResult): string {
   if (backend.cleanupErrorCode) return "Run memorax-code status and inspect retained Backend state before retrying. Do not delete process state or force-stop an unverified process.";
+  if (code === "LIFECYCLE_DEADLINE_INVALID") return "Clear the invalid MEMORAX_CODE_LIFECYCLE_DEADLINE_MS override and retry the lifecycle command.";
+  if (code === "LIFECYCLE_DEADLINE_EXCEEDED") return "The lifecycle time budget was exhausted. Inspect memorax-code status, then start a new lifecycle command with a fresh deadline.";
   if (code === "BACKEND_LIFECYCLE_LOCK_TIMEOUT") return "Wait for the other lifecycle command to finish, then retry. If it persists, share this diagnostic.";
   if (stage === "lock" || stage === "prepare_runtime") return "Check that the Backend home and runtime directories are writable directories and that log storage is available.";
   if (stage === "recovery_authority") return "Run memorax-code status. A later stop, restart or uninstall revokes automatic restoration; inspect the recovery record before explicitly running memorax-code update --recover.";

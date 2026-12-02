@@ -53,6 +53,9 @@ const { resolveWindowsCliInvocation } = await import(
 const { attachDeploymentFailure, deploymentFailure } = await import(
   pathToFileURL(join(commonRoot, "deployment-failure.mjs")).href
 );
+const { LIFECYCLE_DEADLINE_ENV, resolveLifecycleDeadline, lifecycleTimeoutMs } = await import(
+  pathToFileURL(join(commonRoot, "lifecycle-deadline.mjs")).href
+);
 
 const STATE_VERSION = 1;
 const RUNTIME = "dsh";
@@ -68,6 +71,7 @@ const MANAGED_ADAPTER_PACKAGE_NAMES = Object.freeze([
 const DSH_VERSION_TIMEOUT_MS = 10_000;
 const DEFAULT_COMMAND_TIMEOUT_MS = 120_000;
 const DEFAULT_LIFECYCLE_LOCK_TIMEOUT_MS = 600_000;
+const LIFECYCLE_COMMAND_CLEANUP_RESERVE_MS = 250;
 const PACKAGE_METADATA_FILE = ".memorax-code-package.json";
 const WINDOWS_DEVICE_NAME = /^(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[1-9\u00b9\u00b2\u00b3]) *(?:\.|$)/i;
 const PROFILE_BUNDLE_FILES = readProfileBundleFiles();
@@ -230,26 +234,45 @@ export function withDshPluginLifecycleLock(options = {}, operation) {
   if (typeof operation !== "function") {
     throw new TypeError("DSH lifecycle lock requires an operation");
   }
-  const paths = resolvePaths(options);
+  let paths;
+  let timeoutMs;
+  try {
+    paths = resolvePaths(options);
+    timeoutMs = lifecycleTimeoutMs(DEFAULT_LIFECYCLE_LOCK_TIMEOUT_MS, { deadlineMs: paths.deadlineMs });
+  } catch (error) {
+    return Promise.reject(attachDeploymentFailure(error, "lock", {
+      failureReason: error?.code === "LIFECYCLE_DEADLINE_EXCEEDED" ? "timeout"
+        : error?.code === "LIFECYCLE_DEADLINE_INVALID" ? "invalid_configuration" : undefined,
+    }));
+  }
+  const runOperation = (action) => {
+    lifecycleTimeoutMs(DEFAULT_LIFECYCLE_LOCK_TIMEOUT_MS, { deadlineMs: paths.deadlineMs });
+    return action();
+  };
   let entered = false;
   return withJsonFileLockAsync(paths.statePath, () => {
+    lifecycleTimeoutMs(DEFAULT_LIFECYCLE_LOCK_TIMEOUT_MS, { deadlineMs: paths.deadlineMs });
     entered = true;
     return operation(Object.freeze({
-      status: () => readDshPluginStatusUnlocked(paths, options),
-      ensureInstalled: (overrides = {}) => ensureDshPluginInstalledUnlocked(
+      status: () => runOperation(() => readDshPluginStatusUnlocked(paths, options)),
+      ensureInstalled: (overrides = {}) => runOperation(() => ensureDshPluginInstalledUnlocked(
         paths,
         { ...options, ...overrides },
-      ),
-      activate: () => activateDshPluginInstallationUnlocked(paths, options),
-      quiesce: () => quiesceDshPluginInstallationUnlocked(paths),
-      disable: () => disableDshPluginInstallationUnlocked(paths, options, false),
-      remove: () => disableDshPluginInstallationUnlocked(paths, options, true),
+      )),
+      activate: () => runOperation(() => activateDshPluginInstallationUnlocked(paths, options)),
+      quiesce: () => runOperation(() => quiesceDshPluginInstallationUnlocked(paths)),
+      disable: () => runOperation(() => disableDshPluginInstallationUnlocked(paths, options, false)),
+      remove: () => runOperation(() => disableDshPluginInstallationUnlocked(paths, options, true)),
     }));
   }, {
-    timeoutMs: DEFAULT_LIFECYCLE_LOCK_TIMEOUT_MS,
+    timeoutMs,
   }).catch((error) => {
     const stage = !entered || error?.code === "JSON_FILE_LOCK_RELEASE_FAILED" ? "lock" : "deploy";
-    throw attachDeploymentFailure(error, stage);
+    throw attachDeploymentFailure(error, stage, {
+      ...(["LIFECYCLE_DEADLINE_EXCEEDED", "JSON_FILE_LOCK_TIMEOUT"].includes(error?.code)
+        ? { failureReason: "timeout" }
+        : {}),
+    });
   });
 }
 
@@ -1058,6 +1081,7 @@ function resolvePaths(options) {
     : resolveHomePath(configuredDshHome, homeDir);
   return {
     env,
+    deadlineMs: resolveLifecycleDeadline({ deadlineMs: options.deadlineMs, env }),
     homeDir,
     dshHome,
     memoraxCodeHome,
@@ -1475,8 +1499,16 @@ function runDsh(options, paths, args, command) {
     ...dshCommandEnvironment(command, options.windowsCliResolution),
     DSH_HOME: paths.dshHome,
   };
+  delete env[LIFECYCLE_DEADLINE_ENV];
   let executable;
+  let timeout;
   try {
+    timeout = lifecycleTimeoutMs(options.commandTimeoutMs ?? (args.length === 1 && args[0] === "--version"
+      ? DSH_VERSION_TIMEOUT_MS
+      : DEFAULT_COMMAND_TIMEOUT_MS), {
+      deadlineMs: paths.deadlineMs,
+      reserveMs: LIFECYCLE_COMMAND_CLEANUP_RESERVE_MS,
+    });
     const [launcher, ...launcherArgs] = buildDshCommand(command, args, {
       ...options.windowsCliResolution,
       nodePath: options.windowsCliResolution?.nodePath,
@@ -1484,6 +1516,10 @@ function runDsh(options, paths, args, command) {
     executable = resolveWindowsCliInvocation(launcher, launcherArgs, {
       ...options.windowsCliResolution,
       env,
+    });
+    timeout = lifecycleTimeoutMs(timeout, {
+      deadlineMs: paths.deadlineMs,
+      reserveMs: LIFECYCLE_COMMAND_CLEANUP_RESERVE_MS,
     });
   } catch (error) {
     return { status: 1, error };
@@ -1500,9 +1536,7 @@ function runDsh(options, paths, args, command) {
     // removed the adapter files. DSH plugin removal itself only needs DSH_HOME.
     cwd: existsSync(paths.adapterRoot) ? paths.adapterRoot : paths.dshHome,
     env,
-    timeout: args.length === 1 && args[0] === "--version"
-      ? DSH_VERSION_TIMEOUT_MS
-      : DEFAULT_COMMAND_TIMEOUT_MS,
+    timeout,
   };
   if (typeof options.runDsh === "function") {
     try {

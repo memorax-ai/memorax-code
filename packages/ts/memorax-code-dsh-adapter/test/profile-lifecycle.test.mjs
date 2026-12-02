@@ -30,6 +30,171 @@ const npmCommand = process.platform === "win32"
   : ["npm"];
 
 const HEADLESS_BUNDLE_NAME = "@deepseek-ai/dsh-headless";
+const LIFECYCLE_DEADLINE_ENV = "MEMORAX_CODE_LIFECYCLE_DEADLINE_MS";
+
+test("DSH lifecycle deadline bounds lock acquisition and rejects expired or invalid budgets", async (t) => {
+  const { initialOptions, statePath } = await createReconciliationFixture(t);
+  const originalState = readFileSync(statePath, "utf8");
+  await withDshPluginLifecycleLock(initialOptions, async () => {
+    const started = Date.now();
+    await assert.rejects(withDshPluginLifecycleLock({
+      ...initialOptions, deadlineMs: started + 80,
+    }, () => assert.fail("the held DSH lock must not be entered")), (error) => {
+      assert.equal(error.code, "JSON_FILE_LOCK_TIMEOUT");
+      assert.equal(error.failure.stage, "lock");
+      assert.equal(error.failure.failureReason, "timeout");
+      return true;
+    });
+    assert.ok(Date.now() - started < 1500, "the lifecycle deadline must replace the 600-second lock wait");
+  });
+  for (const [deadlineMs, code] of [
+    [Date.now() - 1, "LIFECYCLE_DEADLINE_EXCEEDED"],
+    [Number.NaN, "LIFECYCLE_DEADLINE_INVALID"],
+  ]) {
+    await assert.rejects(withDshPluginLifecycleLock({ ...initialOptions, deadlineMs }, () => {
+      assert.fail("an invalid or exhausted deadline must not enter the lifecycle");
+    }), (error) => error.code === code && error.failure.stage === "lock");
+  }
+  assert.equal(readFileSync(statePath, "utf8"), originalState);
+  assert.equal(existsSync(`${statePath}.lock`), false);
+});
+
+test("DSH lifecycle rechecks its deadline after acquiring the lock and before each phase", async (t) => {
+  const { initialOptions, statePath } = await createReconciliationFixture(t);
+  let now = Date.now();
+  const deadlineMs = now + 1000;
+  t.mock.method(Date, "now", () => now);
+  const open = fs.openSync;
+  const observer = t.mock.method(fs, "openSync", (path, ...args) => {
+    const fd = open(path, ...args);
+    if (path === `${statePath}.lock`) now = deadlineMs;
+    return fd;
+  });
+  syncBuiltinESMExports();
+  t.after(() => { observer.mock.restore(); syncBuiltinESMExports(); });
+  const options = { ...initialOptions, deadlineMs };
+  await assert.rejects(withDshPluginLifecycleLock(options, () => assert.fail("late acquisition must not enter")), {
+    code: "LIFECYCLE_DEADLINE_EXCEEDED",
+  });
+  assert.equal(existsSync(`${statePath}.lock`), false);
+  observer.mock.restore();
+  syncBuiltinESMExports();
+  now = deadlineMs - 1000;
+  const originalState = readFileSync(statePath, "utf8");
+  await assert.rejects(withDshPluginLifecycleLock(options, (lifecycle) => {
+    now = deadlineMs;
+    return lifecycle.quiesce();
+  }), { code: "LIFECYCLE_DEADLINE_EXCEEDED" });
+  assert.equal(readFileSync(statePath, "utf8"), originalState);
+});
+
+test("DSH serial removal shares one deadline across packages and Profiles", async (t) => {
+  const { initialOptions, profilesRoot, statePath, priorState, installAdapter, removeAdapter } = await createReconciliationFixture(t);
+  for (const name of ["alpha", "zulu"]) {
+    writeProfile(profilesRoot, name);
+    installAdapter(name, priorState.runtimeBundleRoot);
+  }
+  const alphaPath = join(profilesRoot, "alpha", "package.json");
+  const alpha = JSON.parse(readFileSync(alphaPath, "utf8"));
+  alpha.dependencies["@memorax-code/dsh-adapter"] = "file:legacy";
+  alpha.dsh.profile.bundles.push("@memorax-code/dsh-adapter");
+  writeJson(alphaPath, alpha);
+  writeJson(statePath, { ...priorState, profiles: ["alpha", "web", "zulu"] });
+  let now = Date.now();
+  const deadlineMs = now + 1000;
+  t.mock.method(Date, "now", () => now);
+  const calls = [];
+  const report = await withDshPluginLifecycleLock({
+    ...initialOptions, deadlineMs, commandTimeoutMs: 2000,
+    runDsh(invocation) {
+      const name = invocation.args[2];
+      const packageName = invocation.args[4];
+      calls.push({ name, packageName, timeout: invocation.timeout });
+      removeAdapter(name, packageName);
+      now += 300;
+      return { status: 0 };
+    },
+  }, (lifecycle) => lifecycle.remove());
+  assert.equal(report.ok, false);
+  assert.deepEqual(calls, [
+    { name: "alpha", packageName: "@memorax-code/dsh-memorax-code", timeout: 750 },
+    { name: "alpha", packageName: "@memorax-code/dsh-adapter", timeout: 450 },
+    { name: "web", packageName: "@memorax-code/dsh-memorax-code", timeout: 150 },
+  ]);
+  assert.deepEqual(report.failedProfiles.map(({ name }) => name), ["zulu"]);
+  assert.equal(report.failure.systemCode, "ETIMEDOUT");
+  assert.equal(report.failure.failureReason, "timeout");
+  assert.deepEqual(JSON.parse(readFileSync(statePath, "utf8")).profiles, ["zulu"]);
+});
+
+for (const expiration of ["add", "rollback"]) {
+  test(`DSH ${expiration} exhaustion prevents later native mutation and retains disabled cleanup authority`, async (t) => {
+    const { root, initialOptions, profilesRoot, statePath, installAdapter, removeAdapter } = await createReconciliationFixture(t);
+    for (const name of ["alpha", "zulu"]) writeProfile(profilesRoot, name);
+    let now = Date.now();
+    const deadlineMs = now + 1000;
+    t.mock.method(Date, "now", () => now);
+    const calls = [];
+    const report = await withDshPluginLifecycleLock({
+      ...initialOptions, deadlineMs, commandTimeoutMs: 2000,
+      memoraxCodeCommand: join(root, "memorax-code-v2.mjs"),
+      runDsh(invocation) {
+        if (invocation.args[0] === "--version") return { status: 0, stdout: "0.1.0-rc.6\n" };
+        const [, , name, operation, spec] = invocation.args;
+        calls.push({ name, operation, timeout: invocation.timeout });
+        if (operation === "add" && name !== "zulu") installAdapter(name, spec.slice("file:".length));
+        if (operation === "remove") removeAdapter(name, spec);
+        now += expiration === "add" ? 400 : operation === "remove" ? 500 : 100;
+        return { status: name === "zulu" ? 1 : 0 };
+      },
+    }, (lifecycle) => lifecycle.ensureInstalled());
+    assert.equal(report.ok, false);
+    assert.equal(report.enabled, false);
+    assert.deepEqual(calls, expiration === "add" ? [
+      { name: "alpha", operation: "add", timeout: 750 },
+      { name: "web", operation: "add", timeout: 350 },
+    ] : [
+      { name: "alpha", operation: "add", timeout: 750 },
+      { name: "web", operation: "add", timeout: 650 },
+      { name: "zulu", operation: "add", timeout: 550 },
+      { name: "alpha", operation: "remove", timeout: 450 },
+    ]);
+    assert.equal(report.rollbackFailedProfiles.some(({ failure }) => failure.systemCode === "ETIMEDOUT"), true);
+    assert.equal(JSON.parse(readFileSync(statePath, "utf8")).enabled, false);
+    assert.equal(existsSync(`${statePath}.lock`), false);
+  });
+}
+
+test("DSH strips the lifecycle deadline only from its native child environment", async (t) => {
+  const { root, initialOptions, profilesRoot, statePath } = await createReconciliationFixture(t);
+  const previous = process.env[LIFECYCLE_DEADLINE_ENV];
+  const deadline = String(Date.now() + 10_000);
+  process.env[LIFECYCLE_DEADLINE_ENV] = deadline;
+  t.after(() => {
+    if (previous === undefined) delete process.env[LIFECYCLE_DEADLINE_ENV];
+    else process.env[LIFECYCLE_DEADLINE_ENV] = previous;
+  });
+  const command = join(root, "native-dsh.mjs");
+  const observedPath = join(root, "native-env.json");
+  const manifestPath = join(profilesRoot, "web", "package.json");
+  writeFileSync(command, `import { readFileSync, writeFileSync } from "node:fs";
+writeFileSync(${JSON.stringify(observedPath)}, JSON.stringify({ deadline: process.env.${LIFECYCLE_DEADLINE_ENV} ?? null }));
+const path = ${JSON.stringify(manifestPath)};
+const manifest = JSON.parse(readFileSync(path, "utf8"));
+delete manifest.dependencies["@memorax-code/dsh-memorax-code"];
+manifest.dsh.profile.bundles = manifest.dsh.profile.bundles.filter(name => name !== "@memorax-code/dsh-memorax-code");
+writeFileSync(path, JSON.stringify(manifest));\n`);
+  const env = { ...initialOptions.env, [LIFECYCLE_DEADLINE_ENV]: deadline };
+  const report = await withDshPluginLifecycleLock({
+    ...initialOptions, env, dshCommand: command, runDsh: undefined,
+    windowsCliResolution: undefined, commandTimeoutMs: 2000,
+  }, (lifecycle) => lifecycle.remove());
+  assert.equal(report.ok, true, JSON.stringify(report));
+  assert.deepEqual(JSON.parse(readFileSync(observedPath, "utf8")), { deadline: null });
+  assert.equal(env[LIFECYCLE_DEADLINE_ENV], deadline);
+  assert.equal(process.env[LIFECYCLE_DEADLINE_ENV], deadline);
+  assert.equal(existsSync(statePath), false);
+});
 
 test("DSH loads a safe runtime file list from the lifecycle module's own package", async t => {
   const root = mkdtempSync(join(tmpdir(), "dsh-manifest-"));

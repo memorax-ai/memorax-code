@@ -8,13 +8,14 @@ export type BackendServiceOptions = {
   host?: string;
   port?: number;
   timeoutMs?: number;
+  deadlineMs?: number;
   authToken?: string;
 };
 
 export type BackendServiceRuntime = {
   isProcessAlive?: (pid: number) => boolean;
-  terminateProcessTree?: (pid: number) => boolean;
-  probeProcessCommandLine?: (pid: number) => ProcessCommandLineProbeResult;
+  terminateProcessTree?: (pid: number, options?: { timeoutMs?: number }) => boolean;
+  probeProcessCommandLine?: (pid: number, options?: { timeoutMs?: number }) => ProcessCommandLineProbeResult;
   spawnProcess?: typeof spawn;
   fetch?: typeof fetch;
   platform?: NodeJS.Platform;

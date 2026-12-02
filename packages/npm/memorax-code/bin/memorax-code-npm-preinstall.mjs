@@ -20,7 +20,7 @@ const packageRoot = dirname(scriptDir);
 const memoraxCodeHome = nonBlankPath(process.env.MEMORAX_CODE_HOME) ?? join(homedir(), ".memorax-code");
 
 try {
-  const result = runNpmPreinstallPackageTransition({
+  const result = await runNpmPreinstallPackageTransition({
     memoraxCodeHome,
     memoraxCodeBin: join(scriptDir, "memorax-code.mjs"),
     packageVersion: packageVersion(packageRoot),

@@ -12,6 +12,12 @@ import {
 import {
   ensurePrivateDirectory,
 } from "../../../../memorax-code-adapter-common/src/runtime-record.mjs";
+import {
+  LIFECYCLE_DEADLINE_ENV,
+  LifecycleDeadlineError,
+  lifecycleTimeoutMs,
+  resolveLifecycleDeadline,
+} from "../../../../memorax-code-adapter-common/src/lifecycle-deadline.mjs";
 import { backendEnv, parseBooleanEnv } from "../../config/backend-env.js";
 import {
   isProcessAlive,
@@ -161,6 +167,55 @@ export async function startBackendService(
   options: BackendServiceOptions = {},
   runtime: BackendServiceRuntime = {},
 ): Promise<BackendServiceResult> {
+  const budget: BackendLifecycleBudget = { stage: "lifecycle" };
+  try {
+    budget.deadlineMs = resolveLifecycleDeadline(options);
+    serviceTimeout(options, budget, "lifecycle");
+    return await startBackendServiceWithinDeadline(options, runtime, budget);
+  } catch (error) {
+    if (!(error instanceof LifecycleDeadlineError)) throw error;
+    let cleanup: Pick<BackendServiceResult, "processState" | "cleanupErrorCode" | "cleanupSystemCode"> = {
+      processState: budget.state ? "unknown" : "not-started",
+    };
+    if (budget.spawned && budget.state) {
+      cleanup = await stopFailedBackendStart(budget.state.pid, options.timeoutMs ?? 5000, runtime, budget.deadlineMs);
+      if (cleanup.processState === "stopped") {
+        const failure = clearBackendServiceState(pidPath(options), budget.state, "start");
+        if (failure) cleanup = { ...cleanup, cleanupErrorCode: failure.errorCode, cleanupSystemCode: failure.systemCode };
+      }
+    }
+    return { ...deadlineFailure("start", error, budget), ...cleanup };
+  }
+}
+
+type BackendLifecycleBudget = {
+  deadlineMs?: number;
+  stage: string;
+  state?: BackendServiceState;
+  spawned?: boolean;
+};
+
+function serviceTimeout(options: BackendServiceOptions, budget: BackendLifecycleBudget, stage: string): number {
+  budget.stage = stage;
+  return lifecycleTimeoutMs(options.timeoutMs ?? 5000, { deadlineMs: budget.deadlineMs });
+}
+
+function deadlineFailure(action: string, error: LifecycleDeadlineError, budget: BackendLifecycleBudget): BackendServiceResult {
+  return {
+    ok: false,
+    action,
+    error: error.message,
+    ...backendServiceFailureFields(error, error.code, budget.stage),
+    ...(error.code === "LIFECYCLE_DEADLINE_EXCEEDED" ? { failureReason: "deadline" as const } : {}),
+    ...(budget.state ? { state: budget.state } : {}),
+  };
+}
+
+async function startBackendServiceWithinDeadline(
+  options: BackendServiceOptions,
+  runtime: BackendServiceRuntime,
+  budget: BackendLifecycleBudget,
+): Promise<BackendServiceResult> {
   let endpoint: BackendServiceEndpoint;
   try {
     endpoint = backendServiceEndpoint(options);
@@ -176,6 +231,7 @@ export async function startBackendService(
   let existing: BackendServiceState | undefined;
   try {
     existing = readBackendServiceState(options);
+    budget.state = existing;
   } catch (error) {
     return {
       ...runtimeRecordServiceFailure("start", error),
@@ -195,9 +251,10 @@ export async function startBackendService(
   if (existing && processAlive(existing.pid)) {
     const ownership = await readBackendOwnership(
       existing,
-      options.timeoutMs ?? 5000,
+      serviceTimeout(options, budget, "verify_ownership"),
       backendServiceHome(options),
       runtime,
+      budget.deadlineMs,
     );
     if (canReportRunning(ownership)) {
       return { ok: true, action: "start", alreadyRunning: true, state: existing };
@@ -240,10 +297,18 @@ export async function startBackendService(
   const instanceId = randomBytes(24).toString("base64url");
   let child: ChildProcess;
   try {
+    serviceTimeout(options, budget, "spawn");
+  } catch (error) {
+    closeSync(outFd);
+    closeSync(errFd);
+    throw error;
+  }
+  try {
     const env = { ...process.env };
     delete env.MEMORAX_CODE_HOOK_RECOVERY_CLIENT;
     delete env.MEMORAX_CODE_DSH_ADAPTER_RECOVERY;
     delete env.MEMORAX_CODE_DSH_ADAPTER_EXPECTED_REVISION;
+    delete env[LIFECYCLE_DEADLINE_ENV];
     child = (runtime.spawnProcess ?? spawn)(
       process.execPath,
       [serverPath, "--memorax-code-backend-instance", instanceId],
@@ -301,6 +366,8 @@ export async function startBackendService(
     logPath: logs,
     startedAt: new Date().toISOString(),
   };
+  budget.state = state;
+  budget.spawned = true;
   const durabilityWarnings: BackendRuntimeRecordWarning[] = [];
   try {
     const written = writeBackendServiceStateAtPath(
@@ -312,7 +379,7 @@ export async function startBackendService(
     const warning = runtimeRecordDurabilityWarning("pid", written);
     if (warning) durabilityWarnings.push(warning);
   } catch (error) {
-    const cleanup = await stopFailedBackendStart(state.pid, options.timeoutMs ?? 5000, runtime);
+    const cleanup = await stopFailedBackendStart(state.pid, options.timeoutMs ?? 5000, runtime, budget.deadlineMs);
     return {
       ok: false,
       action: "start",
@@ -325,7 +392,7 @@ export async function startBackendService(
 
   const healthy = await waitForHealth(
     url,
-    options.timeoutMs ?? 5000,
+    serviceTimeout(options, budget, "health"),
     instanceId,
     backendServiceHome(options),
     runtime,
@@ -335,7 +402,7 @@ export async function startBackendService(
     // A known exited child must not authorize a signal to its potentially reused PID.
     const processCleanup = healthy.processExited
       ? { processState: "stopped" as const }
-      : await stopFailedBackendStart(state.pid, options.timeoutMs ?? 5000, runtime);
+      : await stopFailedBackendStart(state.pid, options.timeoutMs ?? 5000, runtime, budget.deadlineMs);
     const failure: BackendServiceResult = {
       ok: false,
       action: "start",
@@ -380,7 +447,7 @@ export async function startBackendService(
     );
     if (connectionWarning) durabilityWarnings.push(connectionWarning);
   } catch (error) {
-    const processCleanup = await stopFailedBackendStart(state.pid, options.timeoutMs ?? 5000, runtime);
+    const processCleanup = await stopFailedBackendStart(state.pid, options.timeoutMs ?? 5000, runtime, budget.deadlineMs);
     const persistenceError = `failed to persist Backend ${persistenceStage === "persist_token" ? "token record" : "connection authority"}: ${error instanceof Error ? error.message : String(error)}`;
     const failure: BackendServiceResult = {
       ok: false,
@@ -409,10 +476,13 @@ async function stopFailedBackendStart(
   pid: number,
   timeoutMs: number,
   runtime: BackendServiceRuntime,
+  deadlineMs?: number,
 ): Promise<Pick<BackendServiceResult, "processState" | "cleanupErrorCode" | "cleanupSystemCode">> {
   let terminated: boolean;
   try {
-    terminated = (runtime.terminateProcessTree ?? terminateProcessTree)(pid);
+    terminated = (runtime.terminateProcessTree ?? terminateProcessTree)(pid, {
+      timeoutMs: deadlineMs === undefined ? undefined : Math.max(0, deadlineMs - Date.now()),
+    });
   } catch (error) {
     const systemCode = backendServiceSystemCode(error);
     return {
@@ -427,7 +497,7 @@ async function stopFailedBackendStart(
   if (!terminated && processAlive(pid)) {
     return { processState: "unknown", cleanupErrorCode: "BACKEND_TERMINATE_FAILED" };
   }
-  await waitUntilStopped(pid, timeoutMs, processAlive);
+  await waitUntilStopped(pid, deadlineMs === undefined ? timeoutMs : Math.max(0, Math.min(timeoutMs, deadlineMs - Date.now())), processAlive);
   return processAlive(pid)
     ? { processState: "running", cleanupErrorCode: "BACKEND_STOP_TIMEOUT" }
     : { processState: "stopped" };
@@ -481,10 +551,27 @@ export async function stopBackendService(
   options: BackendServiceOptions = {},
   runtime: BackendServiceRuntime = {},
 ): Promise<BackendServiceResult> {
+  const budget: BackendLifecycleBudget = { stage: "lifecycle" };
+  try {
+    budget.deadlineMs = resolveLifecycleDeadline(options);
+    serviceTimeout(options, budget, "lifecycle");
+    return await stopBackendServiceWithinDeadline(options, runtime, budget);
+  } catch (error) {
+    if (!(error instanceof LifecycleDeadlineError)) throw error;
+    return deadlineFailure("stop", error, budget);
+  }
+}
+
+async function stopBackendServiceWithinDeadline(
+  options: BackendServiceOptions,
+  runtime: BackendServiceRuntime,
+  budget: BackendLifecycleBudget,
+): Promise<BackendServiceResult> {
   const processAlive = runtime.isProcessAlive ?? isProcessAlive;
   let state: BackendServiceState | undefined;
   try {
     state = readBackendServiceState(options);
+    budget.state = state;
   } catch (error) {
     return {
       ...runtimeRecordServiceFailure("stop", error),
@@ -493,7 +580,6 @@ export async function stopBackendService(
   }
   if (!state) return { ok: true, action: "stop", alreadyRunning: false };
   if (processAlive(state.pid)) {
-    const timeoutMs = options.timeoutMs ?? 5000;
     const windowsInstanceId = (runtime.platform ?? process.platform) === "win32"
       ? state.instanceId
       : undefined;
@@ -503,8 +589,9 @@ export async function stopBackendService(
           pid: state.pid,
           instanceId: windowsInstanceId,
         });
-        await waitUntilStopped(state.pid, timeoutMs, processAlive);
-      } catch {
+        await waitUntilStopped(state.pid, serviceTimeout(options, budget, "wait_stopped"), processAlive);
+      } catch (error) {
+        if (error instanceof LifecycleDeadlineError) throw error;
         // A verified process may still be force-stopped below when the private
         // request file cannot be written.
       } finally {
@@ -514,9 +601,10 @@ export async function stopBackendService(
     if (processAlive(state.pid)) {
       const ownership = await readBackendOwnership(
         state,
-        timeoutMs,
+        serviceTimeout(options, budget, "verify_ownership"),
         backendServiceHome(options),
         runtime,
+        budget.deadlineMs,
       );
       if (processAlive(state.pid)) {
         if (!canForceStop(ownership)) {
@@ -533,8 +621,11 @@ export async function stopBackendService(
           };
         }
         let terminated: boolean;
+        const terminationTimeoutMs = serviceTimeout(options, budget, "terminate");
         try {
-          terminated = (runtime.terminateProcessTree ?? terminateProcessTree)(state.pid);
+          terminated = (runtime.terminateProcessTree ?? terminateProcessTree)(state.pid, {
+            timeoutMs: budget.deadlineMs === undefined ? undefined : terminationTimeoutMs,
+          });
         } catch (error) {
           return {
             ok: false,
@@ -553,7 +644,7 @@ export async function stopBackendService(
             ...backendServiceFailureFields(undefined, "BACKEND_TERMINATE_FAILED", "terminate"),
           };
         }
-        await waitUntilStopped(state.pid, timeoutMs, processAlive);
+        await waitUntilStopped(state.pid, serviceTimeout(options, budget, "wait_stopped"), processAlive);
         if (processAlive(state.pid)) {
           return {
             ok: false,
@@ -689,6 +780,7 @@ async function readBackendOwnership(
   timeoutMs: number,
   expectedSessionHome: string,
   runtime: BackendServiceRuntime,
+  deadlineMs?: number,
 ): Promise<BackendOwnershipEvidence> {
   if (!isTrustedServiceState(state)) return { status: "invalid_state" };
   let health: BackendHealthEvidence = "inconclusive";
@@ -721,11 +813,10 @@ async function readBackendOwnership(
   }
   // Read the process marker after the bounded health probe so PID reuse while
   // awaiting health cannot authorize the following synchronous taskkill path.
+  const processTimeoutMs = lifecycleTimeoutMs(Infinity, { deadlineMs });
   const probe = runtime.probeProcessCommandLine
-    ? runtime.probeProcessCommandLine(state.pid)
-    : runtime.platform
-      ? probeProcessCommandLine(state.pid, { platform: runtime.platform })
-      : probeProcessCommandLine(state.pid);
+    ? runtime.probeProcessCommandLine(state.pid, { timeoutMs: processTimeoutMs })
+    : probeProcessCommandLine(state.pid, { platform: runtime.platform, timeoutMs: processTimeoutMs });
   let processEvidence: BackendProcessEvidence;
   if (probe.status === "ok") {
     processEvidence = managedServiceCommandLine(probe.commandLine, state.instanceId)
@@ -905,7 +996,7 @@ async function waitUntilStopped(
   const started = Date.now();
   while (Date.now() - started < timeoutMs) {
     if (!processAlive(pid)) return;
-    await sleep(100);
+    await sleep(Math.min(100, Math.max(0, timeoutMs - (Date.now() - started))));
   }
 }
 
