@@ -113,6 +113,7 @@ function dshAdapterOptions(context: AdapterLifecycleContext): Record<string, unk
   const { argv, serviceOptions } = context;
   return {
     memoraxCodeHome: backendServiceHome(serviceOptions),
+    deadlineMs: serviceOptions.deadlineMs,
     ...(argValue(argv, "--dsh-home") ? { dshHome: argValue(argv, "--dsh-home") } : {}),
     ...(argValue(argv, "--dsh-command") ? { dshCommand: argValue(argv, "--dsh-command") } : {}),
     ...(argValue(argv, "--dsh-desktop-command")

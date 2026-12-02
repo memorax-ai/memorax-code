@@ -295,34 +295,62 @@ Fresh or stopped installations without retained DSH state remain stopped.
 Direct npm installation does not run foreground setup. Do not edit these
 runtime records by hand.
 
-Postinstall retries a recoverable start or status failure once. Manual and
-automatic update commands also share an installation lock and can attempt
-restoration after their own npm child exits unsuccessfully. Service recovery
-does not turn a failed package update into success. If npm left a different
-installed version, the automatic retry deadline uses that version instead of
-assuming that package files were rolled back.
+Postinstall retries a recoverable start or status failure once. A failed start
+is retried only after its transient process tree is confirmed stopped; a failed
+status check does not repeat a successful start. Each retirement or restoration
+command shares its absolute deadline across lifecycle locks, Backend waits,
+and native DSH commands. The deadline is not inherited by the long-running Backend or
+native DSH process.
+
+Manual and automatic update commands share an installation lock. After their
+own npm child exits unsuccessfully, they can recover their matching `retiring`
+or `retired` transition only when the installed package supports recovery and
+every started retirement or restoration call has a validated termination
+result. A prior successful stop does not authorize recovery after an
+unconfirmed start. These control results are separate from diagnostics. Missing
+or invalid results leave the transition in place for explicit recovery.
+Service recovery does not turn a failed package update into success. Recovery
+uses the package actually left on disk after npm exits, including after rollback.
 
 Automatic restoration requires permission for that exact transition, stored in
 `runtime/install/package-recovery.json`. Ordinary stop, restart and uninstall
 revoke it under the lifecycle lock. An update observes that revision before
 retirement, so its retirement and restoration respect an intervening user stop.
+When completing an interrupted retirement, it accepts only that observed
+revision or permission already granted to the same transition. Only a successful
+Backend-locked stop grants permission; the npm wrapper cannot grant it.
 An older installed package without the recovery protocol is not automatically
 started by the new updater after a rollback.
 
 Manual and automatic update commands reject a pre-existing transition before
-invoking npm, including when there is no Backend PID. They do not infer that an
-old installation exited from the record's age. Update failures and recovery
-outcomes use the shared [default diagnostic storage](#default-searchadd-diagnostics),
-without requiring Debug. Recovery summaries link the original diagnostic IDs;
-these records are never lifecycle authority.
+invoking npm, including when there is no Backend PID. Ordinary npm preinstall
+also rejects a pending transition, and unattended postinstall accepts only
+`retired`, never `retiring`. Record age and an unused update lock do not prove
+that an earlier installation exited. Update failures and recovery outcomes use
+the shared [default diagnostic storage](#default-searchadd-diagnostics), without
+requiring Debug. Recovery summaries link the original diagnostic IDs; these
+records are never lifecycle authority.
 
-After a failed restoration, `memorax-code update --recover [--home DIR]` resumes
-the installed package's start and status checks under the same transition lock.
-It accepts only a valid retired record and consumes it only after verification.
-Automatic restoration has a 15-minute freshness limit; explicit recovery also
-accepts older records, but rejects future timestamps. It leaves setup completion
-to `memorax-code setup`. See [package-transition recovery](troubleshooting.md#npm-package-transition-fails)
-for prerequisites and recovery steps.
+After confirming that the original installation and native DSH commands have
+exited, `memorax-code update --recover [--home DIR]` accepts a valid `retiring`
+or `retired` record. Under the transition lock, it completes retirement when
+needed, checks that Backend PID authority is gone, publishes `retired`, then
+starts and verifies the installed package before consuming the record.
+Automatic recovery has a 15-minute freshness limit; explicit recovery also
+accepts older records. Both reject malformed, unsupported, or future-dated
+records. If publishing `retired` succeeds but crash durability cannot be
+confirmed, recovery stops and retains the visible `retired` record rather than
+rewriting it as `retiring`.
+
+For an installed version at or below 0.1.25 that cannot recover `retiring`, the
+new package provides the explicit, one-installation override
+`MEMORAX_CODE_RECOVER_RETIRING=1`. It accepts only a valid, non-future `retiring`
+record and preserves its transition identity. It rejects `absent` or `retired`
+state instead of proceeding with an ordinary installation. Automatic updates
+do not enable this override. See
+[package-transition recovery](troubleshooting.md#npm-package-transition-fails)
+for prerequisites and commands. Recovery leaves setup completion to
+`memorax-code setup`.
 
 ## DeepSeek Harness integration paths
 

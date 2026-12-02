@@ -1,12 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
-import { readPackageRecoveryRevision } from "./memorax-code-adapter-common/src/package-recovery.mjs";
+import { assertPackageRecoveryRevision, readPackageRecoveryRevision } from "./memorax-code-adapter-common/src/package-recovery.mjs";
 import { spawn } from "node:child_process";
 import { LIFECYCLE_DEADLINE_ENV, lifecycleTimeoutMs, resolveLifecycleDeadline } from "./memorax-code-adapter-common/src/lifecycle-deadline.mjs";
 import { existsSync, unlinkSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve, win32 } from "node:path";
-import { reportUpdateFailure, updateFailure } from "./update-diagnostics.mjs";
+import { relayTransitionControl, reportUpdateFailure, updateFailure } from "./update-diagnostics.mjs";
 import { withJsonFileLock, withJsonFileLockAsync } from "./memorax-code-adapter-common/src/config-utils.mjs";
 import {
   nonBlankPath,
@@ -138,6 +138,22 @@ async function preinstallPackageTransition(options, context) {
   const memoraxCodeHome = resolve(nonBlankPath(options.memoraxCodeHome) ?? defaultMemoraxCodeHome());
   const memoraxCodeBin = requiredString(options.memoraxCodeBin, "memoraxCodeBin");
   const packageVersion = requiredString(options.packageVersion, "packageVersion");
+  if ((options.env ?? process.env).MEMORAX_CODE_RECOVER_RETIRING === "1") {
+    context.stage = "transition_lock";
+    return await withJsonFileLockAsync(packageTransitionPath(memoraxCodeHome), async () => {
+      context.stage = "transition_read";
+      const current = requireValidTransition(memoraxCodeHome);
+      if (current.record.state !== "retiring") throw packageTransitionStateError(current, packageTransitionPath(memoraxCodeHome));
+      assertTransitionTime(current.record, options, true);
+      context.stage = "recovery_authority";
+      const stopRevision = readPackageRecoveryRevision(memoraxCodeHome);
+      const retired = await finishRetirement({ ...options, memoraxCodeHome, memoraxCodeBin }, context, current.record, {
+        transitionId: current.record.transitionId, stopRevision,
+      });
+      context.stage = "transition_lock";
+      return { disposition: "retired", transition: retired };
+    });
+  }
   context.stage = "recovery_authority";
   const stopRevision = nonEmptyString((options.env ?? process.env).MEMORAX_CODE_PACKAGE_STOP_REVISION)
     ?? readPackageRecoveryRevision(memoraxCodeHome);
@@ -181,7 +197,7 @@ async function preinstallPackageTransition(options, context) {
 
   if (!shouldStop) return { disposition: "noop" };
   context.stage = "retire";
-  const stopped = await runLifecycleCommand({
+  const stopped = await runTransitionLifecycleCommand({
     ...options,
     memoraxCodeHome,
     memoraxCodeBin,
@@ -190,7 +206,7 @@ async function preinstallPackageTransition(options, context) {
       MEMORAX_CODE_PACKAGE_TRANSITION_ID: transition?.transitionId ?? "",
       MEMORAX_CODE_PACKAGE_STOP_REVISION: stopRevision },
     label: "memorax-code stop",
-  });
+  }, transition?.transitionId, "install.retire");
   if (existsSync(pidPath)) {
     throw transitionError(
       "PACKAGE_TRANSITION_PID_REMAINS",
@@ -209,6 +225,7 @@ async function preinstallPackageTransition(options, context) {
       throw transitionError("PACKAGE_TRANSITION_REPLACED", "package transition changed while the Backend was being retired");
     }
     const record = { ...current.record, state: "retired", retiredAt: nowIso(options) };
+    if (Date.parse(record.retiredAt) < Date.parse(record.startedAt)) throw transitionError("PACKAGE_TRANSITION_STALE", "package transition timestamp is in the future");
     context.stage = "transition_write";
     const write = writePrivateJsonRecord(transitionPath, record, {
       durableBoundary: memoraxCodeHome,
@@ -253,21 +270,32 @@ async function postinstallPackageTransition(options, context) {
     if (reloaded.status !== "valid") {
       throw new PackageTransitionRecordError(reloaded, transitionPath);
     }
-    const current = reloaded;
+    let current = reloaded;
     if (options.expectedTransitionId && current.record.transitionId !== options.expectedTransitionId) {
       throw transitionError("PACKAGE_TRANSITION_REPLACED", "package transition belongs to another update");
     }
-    if (current.record.state !== "retired") {
-      throw transitionError("PACKAGE_TRANSITION_NOT_RETIRED", "package transition is still retiring");
+    if (current.record.state === "retiring") {
+      if (options.recover !== true && options.recoverRetiring !== true) {
+        throw transitionError("PACKAGE_TRANSITION_NOT_RETIRED", "package transition is still retiring");
+      }
+      assertTransitionTime(current.record, options, options.recover === true);
+      let stopRevision = "";
+      const transitionId = options.recover === true ? "" : current.record.transitionId;
+      if (options.recover !== true) {
+        context.stage = "recovery_authority";
+        const observed = readPackageRecoveryRevision(memoraxCodeHome);
+        stopRevision = observed === "permit:" + current.record.transitionId ? observed : options.stopRevision;
+        assertPackageRecoveryRevision(memoraxCodeHome, stopRevision);
+      }
+      current = { status: "valid", record: await finishRetirement({ ...options, memoraxCodeHome, memoraxCodeBin }, context, current.record, {
+        transitionId, stopRevision,
+      }) };
     }
-    const ageMs = nowMs(options) - Date.parse(current.record.retiredAt);
-    // Unattended restoration expires; explicit recovery renews the user's
-    // intent to start the installed package without rewriting the old record.
-    if (ageMs < 0 || (ageMs > PACKAGE_TRANSITION_FRESHNESS_MS && options.recover !== true)) {
-      throw transitionError("PACKAGE_TRANSITION_STALE", "retired package transition is stale");
-    }
+    assertTransitionTime(current.record, options, options.recover === true);
 
-    const startEnv = { ...options.env, MEMORAX_CODE_PACKAGE_REPLACEMENT: "1",
+    const lifecycleEnv = { ...process.env, ...options.env };
+    delete lifecycleEnv.MEMORAX_CODE_RECOVER_RETIRING;
+    const startEnv = { ...lifecycleEnv, MEMORAX_CODE_PACKAGE_REPLACEMENT: "1",
       // Explicit recovery renews user intent and also supports legacy records.
       MEMORAX_CODE_PACKAGE_TRANSITION_ID: options.recover === true ? "" : current.record.transitionId };
     const attempts = options.retryRestore === true ? 2 : 1;
@@ -275,12 +303,12 @@ async function postinstallPackageTransition(options, context) {
       context.stage = command === "start" ? "restore" : "verify";
       for (let attempt = 1; ; attempt += 1) {
         try {
-          await runLifecycleCommand({
+          await runTransitionLifecycleCommand({
             ...options, memoraxCodeHome, memoraxCodeBin,
             args: [command, "--home", memoraxCodeHome, "--json"],
-            env: command === "start" ? startEnv : { ...options.env, MEMORAX_CODE_PACKAGE_TRANSITION_ID: "" },
+            env: command === "start" ? startEnv : { ...lifecycleEnv, MEMORAX_CODE_PACKAGE_TRANSITION_ID: "" },
             label: `memorax-code ${command}`,
-          });
+          }, current.record.transitionId, command === "start" ? "install.restore" : undefined);
           break;
         } catch (error) {
           const failure = updateFailure(error, "PACKAGE_TRANSITION_FAILED", context.stage);
@@ -320,6 +348,71 @@ async function postinstallPackageTransition(options, context) {
     context.stage = "transition_lock";
     return { disposition: "restored", transitionId: current.record.transitionId };
   });
+}
+
+function assertTransitionTime(record, options, allowStale) {
+  const timestamp = Date.parse(record.state === "retired" ? record.retiredAt : record.startedAt);
+  const now = nowMs(options);
+  const ageMs = now - timestamp;
+  if (Date.parse(record.startedAt) > now || ageMs < 0 || (!allowStale && ageMs > PACKAGE_TRANSITION_FRESHNESS_MS)) {
+    throw transitionError("PACKAGE_TRANSITION_STALE", "package transition is outside its recovery window");
+  }
+}
+
+// Callers hold the transition lock throughout retirement and publication. The
+// Backend lifecycle command alone owns revision checks and permit issuance.
+async function finishRetirement(options, context, record, { transitionId, stopRevision }) {
+  context.stage = "retire";
+  const stopped = await runTransitionLifecycleCommand({
+    ...options,
+    args: ["stop", "--home", options.memoraxCodeHome, "--clients", "none", "--json"],
+    env: { ...options.env, MEMORAX_CODE_PACKAGE_REPLACEMENT: "1",
+      MEMORAX_CODE_PACKAGE_TRANSITION_ID: transitionId, MEMORAX_CODE_PACKAGE_STOP_REVISION: stopRevision },
+    label: "memorax-code stop",
+  }, record.transitionId, "install.retire");
+  if (existsSync(backendPidPath(options.memoraxCodeHome))) {
+    throw transitionError("PACKAGE_TRANSITION_PID_REMAINS", "managed Backend PID authority remains after stop", stopped.result);
+  }
+  context.stage = "transition_read";
+  const current = requireValidTransition(options.memoraxCodeHome);
+  if (current.record.state !== "retiring" || current.record.transitionId !== record.transitionId) {
+    throw transitionError("PACKAGE_TRANSITION_REPLACED", "package transition changed during retirement");
+  }
+  const retired = { ...current.record, state: "retired", retiredAt: nowIso(options) };
+  if (Date.parse(retired.retiredAt) < Date.parse(retired.startedAt)) {
+    throw transitionError("PACKAGE_TRANSITION_STALE", "package transition timestamp is in the future");
+  }
+  context.stage = "transition_write";
+  const written = writePrivateJsonRecord(packageTransitionPath(options.memoraxCodeHome), retired, {
+    durableBoundary: options.memoraxCodeHome,
+    ...(options.syncDirectory ? { syncDirectory: options.syncDirectory } : {}),
+  });
+  if (written.durability !== "confirmed") {
+    throw transitionError("PACKAGE_TRANSITION_DURABILITY_UNCERTAIN", "durable persistence of the retired package transition could not be confirmed", { error: { code: written.durabilityErrorCode } });
+  }
+  return retired;
+}
+
+async function runTransitionLifecycleCommand(options, transitionId, operation) {
+  const env = { ...process.env, ...options.env };
+  const supervised = env.MEMORAX_CODE_PACKAGE_UPDATE_PARENT === "1"
+    || env.MEMORAX_CODE_UPDATE_DIAGNOSTIC_PATH !== undefined || env.MEMORAX_CODE_UPDATE_DIAGNOSTIC_NONCE !== undefined;
+  if (!operation || !transitionId || !supervised) return await runLifecycleCommand(options);
+  const invocation = { transitionId, operation, invocationId: randomUUID() };
+  if (!relayTransitionControl({ ...invocation, phase: "started" }, env)) {
+    throw transitionError("PACKAGE_TRANSITION_CONTROL_UNAVAILABLE", "lifecycle invocation could not be recorded");
+  }
+  let terminated = false;
+  try {
+    const outcome = await runLifecycleCommand({ ...options, confirmSuccessfulStart: true });
+    terminated = outcome.result.processTreeTerminated === true;
+    return outcome;
+  } catch (error) {
+    terminated = error.command?.processTreeTerminated === true;
+    throw error;
+  } finally {
+    relayTransitionControl({ ...invocation, phase: "ended", processTreeTerminated: terminated }, env);
+  }
 }
 
 function requireValidTransition(memoraxCodeHome) {
@@ -378,6 +471,7 @@ function readBackendPidState(path) {
 export async function runLifecycleCommand(options) {
   const timeoutMs = positiveInteger(options.commandTimeoutMs, PACKAGE_TRANSITION_COMMAND_TIMEOUT_MS);
   const env = { ...process.env, ...options.env, MEMORAX_CODE_HOME: options.memoraxCodeHome };
+  if (options.args[0] !== "stop") delete env.MEMORAX_CODE_RECOVER_RETIRING;
   const startedAt = Date.now();
   // Leave ten seconds before the production hard limit for inner shutdown and
   // lock release. Small injected budgets retain the same strict ordering.
@@ -445,7 +539,7 @@ export async function runLifecycleCommand(options) {
   }
   const timer = setTimeout(() => abort(Object.assign(new Error("lifecycle command timed out"), {
     code: "ETIMEDOUT",
-  })), Math.max(1, startedAt + timeoutMs - Date.now()));
+  })), Math.max(1, Math.min(startedAt + timeoutMs, deadlineMs + reserveMs) - Date.now()));
   const command = options.args[0];
   let confirmation;
   const confirm = async () => {
@@ -454,7 +548,8 @@ export async function runLifecycleCommand(options) {
   };
   try {
     await Promise.race([exit, aborted]);
-    if (command === "stop" || result.error || result.signal || result.status !== 0) {
+    if ((platform !== "win32" && (command === "stop" || (command === "start" && options.confirmSuccessfulStart === true)))
+      || result.error || result.signal || result.status !== 0) {
       await confirm();
     }
     // Descendants may hold inherited pipes after their parent exits. Never let
@@ -478,7 +573,7 @@ export async function runLifecycleCommand(options) {
         failure = transitionError("PACKAGE_TRANSITION_COMMAND_NOT_OK", `${options.label} did not report ok=true`, result);
       }
     }
-    if (failure && (command === "start" || result.error)) await confirm();
+    if (failure && (platform === "win32" || command === "start" || result.error)) await confirm();
     if (confirmation?.terminated === false) {
       throw failure ?? transitionError("PACKAGE_TRANSITION_COMMAND_FAILED", `${options.label} process tree termination could not be confirmed`, {
         ...result, ...(confirmation.error ? { error: confirmation.error } : {}),

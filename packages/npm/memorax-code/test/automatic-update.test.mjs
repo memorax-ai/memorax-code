@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
-import { cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { spawn, spawnSync } from "node:child_process";
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+import { appendFile, cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -7,6 +10,118 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { stageAdapterCommon } from "./support/stage-package-fixture.mjs";
 
 const packageRoot = dirname(dirname(fileURLToPath(import.meta.url)));
+
+test("transition recovery requires every invocation's independent versioned control proof", async (t) => {
+  const { diagnostics } = await fixture(t);
+  const transitionId = "123e4567-e89b-42d3-a456-426614174000";
+  const retire = { transitionId, operation: "install.retire", invocationId: "123e4567-e89b-42d3-a456-426614174001" };
+  const restore = { transitionId, operation: "install.restore", invocationId: "123e4567-e89b-42d3-a456-426614174002" };
+  const started = (call) => ({ ...call, phase: "started" });
+  const ended = (call, processTreeTerminated = true) => ({ ...call, phase: "ended", processTreeTerminated });
+  for (const [name, records, confirmed] of [
+    ["retire before postinstall", [started(retire), ended(retire)], true],
+    ["retire and restore", [started(retire), ended(retire), started(restore), ended(restore)], true],
+    ["no control", [], false],
+    ["restore only", [started(restore), ended(restore)], false],
+    ["missing retire end", [started(retire)], false],
+    ["unconfirmed retire", [started(retire), ended(retire, false)], false],
+    ["killed restore owner", [started(retire), ended(retire), started(restore)], false],
+    ["unconfirmed restore", [started(retire), ended(retire), started(restore), ended(restore, false)], false],
+    ["orphan end", [ended(retire)], false],
+    ["duplicate start", [started(retire), started(retire), ended(retire)], false],
+    ["duplicate end", [started(retire), ended(retire), ended(retire)], false],
+    ["wrong operation", [started(retire), { ...ended(retire), operation: "install.restore" }], false],
+    ["wrong invocation", [started(retire), ended(restore)], false],
+    ["future protocol", [started(retire), { ...ended(retire), version: 2 }], false],
+    ["wrong nonce", [started(retire), { ...ended(retire), nonce: "0".repeat(64) }], false],
+    ["wrong transition", [started(retire), { ...ended(retire), transitionId: restore.invocationId }], false],
+    ["unknown field", [started(retire), { ...ended(retire), extra: true }], false],
+    ["missing nonce", [started(retire), { ...ended(retire), nonce: undefined }], false],
+    ["diagnostic cannot grant proof", [{ type: "memorax-code-diagnostic", kind: undefined, processTreeTerminated: true }], false],
+    ["malformed tail", [started(retire), ended(retire), "{"], false],
+  ]) {
+    await t.test(name, async () => {
+      const outcome = await diagnostics.runUpdateInstallWithDiagnostics(async (env) => {
+        for (const [key, value] of [["nonce", env.MEMORAX_CODE_UPDATE_DIAGNOSTIC_NONCE], ["transitionId", transitionId], ["invocationId", retire.invocationId]]) {
+          assert.equal(diagnostics.relayTransitionControl({ ...started(retire), [key]: [value] }, env), false);
+          assert.equal(diagnostics.relayTransitionControl({ ...started(retire), [key]: { value } }, env), false);
+        }
+        const messages = records.map((record) => typeof record === "string" ? record : JSON.stringify({
+          kind: "transition_control", version: 1, nonce: env.MEMORAX_CODE_UPDATE_DIAGNOSTIC_NONCE, ...record,
+        }));
+        await appendFile(env.MEMORAX_CODE_UPDATE_DIAGNOSTIC_PATH, messages.join("\n") + "\n");
+        return { exitCode: 23 };
+      }, { MEMORAX_CODE_PACKAGE_TRANSITION_ID: transitionId });
+      assert.deepEqual(outcome.transitionControl, { transitionId, confirmed });
+      assert.equal(outcome.failure.code, "UPDATE_INSTALL_FAILED");
+      assert.equal(outcome.failure.commandExitCode, 23);
+      assert.equal(JSON.stringify(outcome.failure).includes("processTreeTerminated"), false);
+    });
+  }
+});
+
+test("sealing the install relay rejects a surviving hook's next invocation", async (t) => {
+  const { diagnostics, root } = await fixture(t);
+  const transitionId = "123e4567-e89b-42d3-a456-426614174000";
+  let hookEnv;
+  const first = { transitionId, operation: "install.retire", invocationId: "123e4567-e89b-42d3-a456-426614174001" };
+  const lateWriter = join(root, "late-control-writer.mjs");
+  await writeFile(lateWriter, [
+    'import { relayTransitionControl } from "./lib/update-diagnostics.mjs";',
+    `console.log(relayTransitionControl(${JSON.stringify({ ...first, operation: "install.restore", invocationId: "123e4567-e89b-42d3-a456-426614174002", phase: "started" })}));`,
+  ].join("\n"));
+  const unlink = fs.unlinkSync;
+  let duringSeal;
+  let outcome;
+  try {
+    fs.unlinkSync = (path) => {
+      unlink(path);
+      if (path === hookEnv?.MEMORAX_CODE_UPDATE_DIAGNOSTIC_PATH) {
+        // The parent still holds the relay lock and has not read its snapshot
+        // or removed the directory. A hook cannot admit a new start now.
+        duringSeal = spawnSync(process.execPath, [lateWriter], { env: hookEnv, encoding: "utf8" });
+      }
+    };
+    syncBuiltinESMExports();
+    outcome = await diagnostics.runUpdateInstallWithDiagnostics(async (env) => {
+      hookEnv = env;
+      assert.equal(diagnostics.relayTransitionControl({ ...first, phase: "started" }, env), true);
+      assert.equal(diagnostics.relayTransitionControl({ ...first, phase: "ended", processTreeTerminated: true }, env), true);
+      return { exitCode: 23 };
+    }, { ...process.env, MEMORAX_CODE_PACKAGE_TRANSITION_ID: transitionId });
+  } finally { fs.unlinkSync = unlink; syncBuiltinESMExports(); }
+  assert.equal(outcome.transitionControl.confirmed, true);
+  assert.equal(duringSeal.status, 0, duringSeal.stderr);
+  assert.equal(duringSeal.stdout.trim(), "false");
+  assert.equal(diagnostics.relayTransitionControl({ ...first, operation: "install.restore",
+    invocationId: "123e4567-e89b-42d3-a456-426614174002", phase: "started" }, hookEnv), false);
+
+  const childPath = join(root, "pending-control-writer.mjs");
+  await writeFile(childPath, [
+    'import { appendFileSync } from "node:fs";',
+    'import { withJsonFileLockAsync } from "./lib/memorax-code-adapter-common/src/config-utils.mjs";',
+    'const path = process.env.MEMORAX_CODE_UPDATE_DIAGNOSTIC_PATH;',
+    'await withJsonFileLockAsync(path, async () => {',
+    '  process.send("writer-locked");',
+    '  await new Promise(resolve => setTimeout(resolve, 100));',
+    `  appendFileSync(path, JSON.stringify({ kind: "transition_control", version: 1, nonce: process.env.MEMORAX_CODE_UPDATE_DIAGNOSTIC_NONCE, ...${JSON.stringify({ ...first, operation: "install.restore", invocationId: "123e4567-e89b-42d3-a456-426614174002", phase: "started" })} }) + "\\n");`,
+    '}, { ensurePrivateDirectory: false });',
+    'process.disconnect();',
+  ].join("\n"));
+  let finished;
+  const interleaved = await diagnostics.runUpdateInstallWithDiagnostics(async (env) => {
+    assert.equal(diagnostics.relayTransitionControl({ ...first, phase: "started" }, env), true);
+    assert.equal(diagnostics.relayTransitionControl({ ...first, phase: "ended", processTreeTerminated: true }, env), true);
+    const child = spawn(process.execPath, [childPath], { env, stdio: ["ignore", "ignore", "inherit", "ipc"] });
+    finished = new Promise((resolve, reject) => { child.once("error", reject); child.once("exit", resolve); });
+    await new Promise((resolve, reject) => { child.once("error", reject); child.once("message", resolve); });
+    // npm has exited while its hook is already admitting another invocation.
+    // Sealing must wait for that writer and include its unmatched start.
+    return { exitCode: 23 };
+  }, { ...process.env, MEMORAX_CODE_PACKAGE_TRANSITION_ID: transitionId });
+  assert.equal(await finished, 0);
+  assert.equal(interleaved.transitionControl.confirmed, false);
+});
 
 test("automatic update checks once per successful eight-hour window", async (t) => {
   const { api, memoraxCodeHome } = await fixture(t);

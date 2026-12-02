@@ -290,7 +290,7 @@ their original IDs. These records share the
 | --- | --- |
 | `version_check` | The registry version check failed; this check did not install a replacement. Check registry access and any reported authentication or HTTP error. |
 | `install` | npm installation failed; package or Backend changes may already have occurred. |
-| `retire` | The old Backend could not be confirmed as retired before replacement. |
+| `retire` | The managed runtime could not be confirmed as retired. |
 | `restore` | The installed Backend could not be started for restoration. |
 | `verify` | The restored Backend did not pass the required status check. |
 | `consume` | Verification completed, but the transition record could not be consumed. Check status before retrying. |
@@ -300,12 +300,17 @@ Lock acquisition/release and update or transition state reads/writes have their
 own stages. A separate failed recovery retains `recoveryErrorCode`,
 `recoveryStage`, and an available `recoverySystemCode`; the original error remains
 the primary diagnosis. Postinstall retries a recoverable start or status failure
-once, without repeating a successful start for a failed status check. After npm
-exits unsuccessfully, the update command can restore only its own retired
-transition using an installed package that supports guarded recovery.
+once, without repeating a successful start for a failed status check. Retrying a
+failed start requires confirmation that its transient process tree has stopped.
+After npm exits unsuccessfully, the update command can recover only its own
+`retiring` or `retired` transition, using the package actually left installed.
+The package must support guarded recovery, and each earlier retirement or
+restoration call must have a validated termination result. A successful stop
+alone cannot authorize another start after an unconfirmed restoration attempt.
 
 The diagnostic `recoveryStatus` distinguishes `restored`, `failed`,
-`not-attempted` (no matching retired transition), and `unsupported-package`.
+`not-attempted` (no matching transition), `process-tree-unconfirmed` (missing or
+unconfirmed invocation results), and `unsupported-package`.
 A restored Backend does not make a failed npm installation successful. The update
 still exits with failure and must be retried to complete installation and setup.
 An intervening user stop, restart or uninstall revokes the old update's recovery
@@ -319,28 +324,80 @@ failed recovery can also link `recoveryDiagnosticId`. All records use the same
 `memorax-code logs --id <diagnostic-id>`. Do not infer successful recovery solely
 from package installation or a preceding command's success.
 
-After the original npm command has exited and the reported startup or status
-problem is corrected, resume restoration of the installed package:
+Before recovery, confirm that the original npm installation, lifecycle command,
+and native DSH plugin commands have exited. Correct the reported startup or
+status problem, then recover the installed package:
 
 ```sh
 memorax-code update --recover
-memorax-code setup
 ```
 
+After recovery succeeds, run `memorax-code setup`.
 Pass the same `--home DIR` to both commands when using a custom state root.
-Recovery starts and verifies the installed Backend under the transition lock,
-then removes the record only after both operations succeed. It does not run
-npm or replace package files. The subsequent setup reconciles clients and
-verifies Hook changes. Repeating npm installation while a transition is pending
-can be rejected again, including when DSH state remains after a stop.
+Recovery holds the transition lock while it rereads the record and completes
+any interrupted `retiring` phase: stop the managed runtime, confirm retirement,
+check that Backend PID authority is gone, and publish `retired`. It then starts
+and verifies the installed Backend, removing the record only after both
+operations succeed. It does not run npm or replace package files. The subsequent
+setup reconciles clients and verifies Hook changes.
 
-Automatic postinstall recovery accepts a retired record for 15 minutes.
-Explicit `--recover` also accepts an older valid retired record, so time spent
-diagnosing the failure does not prevent recovery. A still-retiring, malformed,
-unsupported, or future-dated record is preserved and rejected. Inspect process
-ownership and the reported state before repairing such a record; an unsupported
-version requires a compatible MemoraX Code release. Do not delete a record while
-an installation or lifecycle command may still own it.
+Automatic recovery has a 15-minute freshness limit. Explicit `--recover` also
+accepts older valid `retiring` and `retired` records. Malformed, unsupported,
+or future-dated records remain rejected and preserved. An unsupported version
+requires a compatible MemoraX Code release. Neither an old timestamp nor an
+unused update lock proves that an installer has stopped.
+
+`PACKAGE_TRANSITION_DURABILITY_UNCERTAIN` means a record was published but its
+crash durability could not be confirmed. When the visible record is already
+`retired`, it stays `retired`; no start, status check, or consumption follows
+that error. After resolving the storage problem, a new `--recover` rereads the
+actual state. Do not rewrite or delete the record to bypass this check.
+
+### Upgrade an older installation stuck in `retiring`
+
+If an installed version at or below 0.1.25 returns
+`PACKAGE_TRANSITION_NOT_RETIRED` from `update --recover`, first confirm that no
+installation, lifecycle command, or DSH plugin command is still running. Then
+use the new package's controlled recovery entrypoint:
+
+```sh
+MEMORAX_CODE_RECOVER_RETIRING=1 npm install -g @memorax/memorax-code
+```
+
+In PowerShell, limit the override to that installation:
+
+```powershell
+$env:MEMORAX_CODE_RECOVER_RETIRING = "1"
+try { npm install -g @memorax/memorax-code }
+finally { Remove-Item Env:MEMORAX_CODE_RECOVER_RETIRING }
+```
+
+After npm succeeds, run `memorax-code setup`.
+For a custom state root, pass the same `MEMORAX_CODE_HOME` to npm and `--home`
+to setup. This one-installation override retains the existing transition ID,
+completes retirement under the transition lock, and lets a successful Backend
+stop grant restoration permission. Postinstall then restores and verifies the
+runtime. A user stop, restart, or uninstall between those phases still revokes
+permission and prevents the automatic start.
+
+The override accepts only a valid, non-future `retiring` record. An absent,
+malformed, unsupported, future-dated, or already `retired` record aborts the
+installation before stop. Use ordinary `--recover` for `retired`; it remains a
+no-op when no transition exists. Without the override, npm preinstall still
+rejects all pending transitions, and unattended postinstall still refuses
+`retiring`. Automatic updates never enable the override.
+
+npm can unpack replacement files before preinstall and roll them back after a
+script fails. After npm exits, use the package and transition state actually
+left on disk: failed retirement retains `retiring`; a later installation failure
+can leave `retired`, which ordinary `--recover` can resume. Do not assume that a
+failed preinstall left the previous package files untouched.
+
+On Windows, successful stop reports do not block an ordinary installation.
+After a failed lifecycle command, automatic recovery still requires proof that
+its process tree stopped. If the direct child already exited and its descendants
+cannot be verified, recovery stops rather than starting a second modifying
+command. Inspect the processes and use explicit recovery once they have exited.
 
 Fresh and already-stopped installations without retained DSH state do not
 create a transition and remain stopped. Retained DSH state also triggers

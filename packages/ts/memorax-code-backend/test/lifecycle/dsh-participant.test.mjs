@@ -14,8 +14,23 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { freePort } from "../support/helpers.mjs";
+import { withDshAdapterLifecycleLock } from "../../dist/clients/dsh/lifecycle.js";
 
 const cliPath = fileURLToPath(new URL("../../dist/memorax-code.js", import.meta.url));
+
+test("the DSH participant forwards the service deadline before entering its lock", async () => {
+  const root = mkdtempSync(join(tmpdir(), "memorax-code-dsh-participant-deadline-"));
+  try {
+    await assert.rejects(withDshAdapterLifecycleLock({
+      argv: ["--dsh-home", join(root, "dsh")],
+      serviceOptions: { home: join(root, "state"), deadlineMs: 1 },
+    }, () => assert.fail("an expired service deadline must not enter the DSH operation")), {
+      code: "LIFECYCLE_DEADLINE_EXCEEDED",
+    });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
 
 test("an explicit unavailable Desktop launcher fails before native Profile mutation", async () => {
   const fixture = await createFixture();

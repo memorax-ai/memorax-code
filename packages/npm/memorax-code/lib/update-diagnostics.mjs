@@ -1,10 +1,11 @@
 import { dirname, join, resolve } from "node:path";
-import { closeSync, constants, fstatSync, lstatSync, mkdtempSync, openSync, readFileSync, readSync, rmSync, writeSync } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, mkdtempSync, openSync, readFileSync, readSync, rmSync, unlinkSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { randomBytes } from "node:crypto";
 import { projectSetupFailure } from "./setup-diagnostics.mjs";
 import { projectDeploymentFailure } from "./memorax-code-adapter-common/src/deployment-failure.mjs";
 import { writeDiagnosticRecord } from "./memorax-code-adapter-common/src/diagnostic-record.mjs";
+import { withJsonFileLock } from "./memorax-code-adapter-common/src/config-utils.mjs";
 
 const STAGES = {
   version_check: "The npm registry version check failed.",
@@ -36,6 +37,7 @@ const CODE_MESSAGES = {
   PACKAGE_TRANSITION_DURABILITY_UNCERTAIN: "Package transition state was written, but crash durability could not be confirmed.",
   PACKAGE_TRANSITION_COMMAND_INVALID_JSON: "The Backend command returned invalid JSON.",
   PACKAGE_TRANSITION_COMMAND_NOT_OK: "The Backend command did not report success.",
+  PACKAGE_TRANSITION_CONTROL_UNAVAILABLE: "The supervised lifecycle invocation could not be recorded safely.",
 };
 const CODES = new Set([
   "UPDATE_FAILED", "UPDATE_VERSION_CHECK_FAILED", "UPDATE_VERSION_RESPONSE_INVALID",
@@ -47,6 +49,7 @@ const CODES = new Set([
   "PACKAGE_TRANSITION_REPLACED", "PACKAGE_TRANSITION_NOT_RETIRED", "PACKAGE_TRANSITION_STALE",
   "PACKAGE_TRANSITION_COMMAND_FAILED", "PACKAGE_TRANSITION_COMMAND_INVALID_JSON",
   "PACKAGE_TRANSITION_COMMAND_NOT_OK", "JSON_FILE_LOCK_TIMEOUT", "JSON_FILE_LOCK_RELEASE_FAILED",
+  "PACKAGE_TRANSITION_CONTROL_UNAVAILABLE",
   ...["PACKAGE_TRANSITION_RECORD", "SETUP_COMPLETION_RECORD", "PACKAGE_RECOVERY_PERMISSION"].flatMap((prefix) =>
     ["INVALID", "UNSUPPORTED", "ABSENT"].map((suffix) => `${prefix}_${suffix}`)),
 ]);
@@ -102,13 +105,16 @@ const BACKEND_CODES = new Set([
 const RECOVERY_MESSAGES = {
   restored: "The installed Backend was restored and verified.",
   failed: "Backend restoration did not complete; inspect the recovery failure.",
-  "not-attempted": "No matching retired transition was available for automatic restoration.",
+  "not-attempted": "No matching transition was available for automatic restoration.",
+  "process-tree-unconfirmed": "The previous lifecycle process tree was not confirmed stopped; automatic restoration was not attempted.",
   "unsupported-package": "The installed package does not support guarded restoration; explicit recovery is required.",
 };
 const OPERATIONS = new Set(["update", "update.automatic", "update.recover", "install.retire", "install.restore", "install.config"]);
 const RELAY_PATH = "MEMORAX_CODE_UPDATE_DIAGNOSTIC_PATH";
 const RELAY_NONCE = "MEMORAX_CODE_UPDATE_DIAGNOSTIC_NONCE";
 const RELAY_MAX_BYTES = 256 * 1024;
+const TRANSITION_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const CONTROL_KEYS = ["kind", "version", "nonce", "transitionId", "operation", "invocationId", "phase"];
 
 export class UpdateFailure extends Error {
   constructor(code, stage, fields = {}) {
@@ -224,30 +230,41 @@ function updateFailureFields(failure, version, operation) {
 }
 
 // npm does not forward an IPC channel to lifecycle hooks. A private, bounded
-// per-invocation relay carries only projected diagnostics, never process output.
+// per-invocation relay carries projected diagnostics and independent control
+// records, never process output.
 export async function runUpdateInstallWithDiagnostics(run, env = process.env) {
   let directory;
   let fd;
   let nonce;
+  let relayPath;
   const childEnv = { ...env };
   delete childEnv[RELAY_PATH];
   delete childEnv[RELAY_NONCE];
   try {
     nonce = randomBytes(32).toString("hex");
     directory = mkdtempSync(join(tmpdir(), "memorax-code-update-diagnostics-"));
-    const path = join(directory, "diagnostics.jsonl");
-    fd = openSync(path, "wx+", 0o600);
+    relayPath = join(directory, "diagnostics.jsonl");
+    fd = openSync(relayPath, "wx+", 0o600);
     writeSync(fd, `${JSON.stringify({ version: 1, nonce })}\n`);
-    childEnv[RELAY_PATH] = path;
+    childEnv[RELAY_PATH] = relayPath;
     childEnv[RELAY_NONCE] = nonce;
   } catch {
     // A reporting channel failure must not prevent the requested npm command.
   }
-  const children = () => {
+  const seal = () => {
     try {
-      const lines = readRelay(fd, nonce);
+      return withJsonFileLock(relayPath, () => {
+        // A hook may outlive npm. Remove its admission path under the writer's
+        // lock before reading, so later started records cannot race this view.
+        unlinkSync(relayPath);
+        return readRelay(fd, nonce);
+      }, { ensurePrivateDirectory: false });
+    } catch { return undefined; }
+  };
+  const children = (lines) => {
+    try {
       const found = new Map();
-      for (const line of lines.slice(1, 65)) {
+      for (const line of lines.slice(1)) {
         let message;
         try { message = JSON.parse(line); } catch { continue; }
         if (message.nonce !== nonce) continue;
@@ -257,16 +274,45 @@ export async function runUpdateInstallWithDiagnostics(run, env = process.env) {
       return [...found.values()];
     } catch { return []; }
   };
+  const transitionControl = (lines) => {
+    const transitionId = childEnv.MEMORAX_CODE_PACKAGE_TRANSITION_ID;
+    const unconfirmed = { transitionId, confirmed: false };
+    if (!TRANSITION_UUID.test(transitionId ?? "")) return unconfirmed;
+    try {
+      if (Object.keys(JSON.parse(lines[0])).length !== 2) return unconfirmed;
+      const invocations = new Map();
+      for (const line of lines.slice(1)) {
+        if (!line.trim()) continue;
+        const message = JSON.parse(line);
+        if (message?.type === "memorax-code-diagnostic" && message.kind === undefined) continue;
+        if (!validTransitionControl(message) || message.nonce !== nonce || message.transitionId !== transitionId) return unconfirmed;
+        const previous = invocations.get(message.invocationId);
+        if (message.phase === "started") {
+          if (previous || invocations.size >= 64) return unconfirmed;
+          invocations.set(message.invocationId, { operation: message.operation, ended: false });
+        } else {
+          if (!previous || previous.ended || previous.operation !== message.operation) return unconfirmed;
+          previous.ended = true;
+          previous.terminated = message.processTreeTerminated;
+        }
+      }
+      const calls = [...invocations.values()];
+      return { transitionId, confirmed: calls.some(({ operation }) => operation === "install.retire")
+        && calls.every(({ ended, terminated }) => ended && terminated === true) };
+    } catch { return unconfirmed; }
+  };
   try {
     const result = await run(childEnv);
-    if (result.exitCode === 0) return { result };
+    const lines = seal();
+    const control = transitionControl(lines);
+    if (result.exitCode === 0) return { result, transitionControl: control };
     const failure = new UpdateFailure("UPDATE_INSTALL_FAILED", "install", { commandResult: result });
-    const recorded = children();
+    const recorded = children(lines);
     if (recorded.length) failure.children = recorded;
-    return { result, failure };
+    return { result, failure, transitionControl: control };
   } catch (error) {
     const failure = updateFailure(error, "UPDATE_INSTALL_FAILED", "install");
-    const recorded = children();
+    const recorded = children(seal());
     if (recorded.length) failure.children = recorded;
     throw failure;
   } finally {
@@ -282,6 +328,7 @@ function readRelay(fd, nonce) {
     || (typeof process.getuid === "function" && stat.uid !== process.getuid())) throw new Error("invalid relay");
   const buffer = Buffer.alloc(stat.size);
   const length = readSync(fd, buffer, 0, buffer.length, 0);
+  if (length !== stat.size) throw new Error("incomplete relay read");
   const lines = buffer.subarray(0, length).toString("utf8").split("\n");
   const header = JSON.parse(lines[0]);
   if (header.version !== 1 || header.nonce !== nonce) throw new Error("invalid relay");
@@ -289,27 +336,57 @@ function readRelay(fd, nonce) {
 }
 
 function relayUpdateDiagnostic({ fields, diagnostic }) {
-  const path = process.env[RELAY_PATH];
-  const nonce = process.env[RELAY_NONCE];
-  if (!path || !/^[a-f0-9]{64}$/.test(nonce ?? "")) return;
+  const projected = projectUpdateDiagnosticMessage({ type: "memorax-code-diagnostic", version: 1, fields, diagnostic });
+  if (projected) appendRelayMessage({ type: "memorax-code-diagnostic", version: 1, ...projected }, process.env);
+}
+
+// Control evidence is deliberately separate from diagnostic projection. Missing
+// or malformed invocation records can never authorize another lifecycle command.
+export function relayTransitionControl(message, env = process.env) {
+  const control = { kind: "transition_control", version: 1, nonce: env[RELAY_NONCE], ...message };
+  return validTransitionControl(control) && appendRelayMessage(control, env);
+}
+
+function validTransitionControl(message) {
+  if (!message || typeof message !== "object" || Array.isArray(message)) return false;
+  const keys = message.phase === "ended" ? [...CONTROL_KEYS, "processTreeTerminated"] : CONTROL_KEYS;
+  return Object.keys(message).length === keys.length && Object.keys(message).every((key) => keys.includes(key))
+    && message.kind === "transition_control" && message.version === 1
+    && typeof message.nonce === "string" && /^[a-f0-9]{64}$/.test(message.nonce)
+    && typeof message.transitionId === "string" && TRANSITION_UUID.test(message.transitionId)
+    && typeof message.invocationId === "string" && TRANSITION_UUID.test(message.invocationId)
+    && ["install.retire", "install.restore"].includes(message.operation)
+    && (message.phase === "started" || (message.phase === "ended" && typeof message.processTreeTerminated === "boolean"));
+}
+
+function appendRelayMessage(message, env) {
+  const path = env[RELAY_PATH];
+  const nonce = env[RELAY_NONCE];
+  if (!path || !/^[a-f0-9]{64}$/.test(nonce ?? "")) return false;
+  try {
+    if (!lstatSync(path).isFile()) return false;
+    return withJsonFileLock(path, () => appendLockedRelayMessage(message, path, nonce), { ensurePrivateDirectory: false });
+  } catch { return false; }
+}
+
+function appendLockedRelayMessage(message, path, nonce) {
   let fd;
   try {
-    const projected = projectUpdateDiagnosticMessage({ type: "memorax-code-diagnostic", version: 1, fields, diagnostic });
-    if (!projected) return;
-    const line = `${JSON.stringify({ type: "memorax-code-diagnostic", version: 1, nonce, ...projected })}\n`;
-    if (Buffer.byteLength(line) > 8192) return;
+    const line = `${JSON.stringify({ ...message, nonce })}\n`;
+    if (Buffer.byteLength(line) > 8192) return false;
     const directory = lstatSync(dirname(path));
     const file = lstatSync(path);
     if (!directory.isDirectory() || !file.isFile()
       || (process.platform !== "win32" && (directory.mode & 0o077) !== 0)
-      || (typeof process.getuid === "function" && directory.uid !== process.getuid())) return;
+      || (typeof process.getuid === "function" && directory.uid !== process.getuid())) return false;
     fd = openSync(path, constants.O_RDWR | constants.O_APPEND | (constants.O_NOFOLLOW ?? 0));
     const opened = fstatSync(fd);
-    if (opened.ino !== file.ino || opened.dev !== file.dev) return;
+    if (opened.ino !== file.ino || opened.dev !== file.dev) return false;
     readRelay(fd, nonce);
-    if (fstatSync(fd).size + Buffer.byteLength(line) <= RELAY_MAX_BYTES) writeSync(fd, line);
+    if (fstatSync(fd).size + Buffer.byteLength(line) > RELAY_MAX_BYTES) return false;
+    return writeSync(fd, line) === Buffer.byteLength(line);
   } catch {
-    // The original diagnostic and command outcome remain authoritative.
+    return false;
   } finally {
     try { if (fd !== undefined) closeSync(fd); } catch {}
   }
