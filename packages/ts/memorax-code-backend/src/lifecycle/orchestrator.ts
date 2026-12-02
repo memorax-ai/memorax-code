@@ -103,6 +103,10 @@ type MemoraxCodeStopContext = Readonly<{
   clients: ManagedClients;
 }>;
 
+type MemoraxCodeUninstallContext = MemoraxCodeStopContext & Readonly<{
+  configuredClients: ManagedClients;
+}>;
+
 type MemoraxCodeStopExecution = Readonly<{
   report: MemoraxCodeLifecycleReport;
   remainingClients: ManagedClients | undefined;
@@ -710,7 +714,7 @@ async function uninstallMemoraxCodeServiceLocked(
   serviceOptions: BackendServiceOptions,
   argv: string[],
 ): Promise<MemoraxCodeLifecycleReport> {
-  const context = await memoraxCodeStopContext(serviceOptions, argv);
+  const context = await memoraxCodeUninstallContext(serviceOptions, argv);
   if (context.clients.dsh) {
     try {
       return await withDshAdapterLifecycleLock({ argv, serviceOptions }, (dshLifecycle) => (
@@ -726,11 +730,10 @@ async function uninstallMemoraxCodeServiceLocked(
 async function executeMemoraxCodeUninstall(
   serviceOptions: BackendServiceOptions,
   argv: string[],
-  context: MemoraxCodeStopContext,
+  context: MemoraxCodeUninstallContext,
   dshLifecycle?: DshAdapterLifecycleParticipant,
 ): Promise<MemoraxCodeLifecycleReport> {
-  const { activeClients, clients, memoraxCodeHome } = context;
-  const configuredClients = await configuredClientsForPackageRemoval(serviceOptions, argv);
+  const { activeClients, configuredClients, clients, memoraxCodeHome } = context;
   const canRemoveSharedPackage = includesManagedClients(clients, configuredClients)
     && (!activeClients || includesManagedClients(clients, activeClients));
   const stopExecution = await executeMemoraxCodeStop(serviceOptions, argv, context, dshLifecycle);
@@ -912,6 +915,22 @@ async function memoraxCodeStopContext(
       ? { codex: false, claude: false, dsh: true, opencode: false }
       : await managedClientsFor(argv, serviceOptions, { preferActive: true }),
   };
+}
+
+async function memoraxCodeUninstallContext(
+  serviceOptions: BackendServiceOptions,
+  argv: string[],
+): Promise<MemoraxCodeUninstallContext> {
+  const memoraxCodeHome = memoraxCodeHomeForService(serviceOptions);
+  const activeClients = await activeClientsFor(memoraxCodeHome, argv);
+  const configuredClients = await configuredClientsForPackageRemoval(serviceOptions, argv);
+  const clients = hasOption(argv, "--clients")
+    ? resolveManagedClients(argv)
+    : Object.fromEntries(LIFECYCLE_CLIENTS.map(({ id }) => [
+        id,
+        Boolean(activeClients?.[id] || configuredClients[id]),
+      ])) as ManagedClients;
+  return { memoraxCodeHome, activeClients, configuredClients, clients };
 }
 
 function commitActiveManagedClients(memoraxCodeHome: string, clients: ManagedClients | undefined): void {

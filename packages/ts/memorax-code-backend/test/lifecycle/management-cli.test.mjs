@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,10 +9,13 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { createBackendState } from "../../dist/app/state.js";
 import { codeBuddyAdapterLifecycle, workBuddyAdapterLifecycle } from "../../dist/clients/codebuddy/lifecycle.js";
 import { runBackendStatus } from "../../dist/lifecycle/backend/status.js";
+import { writeActiveManagedClients } from "../../dist/lifecycle/active-clients.js";
 import { collectMemoraxCodeStatus } from "../../dist/lifecycle/orchestrator.js";
 import { createBackendServer } from "../../dist/server.js";
 import { isProcessAlive } from "../../dist/lifecycle/backend/service.js";
 import { freePort, listen } from "../support/helpers.mjs";
+import { readSetupCompletionRecord, writeSetupCompletionRecord } from "../../../memorax-code-adapter-common/src/setup-completion.mjs";
+import { enableTraeAdapter } from "../../../memorax-code-trae-adapter/src/config.mjs";
 
 import {
   pathExists,
@@ -1043,6 +1046,181 @@ test("memorax-code uninstall guidance names only the selected Claude client", as
     await rm(claudeHome, { recursive: true, force: true });
   }
 });
+
+for (const entry of [
+  { name: "unqualified uninstall includes configured Codex missing from active clients", configured: { codex: true, trae: true }, args: [], codex: true },
+  { name: "unqualified uninstall includes active clients disabled in config", configured: { codex: false, trae: false }, args: [] },
+  { name: "explicit partial uninstall retains the shared npm package and setup completion", configured: { codex: true, trae: true }, args: ["--clients=trae"], partial: true },
+  { name: "explicit full uninstall removes the shared npm package and setup completion", configured: { codex: true, trae: true }, args: ["--clients", "codex,trae"], codex: true },
+]) {
+  test(entry.name, async (t) => {
+    const fixture = await uninstallFixture(t, entry.configured);
+    const result = await fixture.run(entry.args);
+    assert.equal(result.code, 0, result.stdout + result.stderr);
+    const report = JSON.parse(result.stdout);
+    assert.equal(report.ok, true);
+    assert.equal(report.traePlugin.removed, true);
+    assert.equal(await pathExists(join(fixture.traeHome, "skills", "memorax-code")), false);
+    assert.equal(await pathExists(fixture.activePath), false);
+    if (entry.codex) {
+      assert.equal(report.codexPlugin.ok, true);
+      assert.equal(report.codexPlugin.pluginRemove.skipped, true);
+      assert.equal(report.codexPlugin.pluginRemove.reason, "codex_cli_unavailable");
+    } else {
+      assert.equal(report.codexPlugin, undefined);
+    }
+    if (entry.partial) {
+      assert.equal(report.npmPackageRemoval.reason, "partial_client_uninstall");
+      assert.deepEqual(await fixture.npmCalls(), []);
+      assert.equal(readSetupCompletionRecord(fixture.home).status, "valid");
+    } else {
+      assert.equal(report.npmPackageRemoval.skipped, undefined);
+      assert.deepEqual(await fixture.npmCalls(), [["uninstall", "-g", "@memorax/memorax-code"]]);
+      assert.equal(readSetupCompletionRecord(fixture.home).status, "absent");
+    }
+  });
+}
+
+test("unqualified uninstall locks configured DSH before cleanup and removes its native Profile", async (t) => {
+  const fixture = await uninstallFixture(t, { dsh: true, trae: true });
+  const dsh = await uninstallDshFixture(fixture);
+  const result = await fixture.run(["--dsh-command", dsh.command]);
+  assert.equal(result.code, 0, result.stdout + result.stderr);
+  const report = JSON.parse(result.stdout);
+  assert.equal(report.dshAdapter.action, "dsh-plugin-remove");
+  assert.equal(report.dshAdapter.removed, true);
+  assert.equal(report.traePlugin.removed, true);
+  assert.deepEqual(JSON.parse(await readFile(dsh.callsPath, "utf8")), {
+    args: ["plugin", "--profile", "headless", "remove", "@memorax-code/dsh-memorax-code"],
+    backendLocked: true, dshLocked: true, enabled: false,
+  });
+  const profile = JSON.parse(await readFile(dsh.profilePath, "utf8"));
+  assert.deepEqual(profile.dependencies, {});
+  assert.deepEqual(profile.dsh.profile.bundles, []);
+  assert.equal(await pathExists(dsh.statePath), false);
+  assert.equal(await pathExists(fixture.activePath), false);
+  assert.deepEqual(await fixture.npmCalls(), [["uninstall", "-g", "@memorax/memorax-code"]]);
+  assert.equal(readSetupCompletionRecord(fixture.home).status, "absent");
+});
+
+test("unqualified uninstall retains npm and completion when native DSH disable fails", async (t) => {
+  const fixture = await uninstallFixture(t, { dsh: true, trae: true });
+  const dsh = await uninstallDshFixture(fixture);
+  const active = await readFile(fixture.activePath, "utf8");
+  const result = await fixture.run(["--dsh-command", join(fixture.root, process.platform === "win32" ? "missing-dsh.exe" : "missing-dsh")]);
+  assert.equal(result.code, 1, result.stdout + result.stderr);
+  const report = JSON.parse(result.stdout);
+  assert.equal(report.ok, false);
+  assert.equal(report.dshAdapter.action, "dsh-plugin-disable");
+  assert.equal(report.dshAdapter.ok, false);
+  assert.equal(report.npmPackageRemoval.reason, "lifecycle_stop_failed");
+  assert.deepEqual(await fixture.npmCalls(), []);
+  assert.equal(await readFile(fixture.activePath, "utf8"), active);
+  assert.equal(await pathExists(dsh.statePath), true);
+  assert.equal(readSetupCompletionRecord(fixture.home).status, "valid");
+});
+
+test("unqualified uninstall retains npm and completion when registered Claude cleanup lacks its CLI", async (t) => {
+  const fixture = await uninstallFixture(t, { claude: true, trae: true });
+  await mkdir(fixture.claudeHome, { recursive: true });
+  await writeFile(join(fixture.claudeHome, "settings.json"), JSON.stringify({
+    enabledPlugins: { "memorax-code-claude-adapter@memorax-code-local": true },
+  }));
+  const active = await readFile(fixture.activePath, "utf8");
+  const result = await fixture.run([]);
+  assert.equal(result.code, 1, result.stdout + result.stderr);
+  const report = JSON.parse(result.stdout);
+  assert.equal(report.ok, false);
+  assert.equal(report.claudeAdapter.ok, true);
+  assert.equal(report.claudeAdapter.pluginRemove.ok, false);
+  assert.equal(report.claudeAdapter.pluginRemove.reason, "plugin_uninstall_failed");
+  assert.equal(report.npmPackageRemoval.reason, "plugin_cleanup_failed");
+  assert.deepEqual(await fixture.npmCalls(), []);
+  assert.equal(await readFile(fixture.activePath, "utf8"), active);
+  assert.equal(readSetupCompletionRecord(fixture.home).status, "valid");
+});
+
+async function uninstallFixture(t, configured) {
+  const root = await mkdtemp(join(tmpdir(), "memorax-code-uninstall-selection-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const home = join(root, "backend");
+  const userHome = join(root, "user");
+  const traeHome = join(root, "trae");
+  const claudeHome = join(root, "claude");
+  const dshHome = join(root, "dsh");
+  const packageRoot = join(root, "npm-package");
+  const npmScript = join(root, "npm-fixture.mjs");
+  const callsPath = join(root, "npm-calls.jsonl");
+  const cliPath = fileURLToPath(new URL("../../dist/memorax-code.js", import.meta.url));
+  await mkdir(home);
+  await mkdir(userHome);
+  await mkdir(join(packageRoot, "bin"), { recursive: true });
+  await writeFile(join(packageRoot, "package.json"), '{"name":"@memorax/memorax-code"}\n');
+  await writeFile(join(packageRoot, "bin", "memorax-code.mjs"), "// Isolated package fixture.\n");
+  await writeFile(npmScript, `import { appendFileSync } from "node:fs";
+appendFileSync(${JSON.stringify(callsPath)}, JSON.stringify(process.argv.slice(2)) + "\\n");\n`);
+  await writeFile(join(home, "config.toml"), "[clients]\n" + Object.entries({
+    codex: false, claude: false, dsh: false, opencode: false, ...configured,
+  }).map(([id, selected]) => `${id} = ${selected}\n`).join(""));
+  const installed = await enableTraeAdapter({ memoraxCodeHome: home, traeHome, memoraxCodeCommand: cliPath });
+  assert.equal(installed.enabled, true, installed.error);
+  writeActiveManagedClients(home, { codex: false, claude: false, dsh: false, opencode: false, trae: true });
+  writeSetupCompletionRecord({ memoraxCodeHome: home, completedAt: new Date().toISOString(), completedByVersion: "0.1.25" });
+  const args = ["uninstall", "--json", "--home", home, "--port", String(await freePort()),
+    "--trae-home", traeHome, "--codex-home", join(root, "codex"), "--claude-home", claudeHome, "--dsh-home", dshHome,
+    "--codex-command", join(root, process.platform === "win32" ? "missing-codex.exe" : "missing-codex"),
+    "--claude-command", join(root, process.platform === "win32" ? "missing-claude.exe" : "missing-claude")];
+  const env = {
+    HOME: userHome, MEMORAX_CODE_HOME: home,
+    MEMORAX_CODE_NPM_PACKAGE_ROOT: packageRoot, MEMORAX_CODE_NPM_EXEC_PATH: npmScript, MEMORAX_CODE_NPM_COMMAND: process.execPath,
+  };
+  return {
+    root, home, traeHome, claudeHome, dshHome, cliPath,
+    activePath: join(home, "runtime", "backend", "managed-clients.json"),
+    run: (selection) => runCli(cliPath, [...args, ...selection], { env }),
+    npmCalls: async () => await pathExists(callsPath) ? (await readFile(callsPath, "utf8")).trim().split("\n").map(JSON.parse) : [],
+  };
+}
+
+async function uninstallDshFixture(fixture) {
+  const statePath = join(fixture.home, "adapters", "dsh", "state.json");
+  const profileRoot = join(fixture.dshHome, "profiles", "headless");
+  const profilePath = join(profileRoot, "package.json");
+  const command = join(fixture.root, "dsh-fixture.mjs");
+  const callsPath = join(fixture.root, "dsh-calls.json");
+  await mkdir(join(fixture.home, "adapters", "dsh"), { recursive: true });
+  await mkdir(profileRoot, { recursive: true });
+  await writeFile(statePath, JSON.stringify({
+    version: 1, runtime: "dsh", integration: "plugin", enabled: true,
+    dshHome: fixture.dshHome, memoraxCodeHome: fixture.home,
+    adapterRoot: fileURLToPath(new URL("../../../memorax-code-dsh-adapter", import.meta.url)),
+    runtimeBundleRoot: join(fixture.home, "adapters", "dsh", "runtime", "generations", "fixture"),
+    memoraxCodeCommand: fixture.cliPath, dshCommand: command, dshVersion: "0.1.0-rc.6",
+    updatedAt: new Date().toISOString(), profiles: ["headless"],
+  }));
+  await writeFile(profilePath, JSON.stringify({
+    name: "dsh-profile-headless", private: true,
+    dependencies: { "@memorax-code/dsh-memorax-code": "file:fixture" },
+    dsh: { profile: { bundles: ["@memorax-code/dsh-memorax-code"] } },
+  }));
+  await writeFile(command, `#!/usr/bin/env node
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+const args = process.argv.slice(2);
+if (args.join(" ") !== "plugin --profile headless remove @memorax-code/dsh-memorax-code") process.exit(2);
+writeFileSync(${JSON.stringify(callsPath)}, JSON.stringify({
+  args,
+  backendLocked: existsSync(${JSON.stringify(join(fixture.home, "runtime", "backend", "backend.lifecycle.lock"))}),
+  dshLocked: existsSync(${JSON.stringify(`${statePath}.lock`)}),
+  enabled: JSON.parse(readFileSync(${JSON.stringify(statePath)}, "utf8")).enabled,
+}));
+const profile = JSON.parse(readFileSync(${JSON.stringify(profilePath)}, "utf8"));
+delete profile.dependencies["@memorax-code/dsh-memorax-code"];
+profile.dsh.profile.bundles = [];
+writeFileSync(${JSON.stringify(profilePath)}, JSON.stringify(profile));
+`);
+  await chmod(command, 0o755);
+  return { statePath, profilePath, command, callsPath };
+}
 
 test("memorax-code-backend rejects management commands", async () => {
   const cliPath = fileURLToPath(new URL("../../dist/server.js", import.meta.url));
