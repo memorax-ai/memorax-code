@@ -733,6 +733,49 @@ test("Windows managed stop refuses taskkill when the final process probe is inco
   }
 });
 
+test("Windows managed stop succeeds when the Backend exits during a timed-out process probe", async () => {
+  const home = await mkdtemp(join(tmpdir(), "memorax-code-backend-windows-exited-during-probe-"));
+  const runtime = join(home, "runtime", "backend");
+  let alive = true;
+  let probed = 0;
+  try {
+    await mkdir(runtime, { recursive: true });
+    await writeFile(join(runtime, "backend.pid.json"), JSON.stringify({
+      version: 1,
+      pid: 4302,
+      instanceId: "windows-instance",
+      host: "127.0.0.1",
+      port: 18789,
+      url: "http://127.0.0.1:18789",
+      logPath: join(runtime, "backend.log"),
+      startedAt: "2026-07-26T00:00:00.000Z",
+    }));
+    const result = await stopBackendService({ home, timeoutMs: 10 }, {
+      platform: "win32",
+      fetch: async () => new Response(JSON.stringify({
+        ok: true,
+        service: "memorax-code-backend",
+        instanceId: "windows-instance",
+        state: { sessionHome: home },
+      }), { status: 200, headers: { "content-type": "application/json" } }),
+      isProcessAlive: () => alive,
+      probeProcessCommandLine: () => {
+        probed += 1;
+        alive = false;
+        return timedOutProcessProbe();
+      },
+      terminateProcessTree: () => assert.fail("an exited Backend must not be force-stopped"),
+    });
+
+    assert.equal(result.ok, true, result.error);
+    assert.equal(probed, 1);
+    assert.equal(readBackendServiceState({ home }), undefined);
+    await assert.rejects(readFile(backendShutdownRequestPath(home), "utf8"), { code: "ENOENT" });
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
 test("Windows managed stop refuses taskkill when final health conflicts", async () => {
   const home = await mkdtemp(join(tmpdir(), "memorax-code-backend-windows-health-conflict-"));
   const runtime = join(home, "runtime", "backend");

@@ -405,7 +405,8 @@ async function runTransitionLifecycleCommand(options, transitionId, operation) {
   let terminated = false;
   try {
     const outcome = await runLifecycleCommand({ ...options, confirmSuccessfulStart: true });
-    terminated = outcome.result.processTreeTerminated === true;
+    terminated = outcome.result.processTreeTerminated === true
+      || isConfirmedWindowsClientlessReplacementStop(options, operation, env, outcome);
     return outcome;
   } catch (error) {
     terminated = error.command?.processTreeTerminated === true;
@@ -413,6 +414,22 @@ async function runTransitionLifecycleCommand(options, transitionId, operation) {
   } finally {
     relayTransitionControl({ ...invocation, phase: "ended", processTreeTerminated: terminated }, env);
   }
+}
+
+export function isConfirmedWindowsClientlessReplacementStop(options, operation, env, { result, report }) {
+  const expectedArgs = ["stop", "--home", options.memoraxCodeHome, "--clients", "none", "--json"];
+  return (options.platform ?? process.platform) === "win32"
+    && operation === "install.retire"
+    && env.MEMORAX_CODE_PACKAGE_REPLACEMENT === "1"
+    && options.args.length === expectedArgs.length
+    && options.args.every((arg, index) => arg === expectedArgs[index])
+    && !result.error && !result.signal && result.status === 0
+    && report !== null && typeof report === "object" && !Array.isArray(report)
+    && report.action === "stop" && report.ok === true && report.degraded !== true
+    && report.backend?.ok === true && report.backend.skipped !== true
+    && report.dshAdapter?.ok === true && report.dshAdapter.skipped === true
+    && report.dshAdapter.managed === false && report.dshAdapter.reason === "not_managed"
+    && Object.keys(report).every(key => !key.endsWith("Adapter") || key === "dshAdapter");
 }
 
 function requireValidTransition(memoraxCodeHome) {

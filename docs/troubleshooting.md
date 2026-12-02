@@ -394,10 +394,22 @@ can leave `retired`, which ordinary `--recover` can resume. Do not assume that a
 failed preinstall left the previous package files untouched.
 
 On Windows, successful stop reports do not block an ordinary installation.
-After a failed lifecycle command, automatic recovery still requires proof that
-its process tree stopped. If the direct child already exited and its descendants
-cannot be verified, recovery stops rather than starting a second modifying
-command. Inspect the processes and use explicit recovery once they have exited.
+When package replacement runs a clean `stop --clients none`, stops the Backend
+successfully, and reports only skipped, unmanaged DSH (`reason: "not_managed"`),
+that invocation can be confirmed without running external client-native commands.
+If npm fails after retirement but before any restoration starts, the surviving
+updater can use this result to restore service. It starts a new Backend instance
+from the package actually left on disk, provided control evidence is valid, the
+package supports recovery, permission has not been revoked, and restoration
+succeeds. The original update still reports failure.
+
+This completion rule does not cover failures after `start` has begun, managed
+DSH commands that exit on their own, a dead updater, power loss, forced
+termination, or historical pending transitions. Successful outer
+`taskkill /T /F` cancellation can still confirm a process tree under the existing
+rules. Otherwise, `process-tree-unconfirmed` leaves the transition in place
+rather than starting another modifying command. Inspect the processes and use
+`memorax-code update --recover` once the original modifying commands have exited.
 
 Fresh and already-stopped installations without retained DSH state do not
 create a transition and remain stopped. Retained DSH state also triggers

@@ -195,7 +195,7 @@ export function projectProductDiagnostics(value) {
       commandExitCode: exitCode(record?.commandExitCode), commandSignal: signal(record?.commandSignal),
       httpStatus: boundedInt(record?.httpStatus, 100, 599),
       processState: oneOf(record?.processState, ["not-started", "stopped", "running", "unknown"]),
-      recoveryStatus: oneOf(record?.recoveryStatus, ["restored", "failed", "not-attempted", "unsupported-package"]),
+      recoveryStatus: oneOf(record?.recoveryStatus, ["restored", "failed", "not-attempted", "process-tree-unconfirmed", "unsupported-package"]),
       configState: oneOf(record?.configState, ["preserved", "restored", "removed", "unknown"]),
       cleanupErrorCode: code(record?.cleanupErrorCode), cleanupSystemCode: systemCode(record?.cleanupSystemCode),
       recoveryErrorCode: code(record?.recoveryErrorCode), recoveryStage: token(record?.recoveryStage),

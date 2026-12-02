@@ -453,10 +453,26 @@ cancellation deadline. On POSIX it alone creates the transient command's process
 group; native DSH children stay in that group. Stop and failed start require
 bounded termination and an explicit `ESRCH` result, even after the direct child
 exits. A successfully handed-off detached Backend is outside that transient
-group. Windows normal successful stop is accepted; failed commands require
-bounded tree cancellation while the direct child is alive, or remain
-unconfirmed after it exits. Unconfirmed termination cannot authorize a failed
-start retry or parent automatic recovery.
+group.
+
+On Windows, normal successful commands can proceed without process-tree proof.
+The `install.retire` supervisor additionally confirms a package-replacement
+`stop --clients none` that exits cleanly with a non-degraded successful stop
+report, a successful non-skipped Backend stop, and only a successful, skipped
+DSH adapter report with `managed: false` and `reason: "not_managed"`. This
+invocation executes no external client-native commands. Read-only system
+probes and synchronous Backend termination remain allowed. The confirmation
+covers this stop invocation, not historical descendants of other operations.
+
+That confirmation allows a surviving update parent to recover an installation
+failure after retirement and before any restoration starts, subject to valid
+control evidence, the installed package's recovery support, and unrevoked
+permission. Recovery starts a new Backend instance from the package actually
+left on disk after npm exits. This normal-completion exception does not cover
+`start`, managed DSH commands that exit on their own, a dead updater, power loss,
+or a historical transition. Existing bounded `taskkill /T /F` confirmation while
+the direct child is alive remains valid; other unconfirmed calls cannot
+authorize a failed start retry or parent automatic recovery.
 
 The Backend spawn environment omits the one-shot recovery revision, attempt,
 and lifecycle deadline. Native DSH spawn environments also omit the deadline;
@@ -507,7 +523,8 @@ nonce. Diagnostic forwarding remains best effort and cannot replace the
 installation outcome. The same transport carries a separate versioned
 `transition_control` message, never a diagnostic field: transition ID,
 `install.retire` or `install.restore`, invocation ID, and `started` or `ended`
-phase. An ended message includes a boolean process-tree termination result.
+phase. An ended message includes a boolean process-tree termination result;
+the Windows clientless-stop rule above can supply it only for `install.retire`.
 Before launching a supervised modifying call, the child must publish its
 started message. The parent strictly validates message fields, nonce, identity,
 ordering, and matching end results. Every started call must end with confirmed

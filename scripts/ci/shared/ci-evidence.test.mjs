@@ -243,6 +243,18 @@ test("typed projections keep allowlisted fields and drop free text, secrets and 
   { openCodeServer: { state: "exited", exitCode: 3 }, backend: { state: "alive" }, worker: { state: "absent" } });
 });
 
+test("product diagnostic projections preserve unconfirmed recovery and drop unknown outcomes", () => {
+  const diagnostic = { errorCode: "UPDATE_INSTALL_FAILED", commandExitCode: 23 };
+  const projected = projectProductDiagnostics({ ok: true, skipped: 0, records: [
+    { ...diagnostic, recoveryStatus: "process-tree-unconfirmed" },
+    { ...diagnostic, recoveryStatus: "unknown-recovery-outcome" },
+  ] });
+  assert.deepEqual(projected, { ok: true, skipped: 0, records: [
+    { ...diagnostic, recoveryStatus: "process-tree-unconfirmed" },
+    diagnostic,
+  ] });
+});
+
 test("state readers report trace types, file sizes and timing without content", async (t) => {
   const stateHome = await workspace(t);
   const session = join(stateHome, "debug", "traces", "opencode", "2026-10-16", "session-a");

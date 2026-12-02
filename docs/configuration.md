@@ -310,7 +310,22 @@ result. A prior successful stop does not authorize recovery after an
 unconfirmed start. These control results are separate from diagnostics. Missing
 or invalid results leave the transition in place for explicit recovery.
 Service recovery does not turn a failed package update into success. Recovery
-uses the package actually left on disk after npm exits, including after rollback.
+starts a new Backend instance using the package actually left on disk after npm
+exits, including after rollback.
+
+On Windows, a clean package-replacement `stop --clients none` can provide the
+required confirmation when the Backend stop succeeds and the only adapter
+report is skipped, unmanaged DSH (`reason: "not_managed"`). This stop executes
+no external client-native commands. If installation then fails before any
+restoration starts, the surviving updater can restore service, provided its
+control evidence is valid, the installed package supports recovery, permission
+has not been revoked, and restoration succeeds.
+
+This exception does not confirm `start` or managed DSH commands that exit on
+their own. It does not recover a dead updater, power loss, forced termination,
+or a historical pending transition. Existing confirmation from successful
+outer `taskkill /T /F` cancellation remains valid; an unconfirmed restoration
+still prevents another automatic start even after a confirmed stop.
 
 Automatic restoration requires permission for that exact transition, stored in
 `runtime/install/package-recovery.json`. Ordinary stop, restart and uninstall

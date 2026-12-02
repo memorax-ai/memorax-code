@@ -21,6 +21,7 @@ import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parse } from "../../../ts/memorax-code-backend/node_modules/smol-toml/dist/index.js";
 import { stageAdapterCommon } from "./support/stage-package-fixture.mjs";
+import { attachRealBackendRuntime } from "./support/real-package-transition-fixture.mjs";
 
 const packageRoot = dirname(dirname(fileURLToPath(import.meta.url)));
 const transitionRelativePath = join("runtime", "install", "package-transition.json");
@@ -763,6 +764,182 @@ test("successful Windows lifecycle commands proceed without fabricating control 
   assert.equal(outcome.transitionControl.confirmed, false);
 });
 
+test("Windows clientless replacement stop proof requires every report and invocation condition", async (t) => {
+  const { api, options } = await lifecycleRunnerFixture(t);
+  const candidate = {
+    options: { ...options, platform: "win32", args: ["stop", "--home", options.memoraxCodeHome, "--clients", "none", "--json"] },
+    operation: "install.retire",
+    env: { MEMORAX_CODE_PACKAGE_REPLACEMENT: "1" },
+    outcome: {
+      result: { status: 0, signal: null },
+      report: clientlessStopReport(),
+    },
+  };
+  const confirms = value => api.isConfirmedWindowsClientlessReplacementStop(value.options, value.operation, value.env, value.outcome);
+  assert.equal(confirms(candidate), true);
+  for (const [name, mutate] of [
+    ["non-Windows", value => { value.options.platform = "linux"; }],
+    ["restore operation", value => { value.operation = "install.restore"; }],
+    ["uncontrolled operation", value => { delete value.operation; }],
+    ["replacement absent", value => { delete value.env.MEMORAX_CODE_PACKAGE_REPLACEMENT; }],
+    ["replacement disabled", value => { value.env.MEMORAX_CODE_PACKAGE_REPLACEMENT = "0"; }],
+    ["replacement truthy alias", value => { value.env.MEMORAX_CODE_PACKAGE_REPLACEMENT = "true"; }],
+    ["replacement non-string", value => { value.env.MEMORAX_CODE_PACKAGE_REPLACEMENT = 1; }],
+    ["start command", value => { value.options.args[0] = "start"; }],
+    ["status command", value => { value.options.args[0] = "status"; }],
+    ["different home", value => { value.options.args[2] = join(options.memoraxCodeHome, "another"); }],
+    ["missing selection", value => { value.options.args.splice(3, 2); }],
+    ["selected client", value => { value.options.args[4] = "codex"; }],
+    ["inline selection", value => { value.options.args.splice(3, 2, "--clients=none"); }],
+    ["competing selection", value => { value.options.args.push("--clients", "dsh"); }],
+    ["missing JSON flag", value => { value.options.args.pop(); }],
+    ["command error", value => { value.outcome.result.error = { code: "EIO" }; }],
+    ["signal", value => { value.outcome.result.signal = "SIGTERM"; }],
+    ["nonzero exit", value => { value.outcome.result.status = 7; }],
+    ["missing exit status", value => { delete value.outcome.result.status; }],
+    ["null report", value => { value.outcome.report = null; }],
+    ["array report", value => { value.outcome.report = []; }],
+    ["wrong action", value => { value.outcome.report.action = "start"; }],
+    ["missing action", value => { delete value.outcome.report.action; }],
+    ["unsuccessful report", value => { value.outcome.report.ok = false; }],
+    ["missing report success", value => { delete value.outcome.report.ok; }],
+    ["degraded", value => { value.outcome.report.degraded = true; }],
+    ["missing Backend", value => { delete value.outcome.report.backend; }],
+    ["failed Backend", value => { value.outcome.report.backend.ok = false; }],
+    ["missing Backend success", value => { delete value.outcome.report.backend.ok; }],
+    ["skipped Backend", value => { value.outcome.report.backend.skipped = true; }],
+    ["missing DSH", value => { delete value.outcome.report.dshAdapter; }],
+    ["failed DSH", value => { value.outcome.report.dshAdapter.ok = false; }],
+    ["missing DSH success", value => { delete value.outcome.report.dshAdapter.ok; }],
+    ["DSH executed", value => { value.outcome.report.dshAdapter.skipped = false; }],
+    ["missing DSH skipped", value => { delete value.outcome.report.dshAdapter.skipped; }],
+    ["managed DSH", value => { value.outcome.report.dshAdapter.managed = true; }],
+    ["missing DSH ownership", value => { delete value.outcome.report.dshAdapter.managed; }],
+    ["different DSH reason", value => { value.outcome.report.dshAdapter.reason = "unavailable"; }],
+    ["missing DSH reason", value => { delete value.outcome.report.dshAdapter.reason; }],
+    ["another known adapter", value => { value.outcome.report.codexAdapter = { ok: true }; }],
+    ["unknown future adapter", value => { value.outcome.report.futureAdapter = { ok: true, skipped: true }; }],
+  ]) {
+    const changed = structuredClone(candidate);
+    mutate(changed);
+    assert.equal(confirms(changed), false, name);
+  }
+});
+
+test("Windows retirement relay preserves native-command exclusions and existing taskkill proof", async (t) => {
+  for (const scenario of ["clientless", "managed-dsh", "nonzero", "signal", "invalid-json", "not-ok", "timeout-exit", "taskkill"]) {
+    await t.test(scenario, async () => {
+      const fixture = await createFixture({ withDshState: true });
+      t.after(fixture.cleanup);
+      const api = await import(pathToFileURL(join(fixture.root, "lib", "package-transition.mjs")).href);
+      const diagnostics = await import(pathToFileURL(join(fixture.root, "lib", "update-diagnostics.mjs")).href);
+      let leader;
+      const installation = await diagnostics.runUpdateInstallWithDiagnostics(async env => {
+        const command = api.runNpmPreinstallPackageTransition({
+          memoraxCodeHome: fixture.home, memoraxCodeBin: join(fixture.root, "bin", "memorax-code.mjs"),
+          packageVersion: "9.8.7-test", platform: "win32", commandTimeoutMs: 50, terminationTimeoutMs: 50,
+          env: { ...env, SystemRoot: "C:\\Windows" },
+          spawnImpl: (executable) => {
+            if (executable === "C:\\Windows\\System32\\taskkill.exe") {
+              return simulatedLifecycleChild(child => {
+                finishSimulatedChild(child, 0);
+                finishSimulatedChild(leader, null, "", "SIGKILL");
+              });
+            }
+            leader = simulatedLifecycleChild(child => {
+              if (scenario === "taskkill") return;
+              if (scenario === "timeout-exit") {
+                child.emit("exit", 0, null);
+                return; // A descendant retains the output pipe beyond the deadline.
+              }
+              const report = clientlessStopReport();
+              if (scenario === "managed-dsh") report.dshAdapter = { ok: true, managed: true, installed: false, enabled: false };
+              if (scenario === "not-ok") report.ok = false;
+              finishSimulatedChild(child, scenario === "nonzero" ? 7 : scenario === "signal" ? null : 0,
+                scenario === "invalid-json" ? "invalid-json" : JSON.stringify(report), scenario === "signal" ? "SIGTERM" : null);
+            });
+            return leader;
+          },
+        });
+        if (["clientless", "managed-dsh"].includes(scenario)) assert.equal((await command).disposition, "retired");
+        else await assert.rejects(command);
+        return { exitCode: 23 };
+      }, { MEMORAX_CODE_PACKAGE_TRANSITION_ID: validTransition().transitionId, MEMORAX_CODE_PACKAGE_UPDATE_PARENT: "1" });
+      assert.equal(installation.transitionControl.confirmed, ["clientless", "taskkill"].includes(scenario));
+    });
+  }
+});
+
+test("confirmed Windows retirement of a live clientless Backend enables parent recovery before restoration begins", { timeout: 30_000 }, async t => {
+  const fixture = await createFixture({ publicUpdate: true, npmMode: "before-postinstall", lifecyclePlatform: "win32" });
+  t.after(() => fixture.cleanup());
+  await attachRealBackendRuntime(fixture);
+  assert.equal(await pathExists(join(fixture.home, dshStateRelativePath)), false);
+  const failed = await runEntry(fixture, "update");
+  assert.equal(failed.code, 23, failed.stdout + failed.stderr);
+  const summary = (await readDiagnostics(fixture)).find(record => record.operation === "update");
+  assert.equal(summary.recoveryStatus, "restored", failed.stderr);
+  const control = JSON.parse(await readFile(fixture.controlPath, "utf8"));
+  assert.deepEqual(control.map(({ operation, phase, processTreeTerminated }) => ({ operation, phase, processTreeTerminated })), [
+    { operation: "install.retire", phase: "started", processTreeTerminated: undefined },
+    { operation: "install.retire", phase: "ended", processTreeTerminated: true },
+  ]);
+  const calls = await readCalls(fixture);
+  assert.deepEqual(calls.map(({ command }) => command), ["stop", "start", "status"]);
+  assert.equal(calls[0].npmExit, undefined);
+  assert.equal(calls[1].npmExit.exitCode, 23, "the real follow-up start runs only after the synthetic npm process has exited");
+  const reports = await fixture.readReports();
+  const stopped = reports.find(({ command }) => command === "stop").report;
+  assert.equal(stopped.ok, true);
+  assert.equal(stopped.backend.state.pid, fixture.originalBackend.pid);
+  assert.equal(stopped.dshAdapter.reason, "not_managed");
+  assert.equal(stopped.dshAdapter.managed, false);
+  assert.equal(stopped.dshAdapter.skipped, true);
+  assert.deepEqual(Object.keys(stopped).filter(key => key.endsWith("Adapter")), ["dshAdapter"]);
+  const restored = JSON.parse(await readFile(fixture.pidPath, "utf8"));
+  assert.notEqual(restored.pid, fixture.originalBackend.pid);
+  assert.notEqual(restored.instanceId, fixture.originalBackend.instanceId);
+  const health = await fetch(`${fixture.backendUrl}/health`).then(response => response.json());
+  assert.equal(health.instanceId, restored.instanceId);
+  assert.equal(reports.find(({ command }) => command === "status").report.ok, true);
+  assert.equal(await pathExists(fixture.transitionPath), false);
+  assert.equal(await pathExists(fixture.nativeCallsPath), false);
+});
+
+test("a confirmed Windows retire never substitutes for an unconfirmed real restoration", { timeout: 60_000 }, async t => {
+  for (const scenario of ["status-fails", "start-fails", "start-interrupted"]) {
+    await t.test(scenario, async subtest => {
+      const fixture = await createFixture({ publicUpdate: true, npmMode: "restore-failure", lifecyclePlatform: "win32",
+        startMode: scenario === "start-fails" ? "fail" : scenario === "start-interrupted" ? "signal" : "ok",
+        statusMode: scenario === "status-fails" ? "fail" : "ok" });
+      subtest.after(() => fixture.cleanup());
+      await attachRealBackendRuntime(fixture);
+      const failed = await runEntry(fixture, "update");
+      assert.equal(failed.code, 23, failed.stdout + failed.stderr);
+      const summary = (await readDiagnostics(fixture)).find(record => record.operation === "update");
+      assert.equal(summary.recoveryStatus, "process-tree-unconfirmed", failed.stderr);
+      const control = JSON.parse(await readFile(fixture.controlPath, "utf8"));
+      assert.deepEqual(control.filter(({ phase }) => phase === "ended").map(({ operation, processTreeTerminated }) => ({ operation, processTreeTerminated })), [
+        { operation: "install.retire", processTreeTerminated: true },
+        { operation: "install.restore", processTreeTerminated: false },
+      ]);
+      const calls = await readCalls(fixture);
+      assert.deepEqual(calls.map(({ command }) => command), scenario === "status-fails" ? ["stop", "start", "status"] : ["stop", "start"]);
+      assert.ok(calls.every(({ npmExit }) => npmExit === undefined), "the parent must not launch a second start after npm exits");
+      assert.equal(JSON.parse(await readFile(fixture.transitionPath, "utf8")).state, "retired");
+      if (scenario === "status-fails") {
+        const reports = await fixture.readReports();
+        assert.equal(reports.find(({ command }) => command === "start").report.ok, true);
+        assert.equal(reports.find(({ command }) => command === "status").report.ok, false);
+        assert.notEqual(JSON.parse(await readFile(fixture.pidPath, "utf8")).pid, fixture.originalBackend.pid);
+      } else {
+        assert.equal(await pathExists(fixture.pidPath), false);
+      }
+      assert.equal(await pathExists(fixture.nativeCallsPath), false);
+    });
+  }
+});
+
 test("the update parent never retries an unconfirmed stop or restore invocation", async (t) => {
   for (const [npmMode, expectedState, expectedCalls, exitCode] of [
     ["unconfirmed-stop", "retiring", ["stop"], 23],
@@ -1278,6 +1455,11 @@ function finishSimulatedChild(child, code, stdout = "", signal = null) {
   child.emit("close", code, signal);
 }
 
+function clientlessStopReport() {
+  return { ok: true, action: "stop", backend: { ok: true },
+    dshAdapter: { ok: true, skipped: true, managed: false, reason: "not_managed" } };
+}
+
 async function createFixture({
   homeName = "memorax-code-home",
   pid,
@@ -1291,6 +1473,7 @@ async function createFixture({
   withDshState = false,
   publicUpdate = false,
   npmMode,
+  lifecyclePlatform,
 } = {}) {
   const root = await mkdtemp(join(tmpdir(), "memorax-code-package-transition-"));
   const home = join(root, homeName);
@@ -1340,7 +1523,7 @@ async function createFixture({
       '',
     ].join("\n"));
   }
-  if (npmMode) await writeFile(join(root, "lib", "npm-invocation.mjs"), fakeNpmSource({ root, npmLogPath, npmMode }));
+  if (npmMode) await writeFile(join(root, "lib", "npm-invocation.mjs"), fakeNpmSource({ root, npmLogPath, npmMode, lifecyclePlatform }));
   await writeFile(join(root, "package.json"), `${JSON.stringify({
     name: "@memorax/memorax-code-transition-test",
     version: "9.8.7-test",
@@ -1370,6 +1553,8 @@ async function createFixture({
     home,
     logPath,
     npmLogPath,
+    controlPath: join(root, "transition-control.json"),
+    npmExitPath: join(root, "npm-exit.json"),
     transitionPath,
     completionPath,
     pidPath,
@@ -1383,7 +1568,7 @@ async function createFixture({
   };
 }
 
-function fakeNpmSource({ root, npmLogPath, npmMode }) {
+function fakeNpmSource({ root, npmLogPath, npmMode, lifecyclePlatform }) {
   const runner = npmMode === "install-scripts" ? [
     'import { spawnSync } from "node:child_process";',
     `const scripts = ${JSON.stringify(["memorax-code-npm-preinstall", "memorax-code-plugin-postinstall"].map(name => join(root, "bin", name + ".mjs")))};`,
@@ -1397,7 +1582,7 @@ function fakeNpmSource({ root, npmLogPath, npmMode }) {
     `import { runNpmPreinstallPackageTransition, runNpmPostinstallPackageTransition } from ${JSON.stringify(pathToFileURL(join(root, "lib", "package-transition.mjs")).href)};`,
     `import { reportUpdateFailure } from ${JSON.stringify(pathToFileURL(join(root, "lib", "update-diagnostics.mjs")).href)};`,
     `import { clearPackageRecoveryPermit } from ${JSON.stringify(pathToFileURL(join(root, "lib", "memorax-code-adapter-common", "src", "package-recovery.mjs")).href)};`,
-    `const options = { memoraxCodeHome: process.env.MEMORAX_CODE_HOME, env: process.env, memoraxCodeBin: ${JSON.stringify(join(root, "bin", "memorax-code.mjs"))}, packageVersion: "9.8.7-test" };`,
+    `const options = { memoraxCodeHome: process.env.MEMORAX_CODE_HOME, env: process.env, memoraxCodeBin: ${JSON.stringify(join(root, "bin", "memorax-code.mjs"))}, packageVersion: "9.8.7-test", platform: ${JSON.stringify(lifecyclePlatform)} };`,
     'const cannotConfirm = () => { throw Object.assign(new Error("fixture cannot inspect process group"), { code: "EPERM" }); };',
     'if (process.env.MEMORAX_CODE_TEST_NPM_MODE === "unconfirmed-stop") options.killImpl = cannotConfirm;',
     'try { await runNpmPreinstallPackageTransition(options); }',
@@ -1425,18 +1610,24 @@ function fakeNpmSource({ root, npmLogPath, npmMode }) {
     '  process.exit(23);',
     '}',
   ].join("\n");
-  return `import { appendFileSync } from "node:fs";
+  return `import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 export async function runNpmCommand(args, { env, stdio }) {
   appendFileSync(${JSON.stringify(npmLogPath)}, JSON.stringify(args) + "\\n");
   const result = spawnSync(process.execPath, ["--input-type=module", "-e", ${JSON.stringify(runner)}], {
     env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"],
   });
+  if (env.MEMORAX_CODE_UPDATE_DIAGNOSTIC_PATH) {
+    const messages = readFileSync(env.MEMORAX_CODE_UPDATE_DIAGNOSTIC_PATH, "utf8").trim().split("\\n").map(JSON.parse);
+    writeFileSync(${JSON.stringify(join(root, "transition-control.json"))}, JSON.stringify(messages.filter(message => message.kind === "transition_control")));
+  }
+  writeFileSync(${JSON.stringify(join(root, "npm-exit.json"))}, JSON.stringify({ exitCode: result.status, signal: result.signal }));
   if (stdio === "inherit") process.stderr.write(result.stderr ?? "");
   return { exitCode: result.status ?? 1, signal: result.signal };
 }
 export function resolveNpmInvocation() { throw new Error("Unexpected registry lookup"); }
-export { resolveNpmInvocation as resolveNpmExecPath, resolveNpmInvocation as npmCommandCwd,
+export { resolveNpmExecPath } from "./memorax-code-adapter-common/src/windows-cli-invocation.mjs";
+export { resolveNpmInvocation as npmCommandCwd,
   resolveNpmInvocation as waitForChildProcess };
 `;
 }
@@ -1518,7 +1709,7 @@ async function runEntry(fixture, entry, {
     ], {
       cwd,
       env: {
-        ...process.env,
+        ...(fixture.cleanEnv ? {} : process.env),
         ...fixture.env,
         MEMORAX_CODE_HOME: entry === "recover" ? join(fixture.root, "unrelated-home") : memoraxCodeHome,
       },

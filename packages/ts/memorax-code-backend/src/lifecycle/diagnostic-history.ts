@@ -187,7 +187,7 @@ function projectRecord(raw: unknown, id: string): DiagnosticRecord {
     record[key] = input[key];
   }
   if (input.recoveryStatus !== undefined) {
-    if (typeof input.recoveryStatus !== "string" || !["restored", "failed", "not-attempted", "unsupported-package"].includes(input.recoveryStatus)) throw new DiagnosticReadError("DIAGNOSTIC_RECORD_INVALID");
+    if (typeof input.recoveryStatus !== "string" || !["restored", "failed", "not-attempted", "process-tree-unconfirmed", "unsupported-package"].includes(input.recoveryStatus)) throw new DiagnosticReadError("DIAGNOSTIC_RECORD_INVALID");
     record.recoveryStatus = input.recoveryStatus as DiagnosticRecordFields["recoveryStatus"];
   }
   if (input.configState !== undefined) {
