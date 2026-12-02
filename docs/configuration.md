@@ -387,13 +387,14 @@ plugin command to initialize the standard `headless` Profile when that name is
 available. Ordinary stop and uninstall remove the MemoraX Code adapter from this
 Profile but preserve the Profile and its native data.
 
-Package replacement (`MEMORAX_CODE_PACKAGE_REPLACEMENT=1`) instead quiesces DSH
-and stops the Backend without invoking DSH or changing its Profiles. The installed
-plugin, generation, and managed Profile list remain in place with runtime authority
-disabled. Active-client intent is retained, and replacement start prefers it over
-`config.toml`. The static bundled Skill remains discoverable and readable during
-this window; automatic handling and Backend recovery are disabled. A DSH process
-started during the window needs a restart or plugin reload after activation.
+A successful package-replacement stop (`MEMORAX_CODE_PACKAGE_REPLACEMENT=1`)
+instead quiesces DSH and stops the Backend without invoking DSH or changing its
+Profiles. The installed plugin, generation, and managed Profile list remain in
+place with runtime authority disabled. Active-client intent is retained, and
+replacement start prefers it over `config.toml`. The static bundled Skill remains
+discoverable and readable during this window; automatic handling and Backend
+recovery are disabled. A DSH process started during the window needs a restart or
+plugin reload after activation.
 
 For npm-installed DSH, built-in bundle checks resolve from the selected DSH
 installation first, then the Profile module tree for legacy installations.

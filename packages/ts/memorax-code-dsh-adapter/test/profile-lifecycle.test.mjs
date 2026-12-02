@@ -833,7 +833,7 @@ for (const value of [null, false, 0, "", [], true, 1, "invalid"]) {
     assert.equal(status.ok, false);
     assert.equal(status.reason, "state_invalid");
     await withDshPluginLifecycleLock(options, (lifecycle) => {
-      for (const operation of ["status", "quiesce", "disable", "ensureInstalled", "activate"]) {
+      for (const operation of ["status", "quiesce", "disable", "remove", "ensureInstalled", "activate"]) {
         const report = lifecycle[operation]();
         assert.equal(report.ok, false, operation);
         assert.equal(report.reason, "state_invalid", operation);
@@ -841,6 +841,77 @@ for (const value of [null, false, 0, "", [], true, 1, "invalid"]) {
         assert.equal(readFileSync(statePath, "utf8"), original, operation);
       }
     });
+  });
+}
+
+test("DSH treats an absent state file as unmanaged without creating it or invoking DSH", async (t) => {
+  const { initialOptions, statePath, profilesRoot } = await createReconciliationFixture(t);
+  // Supply Profile-linked version metadata without a discoverable Windows CLI.
+  const dshPackageRoot = join(profilesRoot, "node_modules", "@deepseek-ai", "dsh");
+  mkdirSync(join(dshPackageRoot, "lib"), { recursive: true });
+  writeJson(join(dshPackageRoot, "package.json"), {
+    name: "@deepseek-ai/dsh", version: "0.1.0-rc.6", bin: { dsh: "lib/bin.js" },
+  });
+  writeFileSync(join(dshPackageRoot, "lib", "bin.js"), "#!/usr/bin/env node\n");
+  rmSync(statePath);
+  assert.equal(existsSync(statePath), false);
+  const runDsh = t.mock.fn(() => assert.fail("absent state must not invoke DSH"));
+  const options = {
+    ...initialOptions,
+    windowsCliResolution: { platform: "win32", whereOutput: "" },
+    runDsh,
+  };
+  const status = collectDshAdapterStatus(options);
+  assert.equal(status.ok, true);
+  assert.equal(status.managed, false);
+  assert.equal(status.reason, "not_managed");
+  assert.equal(status.skipped, true);
+  assert.equal(existsSync(statePath), false);
+  await withDshPluginLifecycleLock(options, (lifecycle) => {
+    assert.deepEqual(lifecycle.status(), {
+      ok: true, action: "dsh-plugin-status", runtime: "dsh",
+      installed: false, enabled: false, managed: false, profiles: [],
+    });
+    assert.equal(existsSync(statePath), false);
+    for (const operation of ["quiesce", "disable", "remove", "activate"]) {
+      assert.deepEqual(lifecycle[operation](), {
+        ok: true, action: `dsh-plugin-${operation}`, runtime: "dsh",
+        installed: false, enabled: false, managed: false, skipped: true, reason: "not_managed",
+      }, operation);
+      assert.equal(existsSync(statePath), false, operation);
+    }
+  });
+  assert.equal(existsSync(statePath), false);
+  assert.equal(runDsh.mock.callCount(), 0);
+});
+
+for (const unreadable of ["malformed JSON", "directory"]) {
+  test(`DSH fails closed on unreadable state (${unreadable})`, async (t) => {
+    const { initialOptions, statePath } = await createReconciliationFixture(t);
+    const malformed = "{not-valid-json\n";
+    if (unreadable === "directory") {
+      rmSync(statePath);
+      mkdirSync(statePath);
+    } else {
+      writeFileSync(statePath, malformed);
+    }
+    const runDsh = t.mock.fn(() => assert.fail("unreadable state must not invoke DSH"));
+    const options = { ...initialOptions, runDsh };
+    await withDshPluginLifecycleLock(options, (lifecycle) => {
+      for (const operation of ["collect", "status", "quiesce", "disable", "remove", "ensureInstalled", "activate"]) {
+        const report = operation === "collect" ? collectDshAdapterStatus(options) : lifecycle[operation]();
+        assert.equal(report.ok, false, operation);
+        assert.equal(report.reason, "state_unreadable", operation);
+        assert.equal(report.skipped, undefined, operation);
+        if (unreadable === "directory") {
+          assert.equal(fs.statSync(statePath).isDirectory(), true, operation);
+          assert.deepEqual(readdirSync(statePath), [], operation);
+        } else {
+          assert.equal(readFileSync(statePath, "utf8"), malformed, operation);
+        }
+      }
+    });
+    assert.equal(runDsh.mock.callCount(), 0);
   });
 }
 

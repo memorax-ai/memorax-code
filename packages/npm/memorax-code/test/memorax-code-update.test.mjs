@@ -113,9 +113,19 @@ test("an offline legacy recovery install obtains Backend permission and respects
 test("real v0.1.25 restores quiesced DSH after package rollback but still rejects retiring", { timeout: 180_000 }, async (t) => {
   const repoRoot = join(packageRoot, "..", "..", "..");
   const release = spawnSync("git", ["rev-parse", "--verify", "refs/tags/v0.1.25^{commit}"], { cwd: repoRoot, encoding: "utf8" });
+  assert.ifError(release.error);
   if (release.status !== 0) {
-    t.skip("requires the local v0.1.25 source tag; shallow checkouts do not include release history");
-    return;
+    const shallow = spawnSync("git", ["rev-parse", "--is-shallow-repository"], { cwd: repoRoot, encoding: "utf8" });
+    assert.ifError(shallow.error);
+    assert.equal(shallow.status, 0, shallow.stderr);
+    const tagRef = spawnSync("git", ["show-ref", "--verify", "--quiet", "refs/tags/v0.1.25"], { cwd: repoRoot, encoding: "utf8" });
+    assert.ifError(tagRef.error);
+    if (process.env.MEMORAX_CODE_REQUIRE_RELEASE_TAG_TESTS !== "1"
+      && shallow.stdout.trim() === "true" && tagRef.status === 1) {
+      t.skip("the v0.1.25 source tag is absent from this shallow checkout");
+      return;
+    }
+    assert.equal(release.status, 0, `requires a valid v0.1.25 source tag: ${release.stderr}`);
   }
   const root = await mkdtemp(join(tmpdir(), "memorax-code-v0125-rollback-"));
   const candidate = await createPackageFixture("0.1.26-test");
@@ -195,6 +205,7 @@ test("real v0.1.25 restores quiesced DSH after package rollback but still reject
   const pidPath = join(home, "runtime", "backend", "backend.pid.json");
   const install = (tarball, extra = []) => offlineNpm(["install", "-g", "--prefix", prefix,
     "--offline", "--no-audit", "--no-fund", "--foreground-scripts", ...extra, tarball], root, env);
+  let completed = false;
   try {
     const initial = install(tarballs[0], ["--ignore-scripts"]);
     assert.equal(initial.status, 0, initial.stdout + initial.stderr);
@@ -246,8 +257,12 @@ test("real v0.1.25 restores quiesced DSH after package rollback but still reject
     assert.equal(status.backend.ok, true);
     assert.equal(status.dshAdapter.enabled, true);
     assert.equal(await readFile(fixture.dshProfilePath, "utf8"), originalProfile);
+    completed = true;
   } finally {
-    run(process.execPath, [join(backendRoot, "dist", "memorax-code.js"), "stop", "--home", home, "--clients", "none", "--json"], root, env);
+    const stopped = spawnSync(process.execPath, [join(backendRoot, "dist", "memorax-code.js"), "stop", "--home", home, "--clients", "none", "--json"], {
+      cwd: root, env, encoding: "utf8", timeout: 60_000,
+    });
+    if (completed) assert.equal(stopped.status, 0, stopped.stdout + stopped.stderr);
   }
 });
 
