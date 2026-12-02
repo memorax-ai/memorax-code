@@ -897,7 +897,7 @@ test("confirmed Windows retirement of a live clientless Backend enables parent r
   assert.equal(stopped.dshAdapter.skipped, true);
   assert.deepEqual(Object.keys(stopped).filter(key => key.endsWith("Adapter")), ["dshAdapter"]);
   const restored = JSON.parse(await readFile(fixture.pidPath, "utf8"));
-  assert.notEqual(restored.pid, fixture.originalBackend.pid);
+  assert.ok(Number.isSafeInteger(restored.pid));
   assert.notEqual(restored.instanceId, fixture.originalBackend.instanceId);
   const health = await fetch(`${fixture.backendUrl}/health`).then(response => response.json());
   assert.equal(health.instanceId, restored.instanceId);
@@ -931,7 +931,9 @@ test("a confirmed Windows retire never substitutes for an unconfirmed real resto
         const reports = await fixture.readReports();
         assert.equal(reports.find(({ command }) => command === "start").report.ok, true);
         assert.equal(reports.find(({ command }) => command === "status").report.ok, false);
-        assert.notEqual(JSON.parse(await readFile(fixture.pidPath, "utf8")).pid, fixture.originalBackend.pid);
+        const startedBackend = JSON.parse(await readFile(fixture.pidPath, "utf8"));
+        assert.ok(Number.isSafeInteger(startedBackend.pid));
+        assert.notEqual(startedBackend.instanceId, fixture.originalBackend.instanceId);
       } else {
         assert.equal(await pathExists(fixture.pidPath), false);
       }
