@@ -292,11 +292,13 @@ sequenceDiagram
   participant Service as managed Backend
 
   Note over NPM,Lifecycle: Package replacement path, also used by the updater below
+  NPM->>NPM: unpack replacement; npm owns rollback after failure
   opt running managed Backend or retained DSH state
     NPM->>Transition: record replacement intent
-    NPM->>Lifecycle: quiesce managed runtime
+    NPM->>Lifecycle: retire managed runtime with a bounded deadline
+    Lifecycle-->>NPM: stop result and transient-process outcome
+    NPM->>Transition: publish retired after PID authority is gone
   end
-  NPM->>NPM: install or replace package files
   opt successfully retired transition exists
     NPM->>Lifecycle: restore and verify managed runtime
     opt update parent requests reuse and effective client set is unchanged
@@ -309,9 +311,26 @@ sequenceDiagram
     end
     NPM->>Transition: consume only after successful status
   end
-  opt explicit recovery after failed restoration
+  opt supervised npm failure with validated termination results
+    Update->>Transition: lock and reread owned transition
+    alt invalid transition or revoked retirement permission
+      Update-->>User: retain transition and report failed recovery
+    else recovery permitted
+      opt transition is retiring
+        Update->>Lifecycle: complete bounded retirement
+        Update->>Transition: publish retired after PID authority is gone
+      end
+      Update->>Lifecycle: restore and verify the installed package
+      Update->>Transition: consume only after successful status
+    end
+  end
+  opt explicit recovery after confirming no active installer or native commands
     User->>Setup: update --recover
-    Setup->>Transition: lock and validate retired record
+    Setup->>Transition: lock and validate retiring or retired record
+    opt transition is retiring
+      Setup->>Lifecycle: complete bounded retirement
+      Setup->>Transition: publish retired after PID authority is gone
+    end
     Setup->>Lifecycle: restore and verify installed package
     Setup->>Transition: consume only after successful status
   end
@@ -383,29 +402,84 @@ Postinstall backfills after package-transition handling; fresh npm installation
 does not create the state home or configuration. The configuration lock remains
 separate from package-transition authority and its lock.
 
-Explicit `memorax-code update --recover` reuses package-transition restoration
-and its lock for the already installed package. The user's recovery request
-permits an expired retired record; unattended npm restoration retains its
-freshness limit. Both paths reject incomplete retirement, invalid records, and
-future timestamps, and consume state only after successful start and status.
+Explicit `memorax-code update --recover` holds the transition lock while it
+rereads and validates the installed package's transition. A valid `retiring`
+record completes bounded retirement and PID-authority removal before publishing
+`retired`; restoration then runs start and status before consuming the record.
+Explicit recovery renews the user's intent and accepts older records, but rejects
+future timestamps, malformed records, and unsupported versions. Unattended
+postinstall still accepts only a fresh `retired` record. Ordinary npm preinstall
+still rejects every pending transition.
+
+An older installation that cannot recover `retiring` can use the new package's
+explicit `MEMORAX_CODE_RECOVER_RETIRING=1` preinstall mode. Under the same
+transition lock, it accepts only valid, non-future `retiring` state, preserves
+the transition ID, reads the current stop revision, completes retirement, and
+publishes `retired`. It rejects absent state rather than falling through to
+normal installation. Postinstall then uses the existing permission-checked
+restoration path. Automatic updates do not enable this one-installation mode.
 
 Manual and automatic updates share an npm installation wrapper and an installation
 lock, separate from the transition lock acquired by npm's child scripts. The
-wrapper supplies an attempt ID, waits for npm to exit, and can restore only its
-own retired transition. A failed npm result remains failed even if service is
-restored. Recovery uses the package actually present after npm exits and requires
-its declared recovery protocol; rollback to an older unsupported CLI cannot
-authorize an automatic restart.
+wrapper supplies an attempt ID and waits for npm to exit. After failure, it can
+recover only its own `retiring` or `retired` transition, with validated termination
+results for every earlier retirement and restoration invocation. Recovery uses
+the package actually present after npm exits and requires its declared recovery
+protocol; rollback to an older unsupported CLI cannot authorize an automatic
+restart. A failed npm result remains failed even when service is restored.
+
+All recovery paths acquire locks in order: transition record, Backend lifecycle,
+then DSH state. Lifecycle start and stop never acquire the transition lock.
+Publishing `retired` and confirming its crash durability are distinct steps.
+A pre-publication failure leaves `retiring`; an unconfirmed directory sync after
+publication leaves the visible `retired` record and stops the operation before
+start, status, or consumption. No path rewrites that published record as
+`retiring` to describe a durability failure.
 
 The private `package-recovery.json` record is protected by the Backend lifecycle
 lock. Retirement checks the previously observed stop revision and, on success,
 grants permission for that transition ID. Ordinary stop, restart and uninstall
-replace it with a new stopped revision. Restoration validates permission inside
-the same lifecycle lock, so this restoration cannot undo a later user stop.
-The revision and attempt are removed from the environment before spawning the
-Backend. npm postinstall retries a recoverable failed start or status once,
-without repeating a successful start merely because status failed. Unknown
-historical transitions require explicit recovery; record age alone does not
+replace it with a new stopped revision. Completing an owned interrupted
+retirement accepts only the original revision or a permit already granted to
+that same attempt; any changed revision rejects automatic recovery. npm never
+grants permission itself. Restoration validates permission inside the Backend
+lifecycle lock, so it cannot undo a later user stop. Explicit manual recovery
+renews the user's intent rather than asserting an old automatic permit.
+
+Each package-transition command passes one absolute soft deadline through
+Backend and DSH lock waits, Backend health and stop waits, and each serial native
+DSH command, including rollback. The outer asynchronous supervisor retains a later hard
+cancellation deadline. On POSIX it alone creates the transient command's process
+group; native DSH children stay in that group. Stop and failed start require
+bounded termination and an explicit `ESRCH` result, even after the direct child
+exits. A successfully handed-off detached Backend is outside that transient
+group.
+
+On Windows, normal successful commands can proceed without process-tree proof.
+The `install.retire` supervisor additionally confirms a package-replacement
+`stop --clients none` that exits cleanly with a non-degraded successful stop
+report, a successful non-skipped Backend stop, and only a successful, skipped
+DSH adapter report with `managed: false` and `reason: "not_managed"`. This
+invocation executes no external client-native commands. Read-only system
+probes and synchronous Backend termination remain allowed. The confirmation
+covers this stop invocation, not historical descendants of other operations.
+
+That confirmation allows a surviving update parent to recover an installation
+failure after retirement and before any restoration starts, subject to valid
+control evidence, the installed package's recovery support, and unrevoked
+permission. Recovery starts a new Backend instance from the package actually
+left on disk after npm exits. This normal-completion exception does not cover
+`start`, managed DSH commands that exit on their own, a dead updater, power loss,
+or a historical transition. Existing bounded `taskkill /T /F` confirmation while
+the direct child is alive remains valid; other unconfirmed calls cannot
+authorize a failed start retry or parent automatic recovery.
+
+The Backend spawn environment omits the one-shot recovery revision, attempt,
+and lifecycle deadline. Native DSH spawn environments also omit the deadline;
+the current lifecycle invocation retains it until all phases finish. npm
+postinstall retries a recoverable failed start or status once, without repeating
+a successful start merely because status failed. Unknown historical transitions
+require explicit recovery; record age and the absence of an update lock do not
 prove that the installing process exited.
 Update failures and final recovery outcomes use the shared immutable diagnostic
 store. Recovery summaries link child diagnostic IDs without rewriting their
@@ -444,10 +518,24 @@ original failure. Existing Backend, client, or setup diagnostics cross the local
 parent/child process channel as validated metadata so the parent can reuse their
 IDs. Raw process output is not diagnostic authority. Reporting does not change
 update scheduling, package-transition authority, or recovery decisions.
-For npm lifecycle hooks, a private temporary relay uses a fresh per-installation
-nonce and bounded, projected metadata; the parent consumes it only after
-installation fails and removes it afterward. Relay creation, reading, writing, and cleanup are best
-effort and cannot replace the installation outcome.
+For npm lifecycle hooks, a private bounded relay uses a fresh per-installation
+nonce. Diagnostic forwarding remains best effort and cannot replace the
+installation outcome. The same transport carries a separate versioned
+`transition_control` message, never a diagnostic field: transition ID,
+`install.retire` or `install.restore`, invocation ID, and `started` or `ended`
+phase. An ended message includes a boolean process-tree termination result;
+the Windows clientless-stop rule above can supply it only for `install.retire`.
+Before launching a supervised modifying call, the child must publish its
+started message. The parent strictly validates message fields, nonce, identity,
+ordering, and matching end results. Every started call must end with confirmed
+termination. A prior retire result cannot stand in for a restore result, and a
+missing restore start is accepted only when retirement was confirmed and no
+restoration began. Invalid or unavailable control evidence prevents automatic
+recovery while preserving the actual transition state. The parent reads its final
+snapshot, closes the handle, and removes the admission path under the same relay
+lock used by writers.
+A later started write cannot authorize new work. The temporary directory is
+removed after the outcome is read.
 
 After completed setup, the managed Backend schedules a detached updater from
 the durable deadline, with bounded local wakeups to detect pending transitions

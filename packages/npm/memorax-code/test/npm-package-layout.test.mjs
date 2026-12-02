@@ -66,6 +66,12 @@ test("CodeBuddy adapter ships the canonical MemoraX skill", () => {
   assert.equal(isAllowedNpmPackPath("lib/memorax-code-codebuddy-adapter/skills/memorax-code/references/memorax-search.md"), true);
 });
 
+test("the lifecycle deadline helper is required in every npm package", () => {
+  const path = "lib/memorax-code-adapter-common/src/lifecycle-deadline.mjs";
+  assert.equal(isAllowedNpmPackFilePath(path), true);
+  assert.ok(requiredNpmPackagePaths({ bin: { "memorax-code": "bin/memorax-code.mjs" } }).includes(path));
+});
+
 test("Trae adapter ships the canonical MemoraX skill and Hook runtime", () => {
   assert.equal(isAllowedNpmPackPath("lib/memorax-code-trae-adapter/skills/memorax-code/SKILL.md"), true);
   assert.equal(isAllowedNpmPackPath("lib/memorax-code-trae-adapter/hooks/runtime-hook.mjs"), true);

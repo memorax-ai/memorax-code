@@ -2,6 +2,7 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { withJsonFileLockAsync } from "../../../memorax-code-adapter-common/src/config-utils.mjs";
 import { nonBlankPath } from "../../../memorax-code-adapter-common/src/runtime-record.mjs";
+import { LifecycleDeadlineError, lifecycleTimeoutMs, resolveLifecycleDeadline, type LifecycleDeadlineErrorCode } from "../../../memorax-code-adapter-common/src/lifecycle-deadline.mjs";
 import type { BackendServiceOptions } from "./contracts.js";
 
 const BACKEND_LIFECYCLE_LOCK_TIMEOUT_MS = 25000;
@@ -9,14 +10,15 @@ const BACKEND_LIFECYCLE_LOCK_STALE_MS = 5000;
 const BACKEND_LIFECYCLE_LOCK_RETRY_MS = 20;
 
 export class BackendLifecycleLockError extends Error {
-  readonly code: "BACKEND_LIFECYCLE_LOCK_TIMEOUT" | "BACKEND_LIFECYCLE_LOCK_FAILED";
+  readonly code: "BACKEND_LIFECYCLE_LOCK_TIMEOUT" | "BACKEND_LIFECYCLE_LOCK_FAILED" | LifecycleDeadlineErrorCode;
   readonly lockPath: string;
 
   constructor(lockPath: string, cause?: unknown) {
-    super(cause === undefined
+    super(cause instanceof LifecycleDeadlineError ? cause.message : cause === undefined
       ? `timed out waiting for Backend lifecycle authority lock: ${lockPath}`
       : `failed to acquire Backend lifecycle authority lock: ${lockPath}`, { cause });
-    this.code = cause === undefined ? "BACKEND_LIFECYCLE_LOCK_TIMEOUT" : "BACKEND_LIFECYCLE_LOCK_FAILED";
+    this.code = cause instanceof LifecycleDeadlineError ? cause.code
+      : cause === undefined ? "BACKEND_LIFECYCLE_LOCK_TIMEOUT" : "BACKEND_LIFECYCLE_LOCK_FAILED";
     this.name = "BackendLifecycleLockError";
     this.lockPath = lockPath;
   }
@@ -38,13 +40,16 @@ export async function withBackendLifecycleLock<T>(
   const target = backendLifecycleLockTarget(options);
   let entered = false;
   try {
+    const deadlineMs = resolveLifecycleDeadline(options);
+    const timeoutMs = lifecycleTimeoutMs(BACKEND_LIFECYCLE_LOCK_TIMEOUT_MS, { deadlineMs });
     return await withJsonFileLockAsync(target, () => {
+      lifecycleTimeoutMs(BACKEND_LIFECYCLE_LOCK_TIMEOUT_MS, { deadlineMs });
       entered = true;
       return operation();
     }, {
-      timeoutMs: BACKEND_LIFECYCLE_LOCK_TIMEOUT_MS,
+      timeoutMs,
       staleMs: BACKEND_LIFECYCLE_LOCK_STALE_MS,
-      retryMs: BACKEND_LIFECYCLE_LOCK_RETRY_MS,
+      retryMs: Math.min(BACKEND_LIFECYCLE_LOCK_RETRY_MS, timeoutMs),
     });
   } catch (error) {
     // An operation can acquire other locks; its failures retain their owner.

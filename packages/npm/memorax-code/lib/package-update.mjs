@@ -31,11 +31,14 @@ export async function installPackageUpdate(options) {
         MEMORAX_CODE_PACKAGE_TRANSITION_ID: transitionId,
         MEMORAX_CODE_PACKAGE_UPDATE_PARENT: "1",
         MEMORAX_CODE_PACKAGE_STOP_REVISION: readPackageRecoveryRevision(memoraxCodeHome) };
+      // The legacy recovery install is a one-shot manual preinstall request.
+      delete env.MEMORAX_CODE_RECOVER_RETIRING;
       let result;
       let failure;
+      let transitionControl;
       stage = "install";
       try {
-        ({ result, failure } = await runUpdateInstallWithDiagnostics(
+        ({ result, failure, transitionControl } = await runUpdateInstallWithDiagnostics(
           (installEnv) => runNpmCommand(npmArgs, { env: installEnv, stdio: options.stdio, windowsHide: true }), env,
         ));
       } catch (error) {
@@ -60,23 +63,30 @@ export async function installPackageUpdate(options) {
       failure.installedVersion = installedVersion;
       failure.targetVersion = options.targetVersion;
       failure.recoveryStatus = "not-attempted";
-      if (owned && transition.record.state === "retired") {
+      if (owned) {
         // A rolled-back old CLI cannot enforce cancellation by a subsequent stop.
-        if (installed?.memoraxCode?.updateRecoveryProtocol === 1) {
+        if (installed?.memoraxCode?.updateRecoveryProtocol !== 1) {
+          failure.recoveryStatus = "unsupported-package";
+        } else if (transitionControl?.transitionId !== transitionId || transitionControl.confirmed !== true) {
+          failure.recoveryStatus = "process-tree-unconfirmed";
+        } else {
           try {
             await runNpmPostinstallPackageTransition({
               memoraxCodeHome,
               memoraxCodeBin: join(packageRoot, "bin", "memorax-code.mjs"),
               expectedTransitionId: transitionId,
-              env,
+              recoverRetiring: transition.record.state === "retiring",
+              stopRevision: env.MEMORAX_CODE_PACKAGE_STOP_REVISION,
+              // This parent owns the verified follow-up directly; npm's relay
+              // has already been consumed and cannot supervise another child.
+              env: { ...env, MEMORAX_CODE_PACKAGE_UPDATE_PARENT: "",
+                MEMORAX_CODE_UPDATE_DIAGNOSTIC_PATH: undefined, MEMORAX_CODE_UPDATE_DIAGNOSTIC_NONCE: undefined },
             });
             failure.recoveryStatus = "restored";
           } catch (error) {
             failure.recoveryStatus = "failed";
             failure.recovery = updateFailure(error, "PACKAGE_TRANSITION_FAILED", "restore");
           }
-        } else {
-          failure.recoveryStatus = "unsupported-package";
         }
       }
       completedFailure = failure;

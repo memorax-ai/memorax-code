@@ -109,6 +109,7 @@ export function requiredNpmPackagePaths(manifest) {
     "bin/memorax-code-plugin-postinstall.mjs",
     "bin/memorax-code-setup.mjs",
     "lib/run-entrypoint.mjs",
+    "lib/memorax-code-adapter-common/src/lifecycle-deadline.mjs",
     ...(manifest.memoraxCode?.updateRecoveryProtocol === 1 ? [
       "lib/package-update.mjs",
       "lib/memorax-code-adapter-common/src/package-recovery.mjs",

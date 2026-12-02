@@ -46,19 +46,21 @@ test("the detached Backend starts without any one-shot Hook recovery environment
   const port = await freePort();
   const observed = join(home, "observed.json");
   const probe = join(home, "observe-service.mjs");
-  const markers = ["MEMORAX_CODE_HOOK_RECOVERY_CLIENT", "MEMORAX_CODE_DSH_ADAPTER_RECOVERY", "MEMORAX_CODE_DSH_ADAPTER_EXPECTED_REVISION"];
+  const markers = ["MEMORAX_CODE_HOOK_RECOVERY_CLIENT", "MEMORAX_CODE_DSH_ADAPTER_RECOVERY", "MEMORAX_CODE_DSH_ADAPTER_EXPECTED_REVISION", "MEMORAX_CODE_LIFECYCLE_DEADLINE_MS"];
   const previous = markers.map(key => process.env[key]);
   try {
     await writeFile(probe, 'import { writeFileSync } from "node:fs";\n'
       + 'writeFileSync(' + JSON.stringify(observed) + ', JSON.stringify(' + JSON.stringify(markers) + '.map(key => Object.hasOwn(process.env, key))));\n');
-    [process.env[markers[0]], process.env[markers[1]], process.env[markers[2]]] = ["codex", "1", "fixture-revision"];
+    const deadline = String(Date.now() + 10_000);
+    [process.env[markers[0]], process.env[markers[1]], process.env[markers[2]], process.env[markers[3]]] = ["codex", "1", "fixture-revision", deadline];
     const started = await startBackendService({ home, port, timeoutMs: 5000 }, {
       spawnProcess: (command, args, options) => spawn(command, args, {
         ...options, env: { ...options.env, NODE_OPTIONS: "--import=" + pathToFileURL(probe).href },
       }),
     });
     assert.equal(started.ok, true, started.error);
-    assert.deepEqual(JSON.parse(await readFile(observed, "utf8")), [false, false, false]);
+    assert.deepEqual(JSON.parse(await readFile(observed, "utf8")), [false, false, false, false]);
+    assert.equal(process.env.MEMORAX_CODE_LIFECYCLE_DEADLINE_MS, deadline);
   } finally {
     markers.forEach((key, index) => restoreEnv(key, previous[index]));
     const stopped = await stopBackendService({ home, port, timeoutMs: 5000 });

@@ -45,6 +45,7 @@ type ProcessCommandLineProbeSpawnResult = {
 };
 
 export type ProcessCommandLineProbeRuntime = {
+  timeoutMs?: number;
   env?: NodeJS.ProcessEnv;
   platform?: NodeJS.Platform;
   readFileSync?: (path: string) => Buffer;
@@ -69,10 +70,12 @@ export function isProcessAlive(pid: number): boolean {
 
 // The caller owns the identity check and must still wait for actual exit.
 // POSIX sends SIGTERM to the Backend so its shutdown handler can drain work.
-export function terminateProcessTree(pid: number): boolean {
+export function terminateProcessTree(pid: number, options: { timeoutMs?: number } = {}): boolean {
   if (!Number.isSafeInteger(pid) || pid <= 0) return false;
   if (!isProcessAlive(pid)) return true;
   if (process.platform === "win32") {
+    const timeoutMs = Math.min(PROCESS_TERMINATION_TIMEOUT_MS, options.timeoutMs ?? PROCESS_TERMINATION_TIMEOUT_MS);
+    if (timeoutMs <= 0) return false;
     const taskkill = process.env.SystemRoot
       ? join(process.env.SystemRoot, "System32", "taskkill.exe")
       : undefined;
@@ -83,7 +86,7 @@ export function terminateProcessTree(pid: number): boolean {
       {
         stdio: "ignore",
         windowsHide: true,
-        timeout: PROCESS_TERMINATION_TIMEOUT_MS,
+        timeout: timeoutMs,
         killSignal: "SIGKILL",
       },
     ).status === 0;
@@ -101,9 +104,11 @@ export function probeProcessCommandLine(
   runtime: ProcessCommandLineProbeRuntime = {},
 ): ProcessCommandLineProbeResult {
   const platform = runtime.platform ?? process.platform;
-  const timeoutMs = platform === "win32"
+  const defaultTimeoutMs = platform === "win32"
     ? WINDOWS_PROCESS_PROBE_TIMEOUT_MS
     : POSIX_PROCESS_PROBE_TIMEOUT_MS;
+  const timeoutMs = Math.min(defaultTimeoutMs, runtime.timeoutMs ?? defaultTimeoutMs);
+  if (timeoutMs <= 0) return { status: "inconclusive", reason: "timeout", timeoutMs, code: "ETIMEDOUT" };
   if (!Number.isSafeInteger(pid) || pid <= 0) {
     return { status: "inconclusive", reason: "invalid_pid", timeoutMs };
   }

@@ -12,6 +12,23 @@ const MANAGED_COMMAND = [
   "expected-instance",
 ].join(" ");
 
+test("process ownership probes honor the remaining lifecycle budget before launching", () => {
+  for (const platform of ["darwin", "win32"]) {
+    const runtime = {
+      platform, env: { SystemRoot: "C:\\Windows" }, timeoutMs: 25,
+      spawnSync: (_command, _args, options) => {
+        assert.equal(options.timeout, 25);
+        return { status: 0, signal: null, stdout: MANAGED_COMMAND };
+      },
+    };
+    assert.equal(probeProcessCommandLine(4242, runtime).status, "ok");
+    assert.deepEqual(probeProcessCommandLine(4242, {
+      ...runtime, timeoutMs: 0,
+      spawnSync: () => assert.fail("an exhausted budget must not launch a process probe"),
+    }), { status: "inconclusive", reason: "timeout", timeoutMs: 0, code: "ETIMEDOUT" });
+  }
+});
+
 test("Windows process command probes use a bounded ten-second budget", () => {
   let invocation;
   const result = probeProcessCommandLine(4242, {

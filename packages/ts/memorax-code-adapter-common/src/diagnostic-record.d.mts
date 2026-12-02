@@ -26,7 +26,7 @@ export type DiagnosticRecordFields = {
   cleanupSystemCode?: string;
   installedVersion?: string;
   targetVersion?: string;
-  recoveryStatus?: "restored" | "failed" | "not-attempted" | "unsupported-package";
+  recoveryStatus?: "restored" | "failed" | "not-attempted" | "process-tree-unconfirmed" | "unsupported-package";
   causeDiagnosticId?: string;
   causeErrorCode?: string;
   causeStage?: string;
