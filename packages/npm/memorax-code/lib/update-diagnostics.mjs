@@ -254,10 +254,13 @@ export async function runUpdateInstallWithDiagnostics(run, env = process.env) {
   const seal = () => {
     try {
       return withJsonFileLock(relayPath, () => {
-        // A hook may outlive npm. Remove its admission path under the writer's
-        // lock before reading, so later started records cannot race this view.
+        // A hook may outlive npm. Read and remove its admission path under the
+        // writer's lock, closing the handle before unlinking for Windows.
+        const lines = readRelay(fd, nonce);
+        closeSync(fd);
+        fd = undefined;
         unlinkSync(relayPath);
-        return readRelay(fd, nonce);
+        return lines;
       }, { ensurePrivateDirectory: false });
     } catch { return undefined; }
   };

@@ -70,15 +70,25 @@ test("sealing the install relay rejects a surviving hook's next invocation", asy
     'import { relayTransitionControl } from "./lib/update-diagnostics.mjs";',
     `console.log(relayTransitionControl(${JSON.stringify({ ...first, operation: "install.restore", invocationId: "123e4567-e89b-42d3-a456-426614174002", phase: "started" })}));`,
   ].join("\n"));
+  const open = fs.openSync;
   const unlink = fs.unlinkSync;
+  let relayFd;
   let duringSeal;
   let outcome;
   try {
+    fs.openSync = (...args) => {
+      const fd = open(...args);
+      if (args[1] === "wx+") relayFd = fd;
+      return fd;
+    };
     fs.unlinkSync = (path) => {
+      if (path === hookEnv?.MEMORAX_CODE_UPDATE_DIAGNOSTIC_PATH) {
+        assert.throws(() => fs.fstatSync(relayFd), { code: "EBADF" }, "close the relay before unlinking on Windows");
+      }
       unlink(path);
       if (path === hookEnv?.MEMORAX_CODE_UPDATE_DIAGNOSTIC_PATH) {
-        // The parent still holds the relay lock and has not read its snapshot
-        // or removed the directory. A hook cannot admit a new start now.
+        // The parent still holds the relay lock after reading its snapshot
+        // and before removing the directory. A hook cannot admit a new start.
         duringSeal = spawnSync(process.execPath, [lateWriter], { env: hookEnv, encoding: "utf8" });
       }
     };
@@ -89,7 +99,7 @@ test("sealing the install relay rejects a surviving hook's next invocation", asy
       assert.equal(diagnostics.relayTransitionControl({ ...first, phase: "ended", processTreeTerminated: true }, env), true);
       return { exitCode: 23 };
     }, { ...process.env, MEMORAX_CODE_PACKAGE_TRANSITION_ID: transitionId });
-  } finally { fs.unlinkSync = unlink; syncBuiltinESMExports(); }
+  } finally { fs.openSync = open; fs.unlinkSync = unlink; syncBuiltinESMExports(); }
   assert.equal(outcome.transitionControl.confirmed, true);
   assert.equal(duringSeal.status, 0, duringSeal.stderr);
   assert.equal(duringSeal.stdout.trim(), "false");

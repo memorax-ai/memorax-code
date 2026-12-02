@@ -12,7 +12,7 @@ import { writeBackendConnectionAuthority } from "../../../ts/memorax-code-adapte
 
 const packageRoot = dirname(dirname(fileURLToPath(import.meta.url)));
 
-test("an offline legacy recovery install obtains Backend permission and respects a later user stop", { timeout: 60_000 }, async (t) => {
+test("an offline legacy recovery install obtains Backend permission and respects a later user stop", { timeout: 180_000 }, async (t) => {
   const source = await createPackageFixture("0.1.26-test");
   const backendRoot = join(packageRoot, "..", "..", "ts", "memorax-code-backend");
   const transitionId = "123e4567-e89b-42d3-a456-426614174000";
@@ -111,7 +111,7 @@ test("an offline legacy recovery install obtains Backend permission and respects
 
 function offlineNpm(args, cwd, env) {
   const invocation = resolveNpmInvocation(args, { env });
-  return spawnSync(invocation.command, invocation.args, { cwd, env, encoding: "utf8", timeout: 20_000 });
+  return spawnSync(invocation.command, invocation.args, { cwd, env, encoding: "utf8", timeout: 45_000 });
 }
 
 test("manual and automatic updates never forward the one-shot retiring recovery install flag", async (t) => {

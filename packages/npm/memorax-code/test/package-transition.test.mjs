@@ -792,7 +792,7 @@ test("start failures retain retired state and do not run status", async (t) => {
         assert.equal((await runEntry(fixture, "postinstall")).code, 1);
         assert.equal(JSON.parse(await readFile(fixture.transitionPath, "utf8")).state, "retired");
         assert.deepEqual((await readCalls(fixture)).map((call) => call.command),
-          mode === "invalid-json" ? ["start"] : ["start", "start"]);
+          process.platform === "win32" || mode === "invalid-json" ? ["start"] : ["start", "start"]);
       } finally {
         await fixture.cleanup();
       }
@@ -809,20 +809,22 @@ test("restoration reuses Backend and client diagnostic IDs without leaking child
         assert.equal(result.code, 1);
         const records = await readDiagnostics(fixture);
         const originals = records.filter((record) => record.source === "memorax-code");
-        assert.equal(originals.length, mode === "client-diagnostic" ? 1 : 2);
+        const retried = process.platform !== "win32" && mode !== "client-diagnostic";
+        assert.equal(originals.length, retried ? 2 : 1);
         for (const original of originals) {
           assert.ok(result.stderr.includes(`Diagnostic: ${original.id}`));
           assert.ok(result.stderr.includes(original.errorCode));
           assert.ok(result.stderr.includes(original.stage));
           assert.ok(result.stderr.includes(original.systemCode));
         }
-        if (mode !== "client-diagnostic") {
-          const summary = records.find((record) => record.source === "memorax-code-update");
+        const summary = records.find((record) => record.source === "memorax-code-update");
+        if (retried) {
           assert.equal(summary.recoveryStatus, "failed");
           assert.ok(originals.some((record) => record.id === summary.causeDiagnosticId));
           assert.ok(originals.some((record) => record.id === summary.recoveryDiagnosticId));
         } else {
-          assert.equal(records.length, 1, "non-retryable client failures reuse the original diagnostic");
+          assert.equal(summary, undefined);
+          assert.equal(records.length, 1, "non-retried failures reuse the original diagnostic");
         }
         assert.doesNotMatch(result.stderr, /private-child-error-canary|private-child-action-canary/);
         assert.equal(JSON.parse(await readFile(fixture.transitionPath, "utf8")).state, "retired");

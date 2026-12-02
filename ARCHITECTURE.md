@@ -514,8 +514,9 @@ ordering, and matching end results. Every started call must end with confirmed
 termination. A prior retire result cannot stand in for a restore result, and a
 missing restore start is accepted only when retirement was confirmed and no
 restoration began. Invalid or unavailable control evidence prevents automatic
-recovery while preserving the actual transition state. Before reading its final
-snapshot, the parent seals admission under the same relay lock used by writers.
+recovery while preserving the actual transition state. The parent reads its final
+snapshot, closes the handle, and removes the admission path under the same relay
+lock used by writers.
 A later started write cannot authorize new work. The temporary directory is
 removed after the outcome is read.
 
