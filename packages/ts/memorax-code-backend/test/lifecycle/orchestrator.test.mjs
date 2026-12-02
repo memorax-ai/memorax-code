@@ -1,12 +1,18 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { renderDefaultMemoraxCodeConfig } from "../../dist/config/memorax-code.js";
+import { codexAdapterLifecycle } from "../../dist/clients/codex/lifecycle.js";
+import { traeAdapterLifecycle } from "../../dist/clients/trae/lifecycle.js";
+import { writeActiveManagedClients } from "../../dist/lifecycle/active-clients.js";
 import { isProcessAlive } from "../../dist/lifecycle/backend/service.js";
 import { withBackendLifecycleLock } from "../../dist/lifecycle/lock.js";
+import { stopMemoraxCodeService, uninstallMemoraxCodeService } from "../../dist/lifecycle/orchestrator.js";
 import { freePort } from "../support/helpers.mjs";
 import {
   readSetupCompletionRecord,
@@ -31,6 +37,52 @@ test("Backend lifecycle authority preserves nested operation lock failures", asy
     await rm(home, { recursive: true, force: true });
   }
 });
+
+for (const entry of [
+  { name: "unqualified uninstall reads configured clients once before taking the DSH lock", action: "uninstall", dsh: true },
+  { name: "unqualified uninstall skips the DSH lock for legacy config without DSH state", action: "uninstall" },
+  { name: "unqualified stop still prefers active clients over configured clients", action: "stop", dsh: true },
+]) {
+  test(entry.name, async (t) => {
+    const home = await mkdtemp(join(tmpdir(), "memorax-code-cleanup-context-"));
+    t.after(() => rm(home, { recursive: true, force: true }));
+    const configPath = join(home, "config.toml");
+    const dshLockPath = join(home, "adapters", "dsh", "state.json.lock");
+    await writeFile(configPath, `[clients]\ncodex = true\ntrae = true\n${entry.dsh ? "dsh = true\n" : ""}`);
+    writeActiveManagedClients(home, { codex: false, claude: false, dsh: false, opencode: false, trae: true });
+    const events = [];
+    for (const [id, participant] of [["codex", codexAdapterLifecycle], ["trae", traeAdapterLifecycle]]) {
+      for (const phase of ["disable", "remove"]) {
+        t.mock.method(participant, phase, async () => {
+          events.push(`${phase}:${id}`);
+          return { ok: true, action: phase };
+        });
+      }
+    }
+    const read = fs.readFileSync;
+    const open = fs.openSync;
+    const readObserver = t.mock.method(fs, "readFileSync", (path, ...args) => {
+      if (path === configPath) events.push("read:config");
+      return read(path, ...args);
+    });
+    const lockObserver = t.mock.method(fs, "openSync", (path, ...args) => {
+      if (path === dshLockPath) events.push("lock:dsh");
+      return open(path, ...args);
+    });
+    syncBuiltinESMExports();
+    t.after(() => { readObserver.mock.restore(); lockObserver.mock.restore(); syncBuiltinESMExports(); });
+    const options = { home, host: "127.0.0.1", port: await freePort() };
+    const action = entry.action === "stop" ? stopMemoraxCodeService : uninstallMemoraxCodeService;
+    const result = await action(options, ["--no-npm-uninstall", "--dsh-home", join(home, "dsh")]);
+    assert.equal(result.ok, true);
+    assert.deepEqual(events, entry.action === "stop"
+      ? ["disable:trae"]
+      : ["read:config", ...(entry.dsh ? ["lock:dsh"] : []), "disable:codex", "disable:trae", "remove:codex", "remove:trae"]);
+    assert.equal(await pathExists(join(home, "runtime", "backend", "managed-clients.json")), false);
+    if (entry.action === "uninstall") assert.equal(result.npmPackageRemoval.reason, "disabled_by_flag");
+    if (!entry.dsh || entry.action === "stop") assert.equal(result.dshAdapter, undefined);
+  });
+}
 
 test("memorax-code lifecycle installs and disables only managed Trae Hooks", async () => {
   const root = await mkdtemp(join(tmpdir(), "memorax-code-lifecycle-trae-"));
@@ -645,6 +697,8 @@ test("memorax-code uninstall preserves temporary Claude cleanup scope after plug
     },
   }, null, 2)}\n`);
   const env = {
+    CODEX_HOME: join(home, "codex"),
+    CODEX_CLI_PATH: join(home, process.platform === "win32" ? "missing-codex.exe" : "missing-codex"),
     CLAUDE_CONFIG_DIR: claudeHome,
     FAKE_CLAUDE_PLUGIN_CALLS: pluginCli.callsPath,
     MEMORAX_CODE_CLAUDE_COMMAND: pluginCli.claudeCommand,
