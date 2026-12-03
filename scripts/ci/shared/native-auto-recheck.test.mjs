@@ -379,25 +379,18 @@ test("confirm rewrites the record, adds to the summary and prints only the decis
 // Source contracts for the workflow, as in the other workflow tests; they complement actionlint rather than parse YAML.
 const jobOf = (source, id) => source.split(`\n  ${id}:\n`)[1].split(/\n  [a-z][a-z0-9-]*:\n/)[0];
 
-test("the workflow handles only a failed first attempt of a pull request run from this repository and requests one recheck for a recheck decision confirmed right before the request", () => {
+test("the transitional workflow is manual decide-only with read-only permissions and no rerun request", () => {
   assert.equal(/^name: (.+)$/m.exec(NATIVE)[1], "Native client functional checks");
-  assert.match(WORKFLOW, /^on:\n  workflow_run:\n    workflows: \["Native client functional checks"\]\n    types: \[completed\]\n  workflow_dispatch:\n    inputs:\n      run_id:\n[\s\S]*?\n      mode:\n[\s\S]*?\n        options:\n          - decide-only\n\npermissions:\n  actions: write\n  contents: read\n  pull-requests: read\n\n/m);
-  const decideJob = jobOf(WORKFLOW, "decide");
-  assert.match(decideJob, /^    if: >-\n      github\.event_name == 'workflow_dispatch'\n      \|\| \(github\.event\.workflow_run\.event == 'pull_request'\n      && github\.event\.workflow_run\.conclusion == 'failure'\n      && github\.event\.workflow_run\.run_attempt == 1\n      && github\.event\.workflow_run\.head_repository\.full_name == github\.repository\)\n/m);
-  // The default branch's code only: the checkout names no ref and keeps no credentials.
-  assert.match(decideJob, /\n      - uses: actions\/checkout@v7\n        with:\n          persist-credentials: false\n      - uses: actions\/setup-node@v7\n/);
-  assert.match(decideJob, /\n        run: node scripts\/ci\/shared\/native-auto-recheck\.mjs decide --repository "\$GITHUB_REPOSITORY" --run-id "\$RUN_ID" --output "\$RUNNER_TEMP\/auto-recheck\/auto-recheck-decision-\$RUN_ID-attempt1\.json" --github-output "\$GITHUB_OUTPUT" --github-summary "\$GITHUB_STEP_SUMMARY"\n/);
-  assert.match(decideJob, /\n          name: auto-recheck-decision-\$\{\{ env\.RUN_ID \}\}-attempt1\n          path: \$\{\{ runner\.temp \}\}\/auto-recheck\n/);
-  assert.match(decideJob, /\n      - name: Recheck the failed jobs once\n        if: github\.event_name == 'workflow_run' && steps\.decide\.outputs\.decision == 'recheck'\n        env:\n          GH_TOKEN: \$\{\{ github\.token \}\}\n        run: \|\n          decision="\$\(node scripts\/ci\/shared\/native-auto-recheck\.mjs confirm --record "\$RUNNER_TEMP\/auto-recheck\/auto-recheck-decision-\$RUN_ID-attempt1\.json" --github-summary "\$GITHUB_STEP_SUMMARY"\)"\n          if \[ "\$decision" = recheck \]; then\n            gh api --method POST "repos\/\$GITHUB_REPOSITORY\/actions\/runs\/\$RUN_ID\/rerun-failed-jobs"\n          fi\n/);
-  // The recheck step confirms the decision and then requests the recheck; the record is uploaded last, whatever happened.
-  const order = ["        id: decide\n", "      - name: Recheck the failed jobs once\n", "      - uses: actions/upload-artifact@v7\n        if: always()\n"];
-  assert.deepEqual(order.map((step) => decideJob.indexOf(step)), order.map((step) => decideJob.indexOf(step)).sort((a, b) => a - b));
-  assert.ok(order.every((step) => decideJob.includes(step)));
-  assert.equal(WORKFLOW.match(/--method POST|rerun/g).length, 2);
-  // The run ID and manual inputs reach shell code only through the environment.
-  const scripts = [...WORKFLOW.matchAll(/^( +)run: (?:\|\n((?:\1  .*\n)+)|(.+)\n)/gm)].map((match) => match[2] ?? match[3]);
-  assert.equal(scripts.length, 2);
-  for (const script of scripts) assert.doesNotMatch(script, /\$\{\{/);
+  assert.match(WORKFLOW, /^on:\n  workflow_dispatch:/m);
+  assert.doesNotMatch(WORKFLOW, /workflow_run:|actions: write|rerun-failed-jobs|--method POST/);
+  assert.match(WORKFLOW, /permissions:\n  actions: read\n  contents: read\n  pull-requests: read/);
+  assert.match(WORKFLOW, /options:\n          - decide-only/);
+  const job = jobOf(WORKFLOW, "decide");
+  assert.match(job, /if: github\.event_name == 'workflow_dispatch' && inputs.mode == 'decide-only'/);
+  assert.match(job, /native-auto-recheck\.mjs decide --repository/);
+  assert.match(job, /uses: actions\/upload-artifact@v7\n        if: always\(\)/);
+  assert.doesNotMatch(job, /native-auto-recheck\.mjs confirm/);
+  assert.match(job, /persist-credentials: false/);
 });
 
 test("each failed cell's evidence is the artifact its matrix job uploads, and the jobs that report cells are the pull request result names", () => {
