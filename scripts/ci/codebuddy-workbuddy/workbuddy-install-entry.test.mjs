@@ -86,10 +86,13 @@ test("WorkBuddy entry delegates to the Windows PowerShell wrapper and preserves 
   await fixture(async ({ root, run }) => {
     const fixtureRepo = join(root, "entry fixture");
     const fixtureScripts = join(fixtureRepo, "scripts", "ci", "codebuddy-workbuddy");
+    const fixtureShared = join(fixtureRepo, "scripts", "ci", "shared");
     const fixtureEntry = join(fixtureScripts, "workbuddy-e2e.mjs");
     const fixtureWrapper = join(fixtureScripts, "codebuddy-install-check.ps1");
     await mkdir(fixtureScripts, { recursive: true });
+    await mkdir(fixtureShared, { recursive: true });
     await copyFile(entry, fixtureEntry);
+    await copyFile(join(scripts, "..", "shared", "native-profile.mjs"), join(fixtureShared, "native-profile.mjs"));
     await writeFile(fixtureWrapper, `param(
   [string]$TarballDirectory, [string]$CodeBuddyVersion,
   [string]$Client, [string]$WorkBuddyCommand
@@ -108,7 +111,7 @@ exit ([int]$env:MEMORAX_TEST_WRAPPER_EXIT)
       assert.deepEqual(JSON.parse(result.stdout), {
         wrapper: fixtureWrapper, cwd: fixtureRepo, edition: "Core", tarballs: join(root, "tarballs with spaces"),
         runtime: runtimeVersion, client: "workbuddy",
-        command: join(root, relativeCommand), extra: [],
+        command: join(root, relativeCommand), extra: ["-Profile", "full"],
       });
     }
   });

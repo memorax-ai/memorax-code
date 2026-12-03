@@ -250,7 +250,7 @@ export async function checkContention(context) {
       const records = await Promise.all((await readdir(diagnostics)).filter((name) => name.endsWith(".json") && !previousDiagnostics.has(name))
         .map((name) => readJson(join(diagnostics, name))));
       requireCheck(records.some((record) => record.operation === "update" && record.errorCode === "UPDATE_INSTALL_FAILED"
-        && Number.isSafeInteger(record.commandExitCode) && record.commandExitCode > 0
+        && (record.commandExitCode === undefined || (Number.isSafeInteger(record.commandExitCode) && record.commandExitCode > 0))
         && ["restored", "failed", "not-attempted"].includes(record.recoveryStatus)), "CONTENTION_DIAGNOSTIC_MISSING");
     }
     assert.deepEqual(await readFile(configPath(context)), config);

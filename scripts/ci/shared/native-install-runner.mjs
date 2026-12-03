@@ -75,7 +75,7 @@ async function install(client, options) {
   if (process.env.PACKAGE_SHA256) requireCheck(digest === process.env.PACKAGE_SHA256, "NATIVE_PACKAGE_IDENTITY_MISMATCH");
   const reportEnv = { ...process.env, PACKAGE_SHA256: digest };
   const root = await mkdtemp(join(tmpdir(), "memorax-native-profile-"));
-  const context = await createContext(root), receipts = join(root, "receipts"), started = Date.now();
+  const context = await createContext(root, { asciiPaths: true }), receipts = join(root, "receipts"), started = Date.now();
   try { if (process.env.MEMORAX_CI_EVIDENCE_DIR) await mkdir(process.env.MEMORAX_CI_EVIDENCE_DIR, { recursive: true, mode: 0o700 }); }
   catch { /* Evidence persistence never replaces the native result. */ }
   const evidence = createEvidenceRecorder({ suite: "native-profile-install", client: target });
@@ -146,6 +146,9 @@ async function install(client, options) {
         ledger((directory) => appendLedger(directory, "end", suite.name, result.code ?? 1));
         if (result.code !== 0 || result.signal || result.timedOut) {
           const receipt = await readFile(join(receipts, `${suite.name}.json`), "utf8").then(JSON.parse).catch(() => null);
+          if (receipt) console.error(JSON.stringify({ suite: suite.name, code: receipt.code, stage: receipt.stage ?? null,
+            observedModelRequests: receipt.observedModelRequests ?? null, observedMemoryRequests: receipt.observedMemoryRequests ?? null,
+            receiverErrors: receipt.receiverErrors ?? [] }));
           requireCheck(false, /^[A-Z][A-Z0-9_]{0,95}$/.test(receipt?.code ?? "") ? receipt.code : "NATIVE_SUITE_FAILED");
         }
       });

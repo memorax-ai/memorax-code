@@ -26,12 +26,12 @@ export function observeDownloadRetries(child, operation, summaryPath) {
   child.stderr.once("end", () => consume(decoder.end() + "\n"));
 }
 
-export async function downloadNpm(args, { env, cwd, operation, summaryPath, start = launch }) {
+export async function downloadNpm(args, { env, cwd, operation, summaryPath, start = launch, timeoutMs = process.platform === "win32" ? 300000 : 180000 }) {
   requireCheck(/^[a-z][a-z-]+$/.test(operation), "DOWNLOAD_OPERATION_INVALID");
   const pending = start(process.execPath, [npmCli(), ...args], {
     env: { ...env, npm_config_update_notifier: "false", npm_config_fetch_retries: "2", npm_config_fetch_retry_mintimeout: "1000",
       npm_config_fetch_retry_maxtimeout: "4000", npm_config_fetch_timeout: "30000", npm_config_loglevel: "http" },
-    cwd, timeoutMs: 180000,
+    cwd, timeoutMs,
   });
   observeDownloadRetries(pending.child, operation, summaryPath);
   try {

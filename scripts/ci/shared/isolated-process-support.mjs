@@ -19,8 +19,8 @@ export function npmCli() {
   }
   fail("NPM_CLI_UNAVAILABLE");
 }
-export function isolatedEnv(root, port) {
-  const home = join(root, "user 空间"), state = join(root, "state 测试"), windows = process.env.SystemRoot ?? process.env.WINDIR;
+export function isolatedEnv(root, port, { asciiPaths = false } = {}) {
+  const home = join(root, asciiPaths ? "user" : "user 空间"), state = join(root, asciiPaths ? "state" : "state 测试"), windows = process.env.SystemRoot ?? process.env.WINDIR;
   const paths = [dirname(process.execPath), ...(process.platform === "win32" ? [join(windows, "System32"), join(windows, "System32/WindowsPowerShell/v1.0"),
     join(process.env.ProgramFiles ?? "C:\\Program Files", "Git/cmd")] : ["/usr/bin", "/bin"])];
   const env = {
@@ -28,7 +28,7 @@ export function isolatedEnv(root, port) {
     APPDATA: join(home, "AppData/Roaming"), LOCALAPPDATA: join(home, "AppData/Local"),
     TMPDIR: join(root, "tmp"), TMP: join(root, "tmp"), TEMP: join(root, "tmp"),
     XDG_CONFIG_HOME: join(home, ".config"), XDG_DATA_HOME: join(home, ".local/share"), XDG_STATE_HOME: join(home, ".local/state"),
-    XDG_CACHE_HOME: join(home, ".cache"), npm_config_cache: join(root, "npm-cache"), npm_config_prefix: join(root, "prefix 空间"),
+    XDG_CACHE_HOME: join(home, ".cache"), npm_config_cache: join(root, "npm-cache"), npm_config_prefix: join(root, asciiPaths ? "npm" : "prefix 空间"),
     npm_config_userconfig: join(root, "npmrc"), npm_config_globalconfig: join(root, "global-npmrc"),
     npm_config_audit: "false", npm_config_fund: "false", npm_config_fetch_retries: "2", npm_config_fetch_timeout: "30000",
     npm_config_prefer_offline: "true", npm_config_update_notifier: "false",
@@ -50,7 +50,7 @@ export function isolatedEnv(root, port) {
   }
   env.MEMORAX_CODE_SKIP_CODEX_PLUGIN_INSTALL = "1";
   if (process.platform === "win32") env.PATHEXT = ".COM;.EXE;.BAT;.CMD";
-  if (process.platform === "win32") for (const key of ["SystemRoot", "WINDIR", "COMSPEC", "ComSpec", "PATHEXT", "ProgramFiles"]) {
+  if (process.platform === "win32") for (const key of ["SystemRoot", "WINDIR", "COMSPEC", "ComSpec", "PATHEXT", "ProgramFiles", "ProgramFiles(x86)", "ProgramW6432", "NUMBER_OF_PROCESSORS", "OS", "PROCESSOR_ARCHITECTURE"]) {
     if (process.env[key]) env[key] = process.env[key];
   }
   return env;
@@ -141,9 +141,9 @@ export function launch(file, args, { env, cwd, input = "", timeoutMs = 90000, wi
   });
   return { child, result };
 }
-export async function createContext(root) {
-  const port = await freePort(), env = isolatedEnv(root, port), prefix = env.npm_config_prefix;
-  const workspace = join(root, "workspace 空间"), packageRoot = join(prefix, process.platform === "win32" ? "node_modules" : "lib/node_modules", "@memorax/memorax-code");
+export async function createContext(root, { asciiPaths = false } = {}) {
+  const port = await freePort(), env = isolatedEnv(root, port, { asciiPaths }), prefix = env.npm_config_prefix;
+  const workspace = join(root, asciiPaths ? "workspace" : "workspace 空间"), packageRoot = join(prefix, process.platform === "win32" ? "node_modules" : "lib/node_modules", "@memorax/memorax-code");
   await Promise.all([env.HOME, env.TMPDIR, workspace].map((path) => mkdir(path, { recursive: true })));
   const children = new Set(), ports = new Set([port]), pids = new Set();
   const context = { root, env, port, prefix, workspace, packageRoot, ports, pids, children, summaryPath: process.env.GITHUB_STEP_SUMMARY,

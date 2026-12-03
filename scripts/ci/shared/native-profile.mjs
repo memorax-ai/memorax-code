@@ -33,9 +33,16 @@ export function writeSuiteReceipt(name, report) {
   if (!/^[a-z][a-z0-9-]+$/.test(name)) throw new Error("NATIVE_RECEIPT_NAME_INVALID");
   mkdirSync(directory, { recursive: true });
   const version = report.codexVersion ?? report.claudeVersion ?? report.openCodeVersion ?? report.codebuddyVersion ?? report.runtimeVersion ?? report.bundledRuntimeVersion;
+  const safeCode = (value) => typeof value === "string" && /^[A-Z][A-Z0-9_]{0,95}$/.test(value) ? value : null;
+  const safeStage = typeof report.stage === "string" && /^[A-Za-z0-9 _./-]{1,120}$/.test(report.stage) ? report.stage : null;
+  const receiverErrors = Array.isArray(report.receiverErrors) ? report.receiverErrors.map(safeCode).filter(Boolean).slice(0, 12) : [];
   writeFileSync(join(directory, `${name}.json`), JSON.stringify({ status: report.status,
     cleanupConfirmed: report.cleanup === "PASS", actualVersion: version ?? null,
-    code: /^[A-Z][A-Z0-9_]{0,95}$/.test(report.error ?? "") ? report.error : "NATIVE_CHECK_FAILED" }) + "\n");
+    code: safeCode(report.error) ?? "NATIVE_CHECK_FAILED",
+    ...(safeStage ? { stage: safeStage } : {}),
+    ...(Number.isInteger(report.observedModelRequests) ? { observedModelRequests: report.observedModelRequests } : {}),
+    ...(Number.isInteger(report.observedMemoryRequests) ? { observedMemoryRequests: report.observedMemoryRequests } : {}),
+    ...(receiverErrors.length ? { receiverErrors } : {}) }) + "\n");
 }
 export async function removeNativeFixture(root, { profile = process.env.MEMORAX_NATIVE_PROFILE, env = process.env, remove = rm, warn = console.warn } = {}) {
   try { await remove(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 250 }); }
