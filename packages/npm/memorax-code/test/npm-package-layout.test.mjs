@@ -1,4 +1,9 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import test from "node:test";
 import {
   isAllowedNpmPackFilePath,
@@ -7,6 +12,21 @@ import {
   requiredNpmPackagePaths,
 } from "../../../../scripts/npm-package-layout.mjs";
 import { npmShippedDocs } from "../../../../scripts/npm-shipped-docs.mjs";
+
+test("packed archives reject every symlink, including entries absent from npm's JSON listing", { skip: process.platform === "win32" }, async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "npm-pack-symlink-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(join(root, "package")); await mkdir(join(root, "tarballs"));
+  await writeFile(join(root, "package/LICENSE"), "synthetic");
+  await symlink("LICENSE", join(root, "package/README.md"));
+  const packed = spawnSync("tar", ["-czf", join(root, "tarballs/candidate.tgz"), "-C", root, "package"]);
+  assert.equal(packed.status, 0);
+  const report = join(root, "pack.json");
+  await writeFile(report, JSON.stringify([{ filename: "candidate.tgz", files: [{ path: "LICENSE" }] }]));
+  const result = spawnSync(process.execPath, [fileURLToPath(new URL("../../../../scripts/validate-npm-pack-json.mjs", import.meta.url)), report], { encoding: "utf8" });
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /npm pack tarball contains a symbolic link/);
+});
 
 test("single npm package layout accepts declared paths and rejects unknown trees", () => {
   for (const path of npmShippedDocs) {

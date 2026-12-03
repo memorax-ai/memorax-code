@@ -65,7 +65,7 @@ test("Windows acquisition verifies the publisher and extracts the actual complet
     assert.equal(observed[0].outputCount, 1);
     assert.equal(observed[0].validJson, true);
     assert.deepEqual(observed[1].args, ["--disable", "--fail", "--silent", "--show-error", "--location", "--proto", "=https",
-      "--proto-redir", "=https", "--connect-timeout", "30", "--max-time", "600", "--retry", "2", "--retry-max-time", "900",
+      "--proto-redir", "=https", "--connect-timeout", "30", "--max-time", "600",
       "--output", join(destination, "WorkBuddy.exe"), url]);
     assert.equal(observed[2].algorithm, "SHA256");
     assert.equal(observed[5].args.at(-1), "$PLUGINSDIR/app-64.7z");
@@ -157,8 +157,10 @@ test("Windows acquisition does not publish success when owned cleanup fails", wi
   }, "cleanup");
 });
 
+const downloadWarnings = "::warning::WorkBuddy Windows download retry 1/2.\n::warning::WorkBuddy Windows download retry 2/2.\n";
+
 for (const [scenario, expected, tools] of [
-  ["network", "DOWNLOAD_FAILED", ["curl"]],
+  ["network", "DOWNLOAD_FAILED", ["curl", "curl", "curl"]],
   ["hash", "HASH_MISMATCH", ["curl", "hash"]],
   ["signature", "SIGNATURE_INVALID", ["curl", "hash", "signature"]],
   ["publisher", "SIGNATURE_INVALID", ["curl", "hash", "signature"]],
@@ -183,7 +185,7 @@ for (const [scenario, expected, tools] of [
       const result = await run();
       assert.equal(result.code, 1);
       assert.equal(result.stdout, "");
-      assert.equal(result.stderr.trim(), `WORKBUDDY_BUNDLE_${expected}`);
+      assert.equal(result.stderr.replaceAll("\r\n", "\n").trim(), (expected === "DOWNLOAD_FAILED" ? downloadWarnings : "") + `WORKBUDDY_BUNDLE_${expected}`);
       assert.deepEqual((await calls()).map((call) => call.tool), ["release", ...tools]);
       assert.deepEqual(await readdir(destination), []);
       assert.equal(await readFile(join(outside, "codebuddy"), "utf8"), "Outside data; preserve.");

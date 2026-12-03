@@ -1,7 +1,9 @@
 #!/usr/bin/env node
+import { configureNativeProfile } from "../shared/native-profile.mjs";
+const { profile } = configureNativeProfile();
 import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
-import { lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readFile, readdir, realpath, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { networkInterfaces, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
@@ -25,10 +27,10 @@ import { collectCursorAppSkillHookContext } from "./cursor-app-hook-context.mjs"
 
 const [packageRoot, appPath, expectedVersion, playwrightRoot, reportDir, expectedNodeMajor = "24"] = process.argv.slice(2);
 const report = { status: "FAIL", client: "cursor", kind: "app-native-session-flows", platform: process.platform,
-  node: process.versions.node, stage: "preflight", evidence: { nativeContent: [] } };
+  node: process.versions.node, profile, stage: "preflight", evidence: { nativeContent: [] } };
 const prompt = "For this synthetic Cursor acceptance, keep answers concise.\nPreserve this marker: \u8bb0\u5fc6-42.";
 const answer = "I will keep answers concise.\nPreserved marker: \u8bb0\u5fc6-42.";
-const fixtures = [
+const fullFixtures = [
   { prompt, answer },
   { prompt, answer: "This is the second concise reply.\nPreserved marker: \u8bb0\u5fc6-42." },
   { prompt, answer },
@@ -40,6 +42,7 @@ const fixtures = [
   { prompt: "Prepare the synthetic marker command so I can decline its execution.",
     answer: "The command was declined and did not execute.", permission: "deny" },
 ];
+const fixtures = profile === "probe" ? [fullFixtures[0], fullFixtures[4], fullFixtures[5]] : fullFixtures;
 const interruptedFixture = { prompt: "Prepare the synthetic marker command, then wait for approval.",
   answer: "This interrupted run must never complete." };
 const recoveryFixture = { prompt: "Continue this synthetic conversation with a new concise answer.",
@@ -57,12 +60,11 @@ let agent, memory, app, browser, cli, page, started = false;
 let appLaunchLog = "", appSpawnError, appDebugEndpointSeen = false;
 let root, env, chromium, userData, workspace, skillRoot, skillText;
 let interruption, denial, repoMemory, repoMemoryHelper, repoMemoryDefinition;
-let macos, macosPaths, windows, windowsPaths, backendPort = 18787, debugPort = 9222;
+const backendPort = 18787, debugPort = 9222;
 let appStartedAt, appLaunch = 0, activeHookTiming;
 const readyHookSessions = new Map();
 const checkTimeline = { launches: [], sessions: [] };
 const hookConfigObserver = createCursorAppHookConfigObserver();
-const observedMacosProcesses = new Map();
 const referenceTexts = new Map();
 const exec = promisify(execFile);
 const progressTimer = setInterval(checkpointReport, 1000);
@@ -90,7 +92,7 @@ function checkpointReport() {
     if (activeHookTiming) progress.hookTimings = [...(report.hookTimings ?? []),
       projectCursorAppHookTiming(activeHookTiming.snapshot ?? activeHookTiming)].slice(0, 32);
     writeCursorAppProgress(reportDir, progress,
-      { expectedVersion, nodeMajor: expectedNodeMajor, platform: process.platform });
+      { expectedVersion, nodeMajor: expectedNodeMajor, platform: process.platform, profile });
   } catch { /* Diagnostic persistence must not replace the native failure. */ }
 }
 
@@ -168,8 +170,6 @@ async function waitForDriverReady(predicate, timeoutMs, driver) {
   check(false, "CURSOR_APP_DRIVER");
 }
 function beginHookTiming(phase, sessionId, { runIndex = null, resumedSession = false } = {}) {
-  // Windows observes only its readiness waits; its turns keep the unobserved path.
-  if (phase === "turn" && !["linux", "darwin"].includes(process.platform)) return;
   activeHookTiming = { phase, appLaunch, sessionId, runIndex, resumedSession,
     observedMs: { sessionStartReady: readyHookSessions.get(sessionId) ?? null } };
 }
@@ -309,11 +309,6 @@ async function command(args, code) {
   } finally { clearTimeout(timer); }
 }
 async function ownedProcessesRemain({ includeBackend = true } = {}) {
-  if (macos) return macos.auditMacosProcesses({ appBundle: macosPaths.appBundle, packageRoot,
-    stateHome: env.MEMORAX_CODE_HOME, marker: interruption?.marker, includeBackend, selfPid: process.pid,
-    observedProcesses: observedMacosProcesses });
-  if (windows) return windows.auditWindowsProcesses({ appPath, packageRoot, stateHome: env.MEMORAX_CODE_HOME,
-    marker: interruption?.marker, encodedCommand: interruption?.encodedCommand, includeBackend, selfPid: process.pid, env });
   for (const entry of await readdir("/proc")) {
     if (!/^\d+$/.test(entry) || Number(entry) === process.pid) continue;
     let argv;
@@ -338,8 +333,7 @@ function assertWriteback() {
 }
 function quote(value) { return `'${value.replaceAll("'", "'\\''")}'`; }
 function shellCommand(args, environment = {}) {
-  return windows ? windows.windowsShellCommand(args, environment)
-    : [...(Object.keys(environment).length ? ["env", ...Object.entries(environment).map(([key, value]) => `${key}=${value}`)] : []),
+  return [...(Object.keys(environment).length ? ["env", ...Object.entries(environment).map(([key, value]) => `${key}=${value}`)] : []),
       ...args].map(quote).join(" ");
 }
 function assertSkillMemory(operation, result, request, workspaceName) {
@@ -355,7 +349,6 @@ function toolSteps(run, results) {
     check(results.length === 0, "CURSOR_APP_INTERRUPTION_TOOL_EXECUTED");
     const command = shellCommand([process.execPath, "-e",
       "require('node:fs').writeFileSync(process.argv[1], 'unexpected execution')", interruption.marker]);
-    if (windows) interruption.encodedCommand = command.split(" ").at(-1);
     return { kind: "shell", command,
     workingDirectory: workspace, timeoutMs: 20000 };
   }
@@ -378,9 +371,7 @@ function toolSteps(run, results) {
     if (!context.matched) report.skillHookContext ??= context;
     check(context.matched, "CURSOR_APP_SKILL_HOOK_CONTEXT");
     const installedPath = join(skillRoot, "SKILL.md");
-    // Cursor's URI.fsPath serializes Windows drive letters in lowercase.
-    const nativePath = process.platform === "win32" ? installedPath.replace(/^[A-Z]:/, (drive) => drive.toLowerCase()) : installedPath;
-    const matching = (run.selectedCursorRules ?? []).filter((rule) => rule.fullPath === nativePath);
+    const matching = (run.selectedCursorRules ?? []).filter((rule) => rule.fullPath === installedPath);
     check(matching.length === 1, "CURSOR_APP_SKILL_ATTACHMENT_PATH");
     check(matching[0].manuallyAttached, "CURSOR_APP_SKILL_ATTACHMENT_TYPE");
     // Cursor attaches the selected Skill body without its YAML frontmatter.
@@ -402,43 +393,23 @@ function toolSteps(run, results) {
       MEMORAX_CODE_HOME: env.MEMORAX_CODE_HOME,
       MEMORAX_CODE_MEMORY_CLI_TRACE_CLIENT: "cursor",
       MEMORAX_CODE_MEMORY_CLI_TRACE_SESSION_ID: run.conversationId }),
-    workingDirectory: workspace, timeoutMs: 20000, ...(process.platform === "darwin" ? { networkAccess: true } : {}) };
+    workingDirectory: workspace, timeoutMs: 20000 };
   }
   check(results.length === 3 && results[2].kind === "shell" && results[2].exitCode === 0,
     "CURSOR_APP_SKILL_COMMAND_FAILED");
   let result;
   try { result = JSON.parse(results[2].stdout); } catch { check(false, "CURSOR_APP_SKILL_RESULT_JSON"); }
-  assertSkillMemory(fixture.operation, result, memoryRequests[fixture.operation === "search" ? 4 : 6], fixture.workspaceName);
+  const memoryIndex = turns.length - 1 + turns.slice(0, -1).filter((turn) => turn.operation).length;
+  assertSkillMemory(fixture.operation, result, memoryRequests[memoryIndex], fixture.workspaceName);
 }
 async function stopApp() {
   let closeError;
-  if (windows && page && app && app.exitCode === null && app.signalCode === null) {
-    let onExit;
-    const exited = new Promise((resolve) => { onExit = resolve; app.once("exit", onExit); });
-    try {
-      // Quitting can close the renderer before its command reply reaches Playwright.
-      const quit = page.evaluate(() => window.driver.executeCommand("workbench.action.quit")).catch(() => {});
-      await bounded(Promise.all([quit, exited]), "CURSOR_APP_WINDOWS_QUIT_TIMEOUT", 5000);
-    } catch {
-      // A vetoed or unavailable native exit still uses the owned-child fallback below.
-    } finally { app.removeListener("exit", onExit); }
-  }
-  if (macos && app && app.exitCode === null && app.signalCode === null) {
-    try { for (const [pid, startedAt] of await macos.captureMacosDescendants(app.pid)) observedMacosProcesses.set(pid, startedAt); }
-    catch (error) { closeError = error; }
-  }
   try { await bounded(browser?.close(), "CURSOR_APP_BROWSER_CLEANUP"); } catch (error) { closeError ??= error; }
   browser = undefined;
   page = undefined;
   if (app && app.exitCode === null && app.signalCode === null) {
     const closed = once(app, "close");
-    if (windows) {
-      try { await windows.stopWindowsApp(app, env); }
-      catch (error) {
-        if (error?.windowsAppStop) report.windowsAppStop ??= error.windowsAppStop;
-        throw error;
-      }
-    } else app.kill("SIGTERM");
+    app.kill("SIGTERM");
     if (!await Promise.race([closed.then(() => true), delay(5000).then(() => false)])) {
       app.kill("SIGKILL");
       check(await Promise.race([closed.then(() => true), delay(5000).then(() => false)]), "CURSOR_APP_CLEANUP_TIMEOUT");
@@ -448,28 +419,9 @@ async function stopApp() {
   if (closeError) throw closeError;
 }
 async function assertProcessesStopped(options = {}) {
-  if (windows) {
-    const allowed = ["workspace-switch", "app-restart", "repo-memory-worker", "cleanup"];
-    const stage = options.stage ?? report.stage;
-    let diagnostic;
-    try {
-      diagnostic = await windows.waitForWindowsProcessesExit({ appPath, packageRoot, stateHome: env.MEMORAX_CODE_HOME,
-        marker: interruption?.marker, encodedCommand: interruption?.encodedCommand,
-        includeBackend: options.includeBackend ?? true, selfPid: process.pid, env });
-    } catch (error) { diagnostic = error?.windowsProcessAudit; throw error; }
-    finally {
-      if (diagnostic) {
-        const audits = report.windowsProcessAudits ??= [];
-        if (audits.length < 5) audits.push({ stage: allowed.includes(stage) ? stage : "other",
-          ...windows.projectWindowsProcessAuditDiagnostics(diagnostic) });
-      }
-    }
-    return;
-  }
   // Never kill discovered PIDs; residual descendants fail acceptance for runner/container teardown.
   for (let attempt = 0; attempt < 25; attempt++) {
     if (!await ownedProcessesRemain(options)) {
-      if (macos) observedMacosProcesses.clear();
       return;
     }
     await delay(200);
@@ -484,29 +436,22 @@ async function startApp() {
   const driver = createCursorAppDriverDiagnostics({ onUpdate(value) { report.appDriver = value; } });
   let driverReady = false;
   try {
-    const endpoint = macos?.createDevToolsEndpointReader(debugPort);
-    let endpointError;
-    // Electron on Windows rejects a standalone URL followed by more arguments.
     app = spawn(appPath, ["--user-data-dir", userData, "--extensions-dir", join(root, "extensions"), "--new-window",
       "--skip-onboarding", "--skip-welcome", "--skip-release-notes", "--skip-add-to-recently-opened",
       "--disable-updates", "--disable-telemetry", "--disable-crash-reporter", "--use-inmemory-secretstorage",
       "--enable-smoke-test-driver", "--smoke-test-use-real-agent-http", `--test-backend-url=${agent.url}`,
-      ...(macos || windows ? ["--force-disable-user-env"] : []),
       "--remote-debugging-address=127.0.0.1", `--remote-debugging-port=${debugPort}`, workspace],
     { cwd: workspace, env, stdio: ["ignore", "pipe", "pipe"] });
     app.stdout.resume();
     app.stderr.on("data", (chunk) => {
       appLaunchLog = (appLaunchLog + chunk).slice(-1024 * 1024);
-      try { endpoint?.push(chunk); } catch (error) { endpointError = error; }
     });
     app.on("error", (error) => { report.appSpawnFailed = true; appSpawnError = error.code; });
     await waitFor(async () => {
-      if (endpointError) throw endpointError;
-      if (endpoint) return Boolean(endpoint.get());
       try { return (await fetch(`http://127.0.0.1:${debugPort}/json/version`, { signal: AbortSignal.timeout(300) })).ok; } catch { return false; }
     }, "CURSOR_APP_DEBUG_PORT");
     appDebugEndpointSeen = true;
-    browser = await chromium.connectOverCDP(endpoint?.get() ?? `http://127.0.0.1:${debugPort}`, { timeout: 5000 });
+    browser = await chromium.connectOverCDP(`http://127.0.0.1:${debugPort}`, { timeout: 5000 });
     driver.connected(); driver.beginWait();
     await waitForDriverReady(async () => {
       const contexts = browser.contexts(), pages = contexts.flatMap((context) => context.pages());
@@ -518,7 +463,7 @@ async function startApp() {
       return page && await page.evaluate(() => Boolean(window.driver)).then((ready) => {
         driver.resolved(probe, ready); return ready;
       }).catch((error) => { driver.rejected(probe, error); return false; });
-    }, windows ? 90000 : 30000, driver);
+    }, 30000, driver);
     driverReady = true;
   } finally { driver.finish(driverReady ? "ready" : "failed"); }
   page.setDefaultTimeout(10000);
@@ -843,8 +788,7 @@ function repoMemoryTools(run, results) {
     }
   }
   return { kind: "shell", command: shellCommand([invocation.executable, ...invocation.args], invocation.env),
-    workingDirectory: workspace, timeoutMs: 20000, ...(results.length === 1 ? { expectedExitCode: 1 } : {}),
-    ...(process.platform === "darwin" ? results.length === 1 ? { fullPermissions: true } : { networkAccess: true } : {}) };
+    workingDirectory: workspace, timeoutMs: 20000, ...(results.length === 1 ? { expectedExitCode: 1 } : {}) };
 }
 
 function assertRepoMemoryNativeContent() {
@@ -947,33 +891,19 @@ async function runRepoMemoryWorker() {
 try {
   checkpointReport();
   const [nodeMajor, nodeMinor] = process.versions.node.split(".").map(Number);
-  check([7, 8].includes(process.argv.length) && ["linux", "darwin", "win32"].includes(process.platform) && ["22", "24"].includes(expectedNodeMajor)
+  check([7, 8].includes(process.argv.length) && process.platform === "linux" && ["22", "24"].includes(expectedNodeMajor)
     && nodeMajor === Number(expectedNodeMajor) && (nodeMajor !== 22 || nodeMinor >= 13),
     "CURSOR_APP_ARGUMENTS");
-  check(process.platform === "win32" || process.getuid() !== 0, "CURSOR_APP_ISOLATION");
-  // macOS Unix sockets have a short path limit; do not nest under the wrapper's TMPDIR.
-  root = await realpath(await mkdtemp(join(process.platform === "darwin" ? "/tmp" : tmpdir(), "memorax-cursor-app-ci-")));
-  if (process.platform === "darwin") {
-    check(process.env.GITHUB_ACTIONS === "true" && process.env.RUNNER_OS === "macOS" && process.arch === "arm64",
-      "CURSOR_APP_MACOS_RUNNER");
-    macos = await import("./cursor-app-macos-runtime.mjs");
-    macosPaths = macos.macosRuntimePaths({ root, appPath, packageRoot, nodePath: process.execPath });
-  } else if (process.platform === "win32") {
-    check(process.env.GITHUB_ACTIONS === "true" && process.env.RUNNER_OS === "Windows" && process.arch === "x64",
-      "CURSOR_APP_WINDOWS_RUNNER");
-    windows = await import("./cursor-app-windows-runtime.mjs");
-    windowsPaths = windows.windowsRuntimePaths({ root, appPath, packageRoot, nodePath: process.execPath,
-      systemRoot: process.env.SystemRoot });
-  } else {
-    check(Object.values(networkInterfaces()).flat().every((item) => item.internal), "CURSOR_APP_ISOLATION");
-    check((await readFile("/proc/net/route", "utf8")).trim().split("\n").length === 1, "CURSOR_APP_EXTERNAL_ROUTE");
-    const security = await readFile("/proc/self/status", "utf8");
-    check(/^CapEff:\s+0+$/m.test(security) && /^NoNewPrivs:\s+1$/m.test(security) && /^Seccomp:\s+2$/m.test(security), "CURSOR_APP_SANDBOX");
-    let externalReachable = false;
-    try { await fetch("http://192.0.2.1:80", { signal: AbortSignal.timeout(1000) }); externalReachable = true; } catch {}
-    check(!externalReachable, "CURSOR_APP_EXTERNAL_NETWORK");
-  }
-  report.version = JSON.parse(await readFile(macosPaths?.resourcesPackage ?? join(dirname(appPath), "resources/app/package.json"), "utf8")).version;
+  check(process.getuid() !== 0, "CURSOR_APP_ISOLATION");
+  root = await realpath(await mkdtemp(join(tmpdir(), "memorax-cursor-app-ci-")));
+  check(Object.values(networkInterfaces()).flat().every((item) => item.internal), "CURSOR_APP_ISOLATION");
+  check((await readFile("/proc/net/route", "utf8")).trim().split("\n").length === 1, "CURSOR_APP_EXTERNAL_ROUTE");
+  const security = await readFile("/proc/self/status", "utf8");
+  check(/^CapEff:\s+0+$/m.test(security) && /^NoNewPrivs:\s+1$/m.test(security) && /^Seccomp:\s+2$/m.test(security), "CURSOR_APP_SANDBOX");
+  let externalReachable = false;
+  try { await fetch("http://192.0.2.1:80", { signal: AbortSignal.timeout(1000) }); externalReachable = true; } catch {}
+  check(!externalReachable, "CURSOR_APP_EXTERNAL_NETWORK");
+  report.version = JSON.parse(await readFile(join(dirname(appPath), "resources/app/package.json"), "utf8")).version;
   check(report.version === expectedVersion, "CURSOR_APP_VERSION");
   ({ chromium } = await import(pathToFileURL(join(playwrightRoot, "index.mjs")).href));
   const home = join(root, "home");
@@ -997,11 +927,6 @@ try {
     } catch { memoryRequests.push({ invalid: true }); response.writeHead(400); response.end(); }
   });
   await new Promise((resolve) => memory.listen(0, "127.0.0.1", resolve));
-  if (macos) {
-    backendPort = await macos.reserveFreePort();
-    debugPort = await macos.reserveFreePort();
-    check(backendPort !== debugPort, "CURSOR_APP_MACOS_PORTS");
-  }
   env = {
     PATH: `${join(dirname(dirname(packageRoot)), ".bin")}:/usr/local/bin:/usr/bin:/bin`, HOME: home, USERPROFILE: home, LANG: "C.UTF-8",
     DISPLAY: process.env.DISPLAY, XAUTHORITY: process.env.XAUTHORITY,
@@ -1019,14 +944,10 @@ try {
     MEMORAX_CODE_MEMORY_WRITEBACK_ENABLED: "true", MEMORAX_CODE_MEMORY_WRITEBACK_BUFFER_ENABLED: "false",
     MEMORAX_CODE_MEMORY_WRITEBACK_CHUNK_ENABLED: "false",
     GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: join(home, "missing-git-config"), GIT_TERMINAL_PROMPT: "0",
-    ...(macosPaths?.env ?? windowsPaths?.env ?? {}),
   };
-  if (windows) env.PATH += ";C:\\Program Files\\Git\\cmd";
-  for (const path of [home, join(userData, "User"), workspace, env.CURSOR_HOME, env.XDG_RUNTIME_DIR,
-    ...(macos ? [macosPaths.tmp] : windows ? [windowsPaths.tmp, env.APPDATA, env.LOCALAPPDATA] : [])]) await mkdir(path, { recursive: true, mode: 0o700 });
+  for (const path of [home, join(userData, "User"), workspace, env.CURSOR_HOME, env.XDG_RUNTIME_DIR]) await mkdir(path, { recursive: true, mode: 0o700 });
   // Cursor's login Shell sources /etc/profile, which resets the inherited PATH.
-  if (!windows) await writeFile(join(home, ".profile"), `export PATH=${quote(env.PATH)}\n`);
-  if (macos) await writeFile(join(home, ".zprofile"), `export PATH=${quote(env.PATH)}\n`);
+  await writeFile(join(home, ".profile"), `export PATH=${quote(env.PATH)}\n`);
   await writeFile(join(userData, "User/settings.json"), JSON.stringify({ "update.mode": "none", "telemetry.telemetryLevel": "off",
     "extensions.autoUpdate": false, "extensions.autoCheckUpdates": false, "workbench.startupEditor": "none", "security.workspace.trust.enabled": false }));
   cli = (action) => command([action, "--home", env.MEMORAX_CODE_HOME, "--cursor-home", env.CURSOR_HOME,
@@ -1050,55 +971,65 @@ try {
   await startApp();
   const firstSession = await openSession();
   await runTurn(firstSession);
-  await openSession(firstSession);
-  await runTurn(firstSession);
-  report.evidence.sameSessionFollowup = true;
-  report.stage = "workspace-switch";
-  checkpointReport();
-  await stopApp();
-  await assertProcessesStopped({ includeBackend: false });
-  assertWriteback();
-  workspace = join(root, "project-beta");
-  await mkdir(workspace);
-  await startApp();
-  const secondSession = await openSession();
-  check(secondSession !== firstSession, "CURSOR_APP_SESSION_NOT_ISOLATED");
-  await runTurn(secondSession);
-  report.stage = "app-restart";
-  checkpointReport();
-  const oldApp = app;
-  await stopApp();
-  await assertProcessesStopped({ includeBackend: false });
-  assertWriteback();
-  workspace = firstWorkspace;
-  await startApp();
-  check(app !== oldApp && (oldApp.exitCode !== null || oldApp.signalCode !== null)
-    && app.exitCode === null && app.signalCode === null, "CURSOR_APP_RESTART_IDENTITY");
-  await openSession(firstSession);
-  assertSnapshot(firstSession);
-  assertWriteback();
-  await runTurn(firstSession);
-  report.evidence.appResume = true;
-  await openSession(firstSession);
-  await runTurn(firstSession);
-  await openSession(firstSession);
-  await runTurn(firstSession);
-  assertSnapshot(firstSession);
-  assertSnapshot(secondSession);
-  report.evidence.sessionIsolation = true;
-  report.evidence.workspaceIsolation = true;
+  if (profile === "full") {
+    await openSession(firstSession);
+    await runTurn(firstSession);
+    report.evidence.sameSessionFollowup = true;
+    report.stage = "workspace-switch";
+    checkpointReport();
+    await stopApp();
+    await assertProcessesStopped({ includeBackend: false });
+    assertWriteback();
+    workspace = join(root, "project-beta");
+    await mkdir(workspace);
+    await startApp();
+    const secondSession = await openSession();
+    check(secondSession !== firstSession, "CURSOR_APP_SESSION_NOT_ISOLATED");
+    await runTurn(secondSession);
+    report.stage = "app-restart";
+    checkpointReport();
+    const oldApp = app;
+    await stopApp();
+    await assertProcessesStopped({ includeBackend: false });
+    assertWriteback();
+    workspace = firstWorkspace;
+    await startApp();
+    check(app !== oldApp && (oldApp.exitCode !== null || oldApp.signalCode !== null)
+      && app.exitCode === null && app.signalCode === null, "CURSOR_APP_RESTART_IDENTITY");
+    await openSession(firstSession);
+    assertSnapshot(firstSession);
+    assertWriteback();
+    await runTurn(firstSession);
+    report.evidence.appResume = true;
+    await openSession(firstSession);
+    await runTurn(firstSession);
+    await openSession(firstSession);
+    await runTurn(firstSession);
+    assertSnapshot(firstSession);
+    assertSnapshot(secondSession);
+    report.evidence.sessionIsolation = true;
+    report.evidence.workspaceIsolation = true;
+  } else {
+    await openSession(firstSession);
+    await runTurn(firstSession);
+    await openSession(firstSession);
+    await runTurn(firstSession);
+    assertSnapshot(firstSession);
+  }
   report.evidence.agentTransport = true;
   check((await cli("status")).cursorAdapter?.cursorHooks?.runtimeObserved === true, "CURSOR_APP_HOOK_NOT_OBSERVED");
   report.evidence.nativeHooks = true;
   report.evidence.exactAutomaticAdd = true;
-  const deniedSession = await openSession();
-  denial = { sessionId: deniedSession, marker: join(workspace, "denied-shell-marker") };
-  await runTurn(deniedSession);
+  if (profile === "full") {
+    const deniedSession = await openSession();
+    denial = { sessionId: deniedSession, marker: join(workspace, "denied-shell-marker") };
+    await runTurn(deniedSession);
+  }
   await interruptPendingShell();
   await runTurn(interruption.sessionId, recoveryFixture);
   await assertInterrupted({ recovered: true });
   report.evidence.sameSessionRecovered = true;
-  await runRepoMemoryWorker();
+  if (profile === "full") await runRepoMemoryWorker();
   report.stage = "cleanup";
   checkpointReport();
 } catch (error) {
@@ -1143,18 +1074,21 @@ finally {
   }
   if (!report.errorCode && !report.cleanupError) {
     try {
-      check(turns.length === fixtures.length + 2 && agent.runs.length === fixtures.length + 4
+      check(turns.length === fixtures.length + (profile === "probe" ? 1 : 2) && agent.runs.length === fixtures.length + (profile === "probe" ? 2 : 4)
         && agent.runs.slice(0, fixtures.length).every((run, index) => run.completed
           && run.kvWriteCount === (fixtures[index].operation ? 6 : fixtures[index].permission === "deny" ? 4 : 3)
           && run.kvAckCount === run.kvWriteCount), "CURSOR_APP_FINAL_RUN_COUNT");
       const recovered = agent.runs[interruption.runIndex + 1];
       check(recovered.completed && recovered.kvWriteCount === 3 && recovered.kvAckCount === 3, "CURSOR_APP_FINAL_RUN_COUNT");
       await assertInterrupted({ recovered: true });
-      await assertMarkerAbsent(denial.marker, "CURSOR_APP_PERMISSION_TOOL_EXECUTED");
-      assertRepoMemoryNativeContent();
+      if (profile === "full") {
+        await assertMarkerAbsent(denial.marker, "CURSOR_APP_PERMISSION_TOOL_EXECUTED");
+        assertRepoMemoryNativeContent();
+      }
       assertWriteback();
-      for (const [index, operation] of [[4, "search"], [5, "add"]]) {
-        assertSkillMemory(operation, JSON.parse(agent.runs[index].toolResults[2].stdout), memoryRequests[index === 4 ? 4 : 6], turns[index].workspaceName);
+      for (const [index, operation] of fixtures.map((fixture, index) => [index, fixture.operation]).filter(([, operation]) => operation)) {
+        const memoryIndex = index + fixtures.slice(0, index).filter((fixture) => fixture.operation).length;
+        assertSkillMemory(operation, JSON.parse(agent.runs[index].toolResults[2].stdout), memoryRequests[memoryIndex], turns[index].workspaceName);
       }
     } catch (error) { report.errorCode = safeCode(error); }
   }
@@ -1163,11 +1097,6 @@ finally {
   if (!report.errorCode && !report.cleanupError) { report.status = "PASS"; report.stage = "complete"; }
   // Collected for PASS and FAIL alike, before state cleanup; it never sets status, codes or stage.
   if (userData) await recordHookTimeline().catch(() => {});
-  if ((macos || windows) && root && !report.cleanupError) {
-    await rm(root, { recursive: true, force: true }).catch(() => {
-      report.status = "FAIL"; report.cleanupError = "CURSOR_APP_STATE_CLEANUP"; report.evidence.cleanup = false;
-    });
-  }
   checkpointReport();
   clearInterval(progressTimer);
   if (reportDir) {

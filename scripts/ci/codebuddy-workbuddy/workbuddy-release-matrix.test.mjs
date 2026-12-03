@@ -85,37 +85,7 @@ test("WorkBuddy Linux retains advisory feed hashes and deduplicates the same rel
   assert.throws(() => resolveFeed(platform, { ...feed(platform), version: newer.version }));
 });
 
-test("WorkBuddy latest marks a latest or fallback release deferred only for the version and platforms an entry defers", () => {
-  const version = "5.7.0.40000000";
-  const marked = (deferred, latest = releases(platforms), requested = {}) => buildMatrix(latest, requested, deferred).include
-    .filter((row) => row.release.deferred).map((row) => `${row.release.platform} ${row.release.channel}`);
-  assert.deepEqual(marked([]), []);
-  assert.deepEqual(marked([{ version, platforms: ["darwin-arm64", "win32-x64-user"] }]), ["darwin-arm64 latest", "win32-x64-user latest"]);
-  assert.deepEqual(marked([{ version }]), platforms.map((platform) => `${platform} latest`));
-  assert.deepEqual(marked([{ version: "5.7.0.40000001" }, { version, platforms: ["linux-x64-deb"] }]), ["linux-x64-deb latest"]);
-  // A latest release that is the baseline stays a baseline cell, whose failure is a regression.
-  assert.deepEqual(marked([{ version: baselineRelease("darwin-arm64").desktopVersion }], releases()), []);
-  const fallback = { ...releases(["win32-x64-user"])["win32-x64-user"], channel: "fallback" };
-  assert.deepEqual(marked([{ version, platforms: ["win32-x64-user"] }], { ...releases(), "win32-x64-user": fallback },
-    { "win32-x64-user": "5.8.0.40000000" }), ["win32-x64-user fallback"]);
-  for (const { release } of buildMatrix(releases(platforms), {}, [{ version }]).include) {
-    assert.deepEqual(validateRelease(release, release.platform), release);
-  }
-});
 
-test("WorkBuddy release validation keeps the deferred mark only as true on a latest or fallback release", () => {
-  const latest = { ...releases(["darwin-arm64"])["darwin-arm64"], deferred: true };
-  const fallback = { ...releases(["win32-x64-user"])["win32-x64-user"], channel: "fallback", deferred: true };
-  assert.deepEqual(validateRelease(latest, "darwin-arm64"), latest);
-  assert.deepEqual(validateRelease(fallback, "win32-x64-user"), fallback);
-  assert.equal(Object.hasOwn(validateRelease({ ...latest, deferred: undefined }, "darwin-arm64"), "deferred"), false);
-  const baseline = { ...baselineRelease("darwin-arm64"), deferred: true };
-  for (const release of [...[false, null, "true", 1].map((deferred) => ({ ...latest, deferred })),
-    { ...latest, channel: "accepted", runtimeVersion: "2.160.1" }, baseline, { ...baseline, channel: "baseline+latest" },
-    { ...baseline, channel: "baseline+accepted" }]) {
-    assert.throws(() => validateRelease(release, "darwin-arm64"), /WORKBUDDY_RELEASE_DEFERRED_INVALID/, JSON.stringify(release));
-  }
-});
 
 test("WorkBuddy release validation rejects malformed, cross-platform and untrusted descriptions", () => {
   const valid = resolveFeed("linux-x64-deb", feed("linux-x64-deb", true));
@@ -148,30 +118,22 @@ function acceptedEntry(platform) {
   return { desktop: { version: value.version, url: value.url, sha256: value.sha256hash }, runtime: { version: "2.160.1" } };
 }
 
-test("WorkBuddy pull requests run each platform's recorded baseline and accepted release and retain the Linux minimum Node baseline", () => {
-  // The recorded manifest passes the release validators, and its baselines are the ones pinned in code.
-  const section = readAcceptance("workbuddy");
-  for (const { release } of acceptedMatrix(section).include) assert.deepEqual(validateRelease(release, release.platform), release);
-  for (const platform of platforms) {
-    const rows = acceptedMatrix(section).include.filter((row) => row.node === "24" && row.release.platform === platform);
-    assert.deepEqual(rows[0].release, { ...baselineRelease(platform), channel: rows.length === 1 ? "baseline+accepted" : "baseline" });
-    assert.ok(rows.length === 1 || rows[1].release.channel === "accepted");
-    const { desktop, runtime } = section.accepted.platforms[platform], { release } = rows.at(-1);
-    assert.deepEqual([release.desktopVersion, release.url, release.sha256, release.runtimeVersion],
-      [desktop.version, desktop.url, desktop.sha256, runtime.version]);
-  }
-  for (const updated of [[], ["linux-x64-deb"], ["darwin-arm64", "win32-x64-user"], platforms]) {
-    const { include } = acceptedMatrix(pinnedSection(Object.fromEntries(updated.map((platform) => [platform, acceptedEntry(platform)]))));
-    assert.equal(include.length, 4 + updated.length);
-    for (const row of include) assert.equal(row.nodeVersion, nodes[row.node]);
-    const minimum = include.filter((row) => row.node === "20");
-    assert.equal(minimum.length, 1);
-    assert.equal(minimum[0].os, "ubuntu-24.04");
-    assert.deepEqual(minimum[0].release, baselineRelease("linux-x64-deb"));
-    for (const platform of platforms) {
-      const rows = include.filter((row) => row.node === "24" && row.release.platform === platform);
-      assert.deepEqual(rows.map((row) => row.release.channel), updated.includes(platform) ? ["baseline", "accepted"] : ["baseline+accepted"]);
+test("WorkBuddy PR uses only pinned Linux and Windows accepted probes; release adds Linux baseline minimum Node", () => {
+  for (const section of [readAcceptance("workbuddy"), pinnedSection()]) {
+    const rows = acceptedMatrix(section).include;
+    assert.deepEqual(rows.map((row) => [row.os, row.node, row.profile, row.release.channel]),
+      [["ubuntu-24.04", "24", "probe", "accepted"], ["windows-2025", "24", "probe", "accepted"]]);
+    for (const row of rows) {
+      assert.equal(row.nodeVersion, nodes[row.node]);
+      assert.deepEqual(validateRelease(row.release, row.release.platform), row.release);
+      const { desktop, runtime } = section.accepted.platforms[row.release.platform];
+      assert.deepEqual([row.release.desktopVersion, row.release.url, row.release.sha256, row.release.runtimeVersion],
+        [desktop.version, desktop.url, desktop.sha256, runtime.version]);
     }
+    const release = acceptedMatrix(section, { mode: "release" }).include;
+    assert.deepEqual(release.slice(0, 2), rows);
+    assert.deepEqual(release[2], { os: "ubuntu-24.04", arch: "x64", node: "20", nodeVersion: nodes["20"], profile: "probe", release: baselineRelease("linux-x64-deb") });
+    assert.ok(release.every((row) => row.release.channel !== "latest"));
   }
 });
 
@@ -287,7 +249,7 @@ test("WorkBuddy discovery fails without fallback on network, JSON, or winget fai
 });
 
 function fallbackDiscovery({ versions = ["5.6.2"], selectedVersion = "5.6.2", changes = {},
-  manifestError = 404, manifestSource, feedChanges = {}, directoryError, candidateError, deferred } = {}) {
+  manifestError = 404, manifestSource, feedChanges = {}, directoryError, candidateError } = {}) {
   const sha = "1".repeat(40), calls = [];
   const baseline = baselineRelease("win32-x64-user");
   const windows = { ...feed("win32-x64-user", true), sha256hash: "", ...feedChanges };
@@ -296,7 +258,7 @@ function fallbackDiscovery({ versions = ["5.6.2"], selectedVersion = "5.6.2", ch
   const manifest = { PackageIdentifier: "Tencent.WorkBuddy", PackageVersion: selectedVersion, ManifestType: "installer",
     Installers: [{ Architecture: "x64", Scope: "user", InstallerUrl: url,
       InstallerSha256: selectedVersion === baseline.productVersion ? baseline.sha256 : "b".repeat(64) }], ...changes };
-  return { calls, run: () => resolveLatest({ parseYaml: JSON.parse, deferred, fetchText: async (url) => {
+  return { calls, run: () => resolveLatest({ parseYaml: JSON.parse, fetchText: async (url) => {
     calls.push(url);
     if (url.startsWith("https://www.workbuddy.cn/v2/update?")) {
       const platform = new URL(url).searchParams.get("platform").slice("workbuddy-".length);
@@ -344,9 +306,6 @@ test("Windows fallback selects the highest stable lower version numerically, not
   assert.throws(() => validateRelease({ ...releases()["darwin-arm64"], channel: "fallback" }, "darwin-arm64"));
   // Discovery passes the manifest's deferrals on, so the selected fallback version can be marked.
   assert.equal(windows[1].release.deferred, undefined);
-  const deferred = await fallbackDiscovery({ versions: ["5.6.2", "5.6.10"], selectedVersion: "5.6.10",
-    deferred: [{ version: "5.6.10.39000000", platforms: ["win32-x64-user"] }] }).run();
-  assert.equal(deferred.include.find((row) => row.release.channel === "fallback").release.deferred, true);
 });
 
 test("Windows fallback is limited to a missing exact manifest, never transport or invalid metadata", async () => {
@@ -373,5 +332,38 @@ test("Windows fallback is limited to a missing exact manifest, never transport o
     { changes: { Installers: [] } }, { changes: { Installers: [{ Architecture: "x64", Scope: "user",
       InstallerUrl: baselineRelease("win32-x64-user").url, InstallerSha256: "a".repeat(64) }] } }]) {
     await assert.rejects(fallbackDiscovery(options).run());
+  }
+});
+
+
+test("weekly WorkBuddy radar resolves exactly two latest runtimes and a static macOS package", async () => {
+  const calls = [];
+  const matrix = await resolveLatest({ mode: "radar", fetchText: async (url) => {
+    calls.push(url);
+    const platform = new URL(url).searchParams.get("platform").slice("workbuddy-".length);
+    return JSON.stringify(feed(platform, true));
+  } });
+  assert.equal(calls.length, 3);
+  assert.deepEqual(matrix.include.map((row) => [row.os, row.node, row.profile, row.release.channel]), [
+    ["ubuntu-24.04", "24", "probe", "latest"], ["macos-15", "24", "static-package", "latest"], ["windows-2025", "24", "probe", "latest"],
+  ]);
+});
+
+test("radar refuses a missing latest winget manifest without looking for an older fallback", async () => {
+  const calls = [];
+  await assert.rejects(resolveLatest({ mode: "radar", parseYaml: () => assert.fail("No manifest exists"), fetchText: async (url) => {
+    calls.push(url);
+    if (url.endsWith("/commits/master")) return JSON.stringify({ sha: "a".repeat(40) });
+    if (url.endsWith(".yaml")) throw Object.assign(new Error("Missing manifest"), { status: 404 });
+    const platform = new URL(url).searchParams.get("platform").slice("workbuddy-".length);
+    return JSON.stringify({ ...feed(platform, true), ...(platform === "win32-x64-user" ? { sha256hash: "" } : {}) });
+  } }), { code: "WORKBUDDY_LATEST_WIN32_X64_USER_WINGET_MANIFEST_FAILED" });
+  assert.equal(calls.filter((url) => url.endsWith(".yaml")).length, 1);
+  assert.ok(calls.every((url) => !url.includes("/contents/")));
+});
+
+test("retired deferral metadata cannot alter release validation", () => {
+  for (const deferred of [true, false, undefined]) {
+    assert.throws(() => validateRelease({ ...baselineRelease("linux-x64-deb"), deferred }, "linux-x64-deb"), /WORKBUDDY_RELEASE_INVALID/);
   }
 });

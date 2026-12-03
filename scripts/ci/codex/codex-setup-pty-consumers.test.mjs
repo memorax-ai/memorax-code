@@ -10,7 +10,6 @@ const consumers = [
   ["Claude", "../claude/claude-install-smoke.mjs"],
   ["CodeBuddy and WorkBuddy", "../codebuddy-workbuddy/codebuddy-lifecycle-check.mjs"],
   ["OpenCode", "../opencode/opencode-install-smoke.mjs"],
-  ["Cursor", "../cursor/cursor-lifecycle-check.mjs"],
 ];
 const failedDisposal = { status: "failed", exitObserved: true, errorCode: "PTY_RESOURCE_DISPOSE_FAILED", systemCode: "EIO" };
 

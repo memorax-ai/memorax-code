@@ -1,0 +1,205 @@
+name: CLI native probe
+
+on:
+  workflow_call:
+    inputs:
+      client:
+        type: string
+        required: true
+      matrix:
+        type: string
+        required: true
+      expected_units:
+        type: string
+        required: true
+      package_artifact_name:
+        type: string
+        required: true
+      package_artifact_id:
+        type: string
+        required: true
+      package_sha256:
+        type: string
+        required: true
+      package_version:
+        type: string
+        required: true
+      candidate_sha:
+        type: string
+        required: true
+      run_id:
+        type: string
+        required: true
+      run_attempt:
+        type: string
+        required: true
+      event_name:
+        type: string
+        required: true
+      mode:
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    name: ${{ inputs.client }} ${{ matrix.channel }} ${{ matrix.version }} (${{ matrix.os }}, Node ${{ matrix.node }}, ${{ matrix.profile }})
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix: ${{ fromJSON(inputs.matrix) }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.nodeVersion }}
+          package-manager-cache: false
+      - uses: actions/download-artifact@v8
+        with:
+          artifact-ids: ${{ inputs.package_artifact_id }}
+          path: dist/npm/tarballs
+          merge-multiple: true
+      - name: Verify Windows user PATH cleanup on success, failure and interruption
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/ci/shared/codex-install-user-path.test.ps1
+      - name: Record native test inputs
+        id: record-inputs
+        continue-on-error: true
+        shell: bash
+        env:
+          CLIENT: ${{ inputs.client }}
+          CLIENT_CHANNEL: ${{ matrix.channel }}
+          CLIENT_VERSION: ${{ matrix.version }}
+          MATRIX_OS: ${{ matrix.os }}
+          MATRIX_NODE: ${{ matrix.node }}
+          MATRIX_NODE_VERSION: ${{ matrix.nodeVersion }}
+          PACKAGE_ARTIFACT_NAME: ${{ inputs.package_artifact_name }}
+          PACKAGE_ARTIFACT_ID: ${{ inputs.package_artifact_id }}
+          PACKAGE_SHA256: ${{ inputs.package_sha256 }}
+        run: |
+          node scripts/ci/shared/ci-evidence.mjs inputs "$RUNNER_TEMP/native-evidence/inputs.json" \
+            --client "$CLIENT" --channel "$CLIENT_CHANNEL" --client-version "$CLIENT_VERSION" \
+            --matrix-os "$MATRIX_OS" --matrix-node "$MATRIX_NODE" --expected-node-version "$MATRIX_NODE_VERSION" \
+            --npm-version "$(npm -v)" --package-dir dist/npm/tarballs --package-artifact-name "$PACKAGE_ARTIFACT_NAME" \
+            --package-artifact-id "$PACKAGE_ARTIFACT_ID" --expected-package-sha256 "$PACKAGE_SHA256"
+      - name: Run the isolated native probe
+        id: native
+        shell: bash
+        env:
+          CLIENT: ${{ inputs.client }}
+          CLIENT_VERSION: ${{ matrix.version }}
+          CLIENT_INTEGRITY: ${{ matrix.integrity }}
+          CLIENT_SHASUM: ${{ matrix.shasum }}
+          ACCEPTANCE_LAYER: L2
+          ACCEPTANCE_OS: ${{ matrix.os }}
+          ACCEPTANCE_CHANNEL: ${{ matrix.channel }}
+          CANDIDATE_SHA: ${{ inputs.candidate_sha }}
+          PACKAGE_SHA256: ${{ inputs.package_sha256 }}
+          PACKAGE_ARTIFACT_NAME: ${{ inputs.package_artifact_name }}
+          ACCEPTANCE_RUN_ID: ${{ inputs.run_id }}
+          ACCEPTANCE_ATTEMPT: ${{ github.run_attempt }}
+          MEMORAX_CI_EVIDENCE_DIR: ${{ runner.temp }}/native-evidence/suites
+        run: |
+          node scripts/ci/shared/native-install-runner.mjs "$CLIENT" dist/npm/tarballs "$CLIENT_VERSION" \
+            --profile "${{ matrix.profile }}" --report "$RUNNER_TEMP/acceptance-report/result.json"
+      - name: Summarize first-failure evidence
+        if: always()
+        continue-on-error: true
+        shell: bash
+        env:
+          CLIENT: ${{ inputs.client }}
+          TEST_OUTCOME: ${{ steps.native.outcome }}
+          INPUTS_OUTCOME: ${{ steps.record-inputs.outcome }}
+          CLIENT_CHANNEL: ${{ matrix.channel }}
+          CLIENT_VERSION: ${{ matrix.version }}
+          MATRIX_OS: ${{ matrix.os }}
+          MATRIX_NODE: ${{ matrix.node }}
+        run: |
+          node scripts/ci/shared/ci-evidence.mjs summarize "$RUNNER_TEMP/native-evidence" --client "$CLIENT" --os "$MATRIX_OS" \
+            --channel "$CLIENT_CHANNEL" --client-version "$CLIENT_VERSION" --node "$MATRIX_NODE" \
+            --test-step-outcome "$TEST_OUTCOME" --inputs-step-outcome "$INPUTS_OUTCOME" --run-attempt "$GITHUB_RUN_ATTEMPT" \
+            --github-summary "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: l2-result-${{ inputs.client }}-${{ matrix.os }}-${{ matrix.channel }}-node${{ matrix.node }}-attempt${{ github.run_attempt }}
+          path: ${{ runner.temp }}/acceptance-report/result.json
+          if-no-files-found: error
+          retention-days: 30
+      - uses: actions/upload-artifact@v7
+        id: upload-evidence
+        if: always()
+        continue-on-error: true
+        with:
+          name: native-evidence-${{ inputs.client }}-${{ matrix.os }}-${{ matrix.channel }}-node${{ matrix.node }}-attempt${{ github.run_attempt }}
+          path: ${{ runner.temp }}/native-evidence
+          if-no-files-found: warn
+          retention-days: 30
+      - name: Report evidence export
+        if: always()
+        continue-on-error: true
+        shell: bash
+        env:
+          UPLOAD_OUTCOME: ${{ steps.upload-evidence.outcome }}
+          ARTIFACT_ID: ${{ steps.upload-evidence.outputs.artifact-id }}
+        run: node scripts/ci/shared/ci-evidence.mjs export-status --outcome "$UPLOAD_OUTCOME" --artifact-id "$ARTIFACT_ID" --github-summary "$GITHUB_STEP_SUMMARY"
+      - name: Verify evidence helpers keep the wrapper result (Windows)
+        if: always() && !cancelled() && runner.os == 'Windows'
+        timeout-minutes: 10
+        shell: pwsh
+        run: |
+          $tap = Join-Path $env:RUNNER_TEMP 'evidence-wrapper-self-test.tap'
+          node --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=tap "--test-reporter-destination=$tap" scripts/ci/shared/native-evidence-wrappers.test.mjs
+          node scripts/ci/shared/ci-evidence.mjs self-test-status --tap $tap --exit-code $LASTEXITCODE --github-summary $env:GITHUB_STEP_SUMMARY
+
+  result:
+    if: always()
+    needs: [probe]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - uses: actions/download-artifact@v8
+        continue-on-error: true
+        with:
+          pattern: l2-result-${{ inputs.client }}-*
+          path: ${{ runner.temp }}/l2-reports
+      - name: Require every expected unit and the matrix result
+        shell: bash
+        env:
+          EXPECTED_UNITS: ${{ inputs.expected_units }}
+          CANDIDATE_SHA: ${{ inputs.candidate_sha }}
+          PACKAGE_SHA256: ${{ inputs.package_sha256 }}
+          PACKAGE_ARTIFACT_NAME: ${{ inputs.package_artifact_name }}
+          ACCEPTANCE_RUN_ID: ${{ inputs.run_id }}
+          ACCEPTANCE_ATTEMPT: ${{ github.run_attempt }}
+          MATRIX_RESULT: ${{ needs.probe.result }}
+        run: |
+          node --input-type=module <<'NODE'
+          import { writeFileSync } from 'node:fs';
+          import { validateExpected } from './scripts/ci/shared/acceptance-result.mjs';
+          writeFileSync(process.env.RUNNER_TEMP + '/expected.json', JSON.stringify(validateExpected({ schemaVersion: 1,
+            candidateSha: process.env.CANDIDATE_SHA, packageSha256: process.env.PACKAGE_SHA256,
+            packageArtifactName: process.env.PACKAGE_ARTIFACT_NAME, runId: process.env.ACCEPTANCE_RUN_ID,
+            attempt: Number(process.env.ACCEPTANCE_ATTEMPT), units: JSON.parse(process.env.EXPECTED_UNITS) })));
+          NODE
+          result=0
+          node scripts/ci/shared/acceptance-result.mjs verify --expected "$RUNNER_TEMP/expected.json" --reports "$RUNNER_TEMP/l2-reports" || result=$?
+          if [[ "$MATRIX_RESULT" != success ]]; then
+            echo '::error::The native matrix failed, was cancelled or did not run.'
+            result=1
+          fi
+          exit "$result"

@@ -1734,6 +1734,130 @@ Placement rules:
   acceptance manifest and the release acceptance record live in
   `scripts/ci/shared`; repository build,
   packaging, and release scripts stay in `scripts`. Cursor App image assets remain in `scripts/fixtures/cursor-app`.
+- CI script self-tests execute independently of package construction. Pull
+  request acceptance requires both jobs; the stable `Tests` check also owns
+  CodeBuddy/WorkBuddy contract execution with locked CI-only parser dependencies.
+  Package-only dispatch produces an artifact without claiming native acceptance.
+- Client-free installed-package consumers live in `scripts/ci/platform`.
+  `npm-package-build.sh` owns build/pack; the platform matrix consumes its one
+  artifact without rebuilding. `npm-package-check.sh` retains the complete local
+  build-and-install entrypoint. L1 covers real OS lifecycle, filesystem/SQLite
+  races, native paths and deployed Hook shell execution, not native-client flows.
+- `scripts/ci/shared/backend-replacement-assertions.mjs` owns client-independent
+  instance replacement checks. The Codex assertions module re-exports them for
+  existing callers; root platform scripts import shared directly. PID reuse
+  does not weaken instance/health checks or old-PID exit observation when the
+  PID differs.
+- `scripts/ci/shared/acceptance-result.mjs` owns the lightweight L1/L2/L3 report
+  contract and fail-closed aggregation. Expected units come from producer inputs,
+  not reported units. Candidate/package/run identity, unique reports per unit and
+  attempt, a latest passing report for each unit and confirmed cleanup are
+  mandatory. Partial reruns may retain earlier successful units within the
+  current attempt ceiling when the producer artifact name and hash still match.
+  Rebuilding the producer supersedes earlier artifacts: their reports cannot
+  supply missing current evidence. Foreign run/SHA identity and current-attempt
+  package mismatches still fail; newer failures never fall back to older successes.
+  Cursor and WorkBuddy result gates also require these reports and matrix
+  success. WorkBuddy binds a runtime report to the verified desktop release
+  through `workbuddy-acceptance.mjs`; runtime and distribution checks remain
+  mandatory. Native wrappers and the compatibility radar emit this contract; radar
+  metadata identifies main versus published plugin source and optional worker
+  coverage. Promotion requires one exact attempt, not a partial-rerun mixture.
+- `native-scope.mjs` retains six client outputs and adds independent L1 routing
+  for shared core, lifecycle, deployment/Hook/layout paths and unknown files.
+  `platform-result` feeds the stable PR/release gates; it is not a new required
+  status check. Automatic rechecking and its manual diagnostic workflow have
+  been removed; operational retry and emergency rules belong in CONTRIBUTING.
+- `scripts/ci/shared/isolated-process-support.mjs` and `npm-download.mjs` own
+  shared isolation, process-group cleanup and bounded HTTP retry observation.
+  L1 keeps compatibility re-exports; native installers do not import L1 code.
+  `native-profile.mjs` validates full/probe arguments; `native-install-runner.mjs`
+  owns isolated installation and report supervision. Client-specific suites
+  remain the authority for native completion, cancellation and Skill execution.
+- `client-acceptance.json` is Schema v2: exact Node pins and six client sections,
+  with baseline/accepted entries containing minimal `provenance` (candidate SHA,
+  verified runner platforms, report source). There is no run-history ledger,
+  gaps list or deferral state machine. Client-only version/provenance changes
+  route to that client; shared or invalid manifest changes fail closed. Promotion
+  writes provenance on the accepted entry, never a shared historical ledger.
+- CLI wrappers default to full for local diagnostics. PR/release accepted cells
+  use three-OS probes; baseline uses Ubuntu probes, with effective minimum Node
+  also required at release. Deduplication includes version, npm package, registry,
+  integrity, shasum, OS, Node and profile. Matching Ubuntu Node 24 rows merge
+  channels without removing the Node 20/22 baseline. Probe
+  keeps real discovery, completed native writeback, positive cancel/recovery
+  with post-cleanup late-Add checks, and native Skill Search/Add. L1 owns the
+  repeated client-independent lifecycle cases; full retains diagnostic breadth.
+- `.github/workflows/cli-native-probe.yml` owns manifest-driven Linux/Windows
+  CLI execution and JSON result aggregation. Each caller limits concurrency to
+  two cells. `client-acceptance.mjs` and `l2-plan.mjs` produce those rows and the
+  ordered macOS plan from the same pins. `native-scope.mjs` follows both the
+  caller and reusable workflow, failing closed on unreadable dependencies.
+- `macos-serial-l2.mjs` owns the macOS L2 isolation boundary: separate spawned
+  processes and writable state, immediate halt on unconfirmed cleanup, ten-minute
+  per-probe timeouts within a 45-minute job, and incremental reports for every
+  expected unit. A clean functional failure may continue; remaining probes after
+  an isolation failure are `not_run`. An unconfirmed process boundary preserves
+  its fixture directory for recovery. `l2-macos-result` requires valid reports
+  and producer success. A PR has at most one macOS L1 and one macOS L2 runner.
+  The exact 30-day denominator, annotation-confirmed S2 definition, sample minima
+  and three exit thresholds belong to the
+  [macOS observation procedure](CONTRIBUTING.md#serial-macos-l2-and-observation-period).
+- `active-client-transition-check.mjs` verifies configured, active integrations
+  on Windows and Ubuntu with the real pinned CLI and candidate package. The
+  product owns managed Backend shutdown, adapter disable/quiesce and package
+  transition authority; foreground CLI processes remain user-owned. The fixture
+  separately owns and cleans up its spawned processes. A synthetic foreground
+  sentinel must survive product stop/update until fixture cleanup; it is not
+  native conversation evidence. Stop requires a disabled adapter, removed PID
+  record and released port. Start/update requires instance replacement, healthy
+  reconciled registration, cleared transition state and preserved account,
+  configuration and personal memory. `active-transition-result` gates selected
+  PRs and every release. Its independent scope covers transition/lifecycle and
+  CLI adapter-disable implementations and background-worker ownership changes,
+  not ordinary prompts or native content.
+- `installed-transition-support.mjs` shares real client installation, setup,
+  saved-state assertions, instance replacement and independent cleanup between
+  the active-transition and release-upgrade fixtures. Failed product shutdown
+  permits bounded fixture Backend termination only after matching its PID/instance
+  record and installed command path. Process/port uncertainty preserves the
+  fixture's recovery state; it never permits directory deletion or a passing
+  cleanup report. `candidate-registry.mjs`
+  serves only the candidate's npm scope over loopback; neither fixture changes
+  product foreground-process ownership or falls back to live model services.
+- `release-upgrade-check.mjs` consumes the candidate record's previous formal
+  release, never a fixed historical version. The same candidate tarball is
+  upgraded with `update --latest` (without `--force`) through a scoped local
+  registry on all three client-free platforms
+  and for each CLI's configuration on Ubuntu. Instance identity, account/config
+  and personal-memory retention, cleared transition state and cleanup are
+  mandatory. `release-upgrade-result` gates release acceptance. Offline npm
+  package migration fixtures retain the 0.1.17/0.1.18 disk-format contracts;
+  full client diagnostics retain candidate reinstall and failure recovery.
+- Cursor blocking acceptance is one accepted Linux/Xvfb short probe; weekly
+  Linux full checks retain `cursor-app-mock-server.mjs`, `cursor-app-protocol.mjs`
+  and the native-storage drift signal. The macOS/Windows GUI drivers and duplicate
+  Cursor PTY lifecycle suites are retired; L1 retains `cursor-npm-package-smoke.mjs`.
+  WorkBuddy blocking acceptance uses Linux/Windows bundled runtimes, never a
+  standalone CodeBuddy substitute. Weekly macOS checks inspect signed archive
+  structure without launching runtime or GUI. Desktop manual release evidence
+  and runtime qualification cannot be inferred from static-package reports.
+- `.github/workflows/compat-radar.yml` owns non-blocking latest observations.
+  Its producer freezes candidate SHA, tarball and client versions once.
+  `compat-radar-issues.mjs` plans deduplicated client/version Issues, retaining
+  every unresolved platform/profile or planned Repo Memory worker until explicit
+  green with cleanup. `acceptance-job-attempts.mjs` binds observation reports to
+  deterministic job names and complete listings of every run attempt. Only a
+  successful latest execution can establish recovery; a missing report from a
+  cancelled rerun cannot inherit an older green artifact.
+  Only its serialized executor job has Issue-write permission. The historical
+  failure register is archived; signatures and ten-run closing counters no longer
+  participate in acceptance. Sanitized first-failure artifacts remain required.
+  `client-acceptance-refresh.mjs` separates advisory two-OS proposals from
+  validated three-OS main candidates with successful CI contracts and L1.
+  Published evidence or mixed provenance cannot promote the main manifest.
+  Release-day latest observations use the same release candidate but never
+  decide the blocking release verdict. No required check names change.
 - Cross-capability server composition belongs in `test/app`; wire-level Hook
   protocol behavior belongs in `test/transport/http`.
 - Area-specific fixtures belong in `test/<area>/support`; only helpers truly

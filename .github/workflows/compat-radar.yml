@@ -1,0 +1,690 @@
+name: Latest compatibility radar
+
+on:
+  schedule:
+    - cron: '17 20 * * *'
+    - cron: '17 21 * * 0'
+  workflow_dispatch:
+    inputs:
+      plugin_source:
+        type: choice
+        options: [main, published]
+        default: main
+      include_macos:
+        type: boolean
+        default: false
+      include_weekly:
+        type: boolean
+        default: false
+      expected_sha:
+        description: Optional reviewed candidate SHA; refuse a moved dispatch ref
+        type: string
+        default: ''
+      dry_run_issues:
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: compat-radar-${{ github.run_id }}
+  cancel-in-progress: false
+jobs:
+  ci-contracts:
+    name: CI script contracts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - name: Install locked CI test dependencies
+        run: npm ci --prefix scripts/ci --ignore-scripts --no-audit --no-fund
+      - name: Verify all CI script contracts
+        shell: bash
+        run: |
+          test_root="$(mktemp -d)"
+          trap 'rm -rf "$test_root"' EXIT
+          mkdir -p "$test_root/user" "$test_root/tmp"
+          yaml_module="$(node -p "require.resolve('./scripts/ci/node_modules/yaml')")"
+          env -i PATH="$PATH" HOME="$test_root/user" \
+            MEMORAX_CODE_HOME="$test_root/state" TMPDIR="$test_root/tmp" \
+            GITHUB_ACTIONS="$GITHUB_ACTIONS" WORKBUDDY_YAML_MODULE="$yaml_module" \
+            node --test "scripts/ci/**/*.test.mjs"
+
+
+  resolve:
+    runs-on: ubuntu-24.04
+    outputs:
+      matrix: ${{ steps.resolve.outputs.matrix }}
+      workbuddy: ${{ steps.resolve.outputs.workbuddy }}
+      workbuddy-static: ${{ steps.resolve.outputs.workbuddy-static }}
+      cursor-version: ${{ steps.resolve.outputs.cursor-version }}
+      node-version: ${{ steps.resolve.outputs.node-version }}
+      inventory-artifact: radar-inputs-attempt${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - run: npm ci --prefix scripts/ci --ignore-scripts --no-audit --no-fund
+      - name: Confirm the reviewed dispatch commit
+        env:
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+        run: node -e 'const v=process.env.EXPECTED_SHA;if(v && (!/^[a-f0-9]{40}$/.test(v) || v!==process.env.GITHUB_SHA)) process.exit(1)'
+      - id: resolve
+        shell: bash
+        env:
+          INCLUDE_MACOS: ${{ inputs.include_macos || false }}
+          INCLUDE_WEEKLY: ${{ inputs.include_weekly || github.event.schedule == '17 21 * * 0' }}
+        run: |
+          WORKBUDDY_YAML_MODULE="$(node -p "require.resolve('./scripts/ci/node_modules/yaml')")"
+          export WORKBUDDY_YAML_MODULE
+          node scripts/ci/shared/compat-radar-plan.mjs resolve "$RUNNER_TEMP/radar-inputs"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: radar-inputs-attempt${{ github.run_attempt }}
+          path: ${{ runner.temp }}/radar-inputs
+          if-no-files-found: error
+
+  package:
+    needs: resolve
+    runs-on: ubuntu-24.04
+    outputs:
+      package-artifact-name: memorax-code-package-attempt${{ github.run_attempt }}
+      package-sha256: ${{ steps.identity.outputs.sha256 }}
+      package-version: ${{ steps.identity.outputs.version }}
+      artifact-ready: ${{ steps.identity.outputs.ready }}
+      platform-matrix: ${{ steps.platform-matrix.outputs.matrix }}
+      expected-artifact: radar-expected-attempt${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: ${{ needs.resolve.outputs.inventory-artifact }}
+          path: ${{ runner.temp }}/radar-inputs
+      - id: platform-matrix
+        run: node scripts/ci/platform/platform-plan.mjs matrix
+      - name: Prepare one isolated candidate
+        shell: bash
+        env:
+          PLUGIN_SOURCE: ${{ inputs.plugin_source || 'main' }}
+        run: |
+          root="$(mktemp -d)"
+          trap 'rm -rf "$root"' EXIT
+          mkdir -p "$root/user" "$root/tmp"
+          if [[ "$PLUGIN_SOURCE" == main ]]; then
+            env -i PATH="$PATH" HOME="$root/user" MEMORAX_CODE_HOME="$root/state" TMPDIR="$root/tmp" npm_config_cache="$root/cache" make npm-package-build
+          else
+            env -i PATH="$PATH" HOME="$root/user" TMPDIR="$root/tmp" node scripts/ci/shared/compat-radar-plan.mjs published dist/npm/tarballs
+          fi
+      - id: identity
+        shell: bash
+        env:
+          PLUGIN_SOURCE: ${{ inputs.plugin_source || 'main' }}
+        run: |
+          set -- dist/npm/tarballs/memorax-memorax-code-*.tgz
+          [[ "$#" -eq 1 && -f "$1" && ! -L "$1" ]] || exit 1
+          PACKAGE_SHA256="$(sha256sum "$1" | cut -d ' ' -f 1)"
+          export PACKAGE_SHA256
+          export PACKAGE_ARTIFACT_NAME="memorax-code-package-attempt$GITHUB_RUN_ATTEMPT"
+          version="$(tar -xOf "$1" package/package.json | node -e 'let s="";process.stdin.on("data",c=>s+=c).on("end",()=>console.log(JSON.parse(s).version))')"
+          printf 'sha256=%s\nversion=%s\nready=true\n' "$PACKAGE_SHA256" "$version" >> "$GITHUB_OUTPUT"
+          node scripts/ci/shared/compat-radar-plan.mjs expected "$RUNNER_TEMP/radar-inputs"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: memorax-code-package-attempt${{ github.run_attempt }}
+          path: dist/npm/tarballs/*.tgz
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        with:
+          name: radar-expected-attempt${{ github.run_attempt }}
+          path: ${{ runner.temp }}/radar-inputs/expected.json
+          if-no-files-found: error
+
+  platform:
+    name: L1 platform (${{ matrix.os }}, Node ${{ matrix.node }})
+    needs: package
+    if: inputs.include_macos == true && inputs.plugin_source != 'published' && needs.package.outputs.artifact-ready == 'true'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.package.outputs.platform-matrix) }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.nodeVersion }}
+          package-manager-cache: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: ${{ needs.package.outputs.package-artifact-name }}
+          path: ${{ runner.temp }}/platform-candidate
+      - name: Install the locked native terminal driver
+        run: node scripts/ci/platform/platform-npm-download.mjs ci --prefix scripts/ci/platform --no-audit --no-fund
+      - name: Consume the candidate in an isolated platform fixture
+        shell: bash
+        env:
+          ACCEPTANCE_OS: ${{ matrix.os }}
+          PACKAGE_VERSION: ${{ needs.package.outputs.package-version }}
+          PACKAGE_SHA256: ${{ needs.package.outputs.package-sha256 }}
+          PACKAGE_ARTIFACT_NAME: ${{ needs.package.outputs.package-artifact-name }}
+          CANDIDATE_SHA: ${{ github.sha }}
+          ACCEPTANCE_RUN_ID: ${{ github.run_id }}
+          ACCEPTANCE_ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          test_root="$(mktemp -d)"
+          if [[ "$RUNNER_OS" == Windows ]]; then test_root="$(cygpath -m "$test_root")"; fi
+          trap 'rm -rf "$test_root"' EXIT
+          mkdir -p "$test_root/user" "$test_root/tmp" "$RUNNER_TEMP/platform-report"
+          set -- "$RUNNER_TEMP"/platform-candidate/*.tgz
+          [[ "$#" == 1 && -f "$1" && ! -L "$1" ]]
+          env -i PATH="$PATH" HOME="$test_root/user" USERPROFILE="$test_root/user" \
+            TMPDIR="$test_root/tmp" TEMP="$test_root/tmp" TMP="$test_root/tmp" PATHEXT="${PATHEXT:-.COM;.EXE;.BAT;.CMD}" \
+            GITHUB_STEP_SUMMARY="$GITHUB_STEP_SUMMARY" \
+            SystemRoot="${SYSTEMROOT:-${SystemRoot:-}}" COMSPEC="${COMSPEC:-}" \
+            ACCEPTANCE_OS="$ACCEPTANCE_OS" PACKAGE_VERSION="$PACKAGE_VERSION" PACKAGE_SHA256="$PACKAGE_SHA256" \
+            PACKAGE_ARTIFACT_NAME="$PACKAGE_ARTIFACT_NAME" CANDIDATE_SHA="$CANDIDATE_SHA" \
+            ACCEPTANCE_RUN_ID="$ACCEPTANCE_RUN_ID" ACCEPTANCE_ATTEMPT="$ACCEPTANCE_ATTEMPT" \
+            node scripts/ci/platform/platform-lifecycle-check.mjs --tarball "$1" \
+              --output "$RUNNER_TEMP/platform-report/result.json"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: platform-result-${{ matrix.os }}-node${{ matrix.node }}-attempt${{ github.run_attempt }}
+          path: ${{ runner.temp }}/platform-report/result.json
+          if-no-files-found: error
+          retention-days: 30
+
+
+  platform-result:
+    name: L1 platform result
+    needs: [package, platform]
+    if: always() && inputs.include_macos == true && inputs.plugin_source != 'published'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - uses: actions/download-artifact@v8
+        continue-on-error: true
+        with:
+          pattern: platform-result-*
+          path: ${{ runner.temp }}/platform-reports
+      - name: Verify all expected platform units and their candidate identity
+        shell: bash
+        env:
+          PACKAGE_VERSION: ${{ needs.package.outputs.package-version }}
+          PACKAGE_SHA256: ${{ needs.package.outputs.package-sha256 }}
+          PACKAGE_ARTIFACT_NAME: ${{ needs.package.outputs.package-artifact-name }}
+          CANDIDATE_SHA: ${{ github.sha }}
+          ACCEPTANCE_RUN_ID: ${{ github.run_id }}
+          ACCEPTANCE_ATTEMPT: ${{ github.run_attempt }}
+          MATRIX_RESULT: ${{ needs.platform.result }}
+        run: |
+          node scripts/ci/platform/platform-plan.mjs expected "$RUNNER_TEMP/platform-expected.json"
+          status=0
+          node scripts/ci/shared/acceptance-result.mjs verify --expected "$RUNNER_TEMP/platform-expected.json" \
+            --reports "$RUNNER_TEMP/platform-reports" || status=$?
+          if [[ "$MATRIX_RESULT" != success ]]; then
+            echo '::error::The L1 matrix failed, was cancelled or did not run.'
+            status=1
+          fi
+          exit "$status"
+
+
+  native:
+    name: Compatibility radar ${{ matrix.client }} ${{ matrix.version }} (${{ matrix.os }}, Node ${{ matrix.nodeVersion }}, ${{ matrix.profile }})
+    needs: [resolve, package]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.resolve.outputs.matrix) }}
+    env:
+      ACCEPTANCE_LAYER: L3
+      ACCEPTANCE_OS: ${{ matrix.os }}
+      ACCEPTANCE_CHANNEL: latest
+      CANDIDATE_SHA: ${{ github.sha }}
+      PACKAGE_SHA256: ${{ needs.package.outputs.package-sha256 }}
+      PACKAGE_ARTIFACT_NAME: ${{ needs.package.outputs.package-artifact-name }}
+      PLUGIN_SOURCE: ${{ inputs.plugin_source || 'main' }}
+      CLIENT_INTEGRITY: ${{ matrix.integrity }}
+      CLIENT_SHASUM: ${{ matrix.shasum }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.nodeVersion }}
+          package-manager-cache: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: ${{ needs.package.outputs.package-artifact-name }}
+          path: dist/npm/tarballs
+      - name: Run the real native probe
+        shell: bash
+        env:
+          TARGET: ${{ matrix.client }}
+          CLIENT_VERSION: ${{ matrix.version }}
+          REPO_MEMORY: ${{ matrix.repoMemoryIncluded }}
+          MEMORAX_CI_EVIDENCE_DIR: ${{ runner.temp }}/native-evidence/suites
+        run: |
+          args=()
+          if [[ "$REPO_MEMORY" == true ]]; then args+=(--include-repo-memory); fi
+          node scripts/ci/shared/native-install-runner.mjs "$TARGET" dist/npm/tarballs "$CLIENT_VERSION" --profile probe "${args[@]}" --report "$RUNNER_TEMP/acceptance.json"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: compat-result-${{ matrix.client }}-${{ matrix.os }}-attempt${{ github.run_attempt }}
+          path: ${{ runner.temp }}/acceptance.json
+          if-no-files-found: warn
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: native-evidence-radar-${{ matrix.client }}-${{ matrix.os }}-attempt${{ github.run_attempt }}
+          path: ${{ runner.temp }}/native-evidence
+          if-no-files-found: warn
+          retention-days: 14
+
+  workbuddy:
+    name: Compatibility radar workbuddy ${{ matrix.release.desktopVersion }} (${{ matrix.os }}, Node ${{ matrix.nodeVersion }}, ${{ matrix.profile }})
+    needs: [resolve, package]
+    if: inputs.include_weekly == true || github.event.schedule == '17 21 * * 0'
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.resolve.outputs.workbuddy) }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    env:
+      ACCEPTANCE_LAYER: L3
+      ACCEPTANCE_OS: ${{ matrix.os }}
+      ACCEPTANCE_CHANNEL: latest
+      CANDIDATE_SHA: ${{ github.sha }}
+      PACKAGE_SHA256: ${{ needs.package.outputs.package-sha256 }}
+      PACKAGE_ARTIFACT_NAME: ${{ needs.package.outputs.package-artifact-name }}
+      PLUGIN_SOURCE: ${{ inputs.plugin_source || 'main' }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.nodeVersion }}
+          package-manager-cache: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: ${{ needs.package.outputs.package-artifact-name }}
+          path: dist/npm/tarballs
+      - name: Verify platform-specific WorkBuddy test contracts
+        shell: bash
+        env:
+          TMPDIR: ${{ runner.temp }}
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
+        run: |
+          npm ci --prefix "$(dirname scripts/ci/package.json)" --ignore-scripts --no-audit --no-fund
+          yaml_module="$(node -p "require.resolve('./scripts/ci/node_modules/yaml')")"
+          WORKBUDDY_YAML_MODULE="$yaml_module" node --test scripts/ci/codebuddy-workbuddy/workbuddy-*.test.mjs
+      - name: Validate the frozen release for this runner
+        shell: bash
+        env:
+          RELEASE_JSON: ${{ toJSON(matrix.release) }}
+        run: |
+          node --input-type=module <<'NODE'
+          import assert from 'node:assert/strict';
+          import { writeFileSync } from 'node:fs';
+          import { join } from 'node:path';
+          import { validateRelease } from './scripts/ci/codebuddy-workbuddy/workbuddy-release-matrix.mjs';
+          const platforms = { linux: 'linux-x64-deb', darwin: 'darwin-arm64', win32: 'win32-x64-user' };
+          assert.equal(process.arch, process.platform === 'darwin' ? 'arm64' : 'x64');
+          const release = validateRelease(JSON.parse(process.env.RELEASE_JSON), platforms[process.platform]);
+          writeFileSync(join(process.env.RUNNER_TEMP, 'workbuddy-release.json'), JSON.stringify(release));
+          NODE
+      - name: Acquire and extract the selected official Linux package
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          mkdir "$RUNNER_TEMP/workbuddy-bundle"
+          bash scripts/ci/codebuddy-workbuddy/workbuddy-linux-bundle-check.sh "$RUNNER_TEMP/workbuddy-bundle" x64 \
+            "$RUNNER_TEMP/workbuddy-release.json" > "$RUNNER_TEMP/workbuddy-bundle.json"
+      - name: Acquire and extract the signed official Windows package
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $destination = Join-Path $env:RUNNER_TEMP 'workbuddy-bundle'
+          New-Item -ItemType Directory -Path $destination | Out-Null
+          $report = & ./scripts/ci/codebuddy-workbuddy/workbuddy-windows-bundle-check.ps1 -Destination $destination -ReleaseFile (Join-Path $env:RUNNER_TEMP 'workbuddy-release.json')
+          if ($LASTEXITCODE -ne 0) { throw 'WorkBuddy package acquisition failed.' }
+          $report | Set-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'workbuddy-bundle.json') -Encoding utf8
+      - name: Record the verified bundled runtime
+        shell: bash
+        run: |
+          node --input-type=module <<'NODE'
+          import assert from 'node:assert/strict';
+          import { appendFileSync, readFileSync, realpathSync } from 'node:fs';
+          import { isAbsolute, join, relative, resolve } from 'node:path';
+          const root = realpathSync(join(process.env.RUNNER_TEMP, 'workbuddy-bundle'));
+          const report = JSON.parse(readFileSync(join(process.env.RUNNER_TEMP, 'workbuddy-bundle.json'), 'utf8'));
+          assert.match(report.runtimeVersion, /^\d+\.\d+\.\d+$/);
+          assert.match(report.desktopVersion, /^\d+\.\d+\.\d+\.\d+$/);
+          assert.equal(typeof report.command, 'string');
+          assert.ok(!isAbsolute(report.command));
+          const command = realpathSync(resolve(root, report.command));
+          const local = relative(root, command);
+          assert.ok(local && !isAbsolute(local) && local !== '..' && !local.startsWith('../') && !local.startsWith('..\\'));
+          assert.ok(!/[\r\n]/.test(command));
+          appendFileSync(process.env.GITHUB_ENV, `WORKBUDDY_BUNDLED_COMMAND=${command}\nWORKBUDDY_RUNTIME_VERSION=${report.runtimeVersion}\n`);
+          appendFileSync(process.env.GITHUB_STEP_SUMMARY,
+            `Official desktop **${report.desktopVersion}** / bundled CLI **${report.runtimeVersion}** (${report.arch}).\n\n`);
+          NODE
+      - name: Record the verified WorkBuddy versions for the release record
+        shell: bash
+        env:
+          WORKBUDDY_OS: ${{ matrix.os }}
+          WORKBUDDY_NODE: ${{ matrix.node }}
+          WORKBUDDY_CHANNEL: ${{ matrix.release.channel }}
+        run: |
+          node --input-type=module <<'NODE'
+          import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+          import { join } from 'node:path';
+          const temp = process.env.RUNNER_TEMP;
+          const bundle = JSON.parse(readFileSync(join(temp, 'workbuddy-bundle.json'), 'utf8'));
+          const release = JSON.parse(readFileSync(join(temp, 'workbuddy-release.json'), 'utf8'));
+          // Linux latest may be rebuilt at the same URL; retain its actual hash without relaxing signed-platform checks.
+          const actual = String(bundle.sha256).toLowerCase();
+          const status = actual === release.sha256 ? 'match' : release.platform === 'linux-x64-deb' ? 'warning' : 'mismatch';
+          mkdirSync(join(temp, 'workbuddy-report'), { recursive: true });
+          writeFileSync(join(temp, 'workbuddy-report', 'report.json'), `${JSON.stringify({ schemaVersion: 2,
+            runId: process.env.GITHUB_RUN_ID, runAttempt: Number(process.env.GITHUB_RUN_ATTEMPT),
+            os: process.env.WORKBUDDY_OS, node: process.env.WORKBUDDY_NODE, channel: process.env.WORKBUDDY_CHANNEL,
+            desktopVersion: bundle.desktopVersion, runtimeVersion: bundle.runtimeVersion, arch: bundle.arch,
+            source: new URL(release.url).host,
+            sha256: { reference: release.sha256, actual, status } }, null, 2)}\n`);
+          if (status === 'mismatch') throw new Error('WORKBUDDY_RADAR_HASH_MISMATCH');
+          NODE
+      - name: Run strict native WorkBuddy suites with isolated local services (Linux)
+        id: native-posix
+        if: runner.os != 'Windows'
+        shell: bash
+        env:
+          MEMORAX_CI_EVIDENCE_DIR: ${{ runner.temp }}/native-evidence/suites
+        run: |
+          node scripts/ci/codebuddy-workbuddy/workbuddy-e2e.mjs dist/npm/tarballs "$WORKBUDDY_BUNDLED_COMMAND" "$WORKBUDDY_RUNTIME_VERSION" --profile probe --include-repo-memory --report "$RUNNER_TEMP/native.json"
+      - name: Verify shared Windows user PATH cleanup
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/ci/shared/codex-install-user-path.test.ps1
+      - name: Run strict native WorkBuddy suites with isolated local services (Windows)
+        id: native-windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
+          MEMORAX_CI_EVIDENCE_DIR: ${{ runner.temp }}/native-evidence/suites
+        run: |
+          & node scripts/ci/codebuddy-workbuddy/workbuddy-e2e.mjs dist/npm/tarballs $env:WORKBUDDY_BUNDLED_COMMAND $env:WORKBUDDY_RUNTIME_VERSION --profile probe --include-repo-memory --report "$env:RUNNER_TEMP/native.json"
+          if ($LASTEXITCODE -ne 0) { throw 'WorkBuddy native suites failed; isolated state retained.' }
+      - name: Record the acceptance boundary
+        if: always()
+        env:
+          NATIVE_OUTCOME: ${{ runner.os == 'Windows' && steps.native-windows.outcome || steps.native-posix.outcome }}
+        shell: bash
+        run: |
+          printf 'WorkBuddy %s native checks: **%s**.\n\n' "$RUNNER_OS" "$NATIVE_OUTCOME" >> "$GITHUB_STEP_SUMMARY"
+          printf '%s\n' 'The selected bundled-runtime probe verifies real Hook/Skill discovery, native writeback, user cancellation and same-session recovery, plus real Skill Search/Add. The two strict runtime-interrupt diagnostics remain manual. L1 owns client-independent lifecycle. This is representative Linux/Windows runtime evidence, not desktop GUI or macOS runtime acceptance.' >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: workbuddy-report-${{ matrix.os }}-${{ matrix.release.channel }}-node-${{ matrix.node }}-attempt${{ github.run_attempt }}
+          path: ${{ runner.temp }}/workbuddy-report/report.json
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Normalize verified desktop and runtime identities
+        if: always()
+        shell: bash
+        run: node scripts/ci/shared/compat-radar-plan.mjs normalize-workbuddy "$RUNNER_TEMP"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: compat-result-workbuddy-${{ matrix.os }}-attempt${{ github.run_attempt }}
+          path: ${{ runner.temp }}/acceptance.json
+          if-no-files-found: warn
+
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: native-evidence-radar-workbuddy-${{ matrix.os }}-attempt${{ github.run_attempt }}
+          path: ${{ runner.temp }}/native-evidence
+          if-no-files-found: warn
+          retention-days: 14
+
+  cursor:
+    name: Compatibility radar cursor ${{ needs.resolve.outputs.cursor-version }} (ubuntu-24.04, Node ${{ needs.resolve.outputs.node-version }}, full)
+    needs: [resolve, package]
+    if: inputs.include_weekly == true || github.event.schedule == '17 21 * * 0'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      ACCEPTANCE_LAYER: L3
+      ACCEPTANCE_OS: ubuntu-24.04
+      ACCEPTANCE_CHANNEL: latest
+      CANDIDATE_SHA: ${{ github.sha }}
+      PACKAGE_SHA256: ${{ needs.package.outputs.package-sha256 }}
+      PACKAGE_ARTIFACT_NAME: ${{ needs.package.outputs.package-artifact-name }}
+      PLUGIN_SOURCE: ${{ inputs.plugin_source || 'main' }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: ${{ needs.package.outputs.package-artifact-name }}
+          path: dist/npm/tarballs
+      - uses: actions/download-artifact@v8
+        with:
+          name: ${{ needs.resolve.outputs.inventory-artifact }}
+          path: ${{ runner.temp }}/radar-inputs
+      - name: Verify the weekly full Linux native protocol
+        shell: bash
+        run: |
+          set -- dist/npm/tarballs/*.tgz
+          [[ "$#" == 1 && -f "$1" && ! -L "$1" ]]
+          node scripts/ci/cursor/cursor-app-container-check.mjs "$1" "$RUNNER_TEMP/cursor-report" \
+            "$RUNNER_TEMP/radar-inputs/cursor-app-releases.json" latest 24 --profile full --report "$RUNNER_TEMP/acceptance.json"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: compat-result-cursor-ubuntu-24.04-attempt${{ github.run_attempt }}
+          path: ${{ runner.temp }}/acceptance.json
+          if-no-files-found: warn
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: cursor-radar-report-attempt${{ github.run_attempt }}
+          path: ${{ runner.temp }}/cursor-report/report.json
+          if-no-files-found: warn
+          retention-days: 14
+
+
+  workbuddy-static:
+    name: Compatibility radar workbuddy ${{ matrix.release.desktopVersion }} (${{ matrix.os }}, Node ${{ matrix.nodeVersion }}, ${{ matrix.profile }})
+    needs: [resolve, package]
+    if: inputs.include_weekly == true || github.event.schedule == '17 21 * * 0'
+    runs-on: macos-15
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.resolve.outputs.workbuddy-static) }}
+    env:
+      ACCEPTANCE_LAYER: L3
+      ACCEPTANCE_OS: macos-15
+      ACCEPTANCE_CHANNEL: latest
+      CANDIDATE_SHA: ${{ github.sha }}
+      PACKAGE_SHA256: ${{ needs.package.outputs.package-sha256 }}
+      PACKAGE_ARTIFACT_NAME: ${{ needs.package.outputs.package-artifact-name }}
+      PLUGIN_SOURCE: ${{ inputs.plugin_source || 'main' }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.nodeVersion }}
+          package-manager-cache: false
+      - name: Verify the signed macOS package without launching its runtime
+        env:
+          RELEASE_JSON: ${{ toJSON(matrix.release) }}
+        run: |
+          printf '%s' "$RELEASE_JSON" > "$RUNNER_TEMP/release.json"
+          node scripts/ci/codebuddy-workbuddy/workbuddy-macos-static-check.mjs "$RUNNER_TEMP/release.json" "$RUNNER_TEMP/workbuddy-report"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: compat-result-workbuddy-macos-15-attempt${{ github.run_attempt }}
+          path: ${{ runner.temp }}/workbuddy-report/acceptance.json
+          if-no-files-found: warn
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: workbuddy-static-report-attempt${{ github.run_attempt }}
+          path: ${{ runner.temp }}/workbuddy-report/report.json
+          if-no-files-found: warn
+
+  compat-issues:
+    concurrency:
+      group: compat-radar-issue-sync
+      cancel-in-progress: false
+    needs: [package, native, cursor, workbuddy, workbuddy-static]
+    if: always() && needs.package.result == 'success'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      issues: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: ${{ needs.package.outputs.expected-artifact }}
+          path: ${{ runner.temp }}/expected
+      - uses: actions/download-artifact@v8
+        continue-on-error: true
+        with:
+          pattern: compat-result-*
+          path: ${{ runner.temp }}/reports
+      - name: Read every attempt's complete job listing
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          api="$RUNNER_TEMP/radar-api"
+          mkdir -p "$api"
+          for (( attempt = 1; attempt <= GITHUB_RUN_ATTEMPT; attempt++ )); do
+            if gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$attempt/jobs?per_page=100" \
+              > "$api/attempt-$attempt.partial"; then
+              mv "$api/attempt-$attempt.partial" "$api/attempt-$attempt.json"
+            else
+              rm -f "$api/attempt-$attempt.partial"
+              : > "$api/attempt-$attempt.failed"
+            fi
+          done
+      - name: Synchronize deduplicated compatibility issues
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRY_RUN: ${{ inputs.dry_run_issues || false }}
+        run: node scripts/ci/shared/compat-radar-issues.mjs "$RUNNER_TEMP/expected/expected.json" "$RUNNER_TEMP/reports" "$RUNNER_TEMP/issue-plan.json" "$DRY_RUN" --api-dir "$RUNNER_TEMP/radar-api"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: compat-issue-plan-attempt${{ github.run_attempt }}
+          path: ${{ runner.temp }}/issue-plan.json
+          if-no-files-found: warn
+
+  acceptance-refresh:
+    needs: [package, ci-contracts, platform-result, native]
+    if: always() && needs.package.result == 'success' && needs.ci-contracts.result == 'success' && (inputs.include_macos != true || needs.platform-result.result == 'success')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: ${{ needs.package.outputs.expected-artifact }}
+          path: ${{ runner.temp }}/expected
+      - uses: actions/download-artifact@v8
+        continue-on-error: true
+        with:
+          pattern: compat-result-*
+          path: ${{ runner.temp }}/reports
+      - name: Read every attempt's complete job listing
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          api="$RUNNER_TEMP/radar-api"
+          mkdir -p "$api"
+          for (( attempt = 1; attempt <= GITHUB_RUN_ATTEMPT; attempt++ )); do
+            if gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$attempt/jobs?per_page=100" \
+              > "$api/attempt-$attempt.partial"; then
+              mv "$api/attempt-$attempt.partial" "$api/attempt-$attempt.json"
+            else
+              rm -f "$api/attempt-$attempt.partial"
+              : > "$api/attempt-$attempt.failed"
+            fi
+          done
+      - name: Separate advisory radar proposals from frozen candidate promotion
+        env:
+          PLATFORM_RESULT: ${{ needs.platform-result.result }}
+          CI_CONTRACTS_RESULT: ${{ needs.ci-contracts.result }}
+        run: |
+          node scripts/ci/shared/client-acceptance-refresh.mjs radar --reports "$RUNNER_TEMP/reports" \
+            --inventory "$RUNNER_TEMP/expected/expected.json" --api-dir "$RUNNER_TEMP/radar-api" --output "$RUNNER_TEMP/refresh" --github-summary "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: client-acceptance-refresh-attempt${{ github.run_attempt }}
+          path: ${{ runner.temp }}/refresh
+          if-no-files-found: error

@@ -1,3 +1,4 @@
+import { removeNativeFixture } from "../shared/native-profile.mjs";
 import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
@@ -176,7 +177,7 @@ export async function createNativeHarness({ packageRoot, openCodeCommand, label 
       check(response.writableEnded, "MODEL_HANDLER_DID_NOT_COMPLETE");
     }, serverErrors);
     backendPort = await freePort();
-    env = isolatedEnv({ root, home, stateHome, openCodeConfigDir, openCodeCommand, backendPort,
+    env = isolatedEnv({ root, home, stateHome, openCodeConfigDir, openCodeCommand, packageRoot, backendPort,
       memoryUrl: memoryServer.url, writeback, npmCache });
     const rg = ripgrepCommand ? resolve(ripgrepCommand) : await findExecutable(process.platform === "win32" ? "rg.exe" : "rg");
     check(rg && await stat(rg).then((info) => info.isFile(), () => false), "NATIVE_RIPGREP_MISSING");
@@ -288,7 +289,7 @@ export async function createNativeHarness({ packageRoot, openCodeCommand, label 
       if (!diagnostics.listeningSeen) return false;
       return fetch(`${url}/global/health`, { headers, signal: AbortSignal.timeout(1000) })
         .then((response) => response.ok, () => false);
-    }, "NATIVE_OPENCODE_SERVER_START_TIMEOUT", 30_000);
+    }, "NATIVE_OPENCODE_SERVER_START_TIMEOUT", options.startTimeoutMs ?? (process.platform === "win32" ? 60_000 : 30_000));
     return server;
   }
   async function sdkRequest(path, options = {}) {
@@ -302,7 +303,7 @@ export async function createNativeHarness({ packageRoot, openCodeCommand, label 
       const response = await fetch(url, { method: options.method ?? "GET",
         headers: { ...server.headers, ...(options.body === undefined ? {} : { "content-type": "application/json" }), ...options.headers },
         ...(options.body === undefined ? {} : { body: JSON.stringify(options.body) }),
-        signal: options.signal ?? AbortSignal.timeout(options.timeoutMs ?? 60_000) });
+        signal: options.signal ?? AbortSignal.timeout(options.timeoutMs ?? (process.platform === "win32" ? 150_000 : 60_000)) });
       if (options.raw) return response;
       check(response.ok, `NATIVE_SDK_HTTP_${response.status}`);
       operation = "SDK_RESPONSE_READ";
@@ -381,7 +382,7 @@ export async function createNativeHarness({ packageRoot, openCodeCommand, label 
         cleanupStage = "RECEIVERS";
         await Promise.all([memoryServer.close(), modelServer.close()]);
         cleanupStage = "TEMPORARY_STATE";
-        if (!cleanupError) await rm(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+        if (!cleanupError) await removeNativeFixture(root);
       } catch (error) {
         error.nativeCode ??= `NATIVE_CLEANUP_${cleanupStage}_FAILED`;
         error.cleanupOperation ??= cleanupStage;
@@ -549,14 +550,15 @@ async function findExecutable(name) {
   }
   return undefined;
 }
-function isolatedEnv({ root, home, stateHome, openCodeConfigDir, openCodeCommand, backendPort, memoryUrl, writeback, npmCache }) {
+function isolatedEnv({ root, home, stateHome, openCodeConfigDir, openCodeCommand, packageRoot, backendPort, memoryUrl, writeback, npmCache }) {
   const windowsRoot = process.env.SystemRoot ?? process.env.SYSTEMROOT ?? "C:\\Windows";
   const systemPaths = process.platform === "win32" ? [join(windowsRoot, "System32"), windowsRoot,
     join(windowsRoot, "System32", "Wbem"), join(windowsRoot, "System32", "WindowsPowerShell", "v1.0")]
     : ["/usr/bin", "/bin", "/usr/sbin", "/sbin"];
+  const packageBin = process.platform === "win32" ? resolve(packageRoot, "../../..") : resolve(packageRoot, "../../../..", "bin");
   const env = {
     HOME: home, USERPROFILE: home, USER: "native-fixture", LOGNAME: "native-fixture", LANG: "en_US.UTF-8",
-    PATH: [dirname(process.execPath), dirname(openCodeCommand), ...systemPaths].join(delimiter),
+    PATH: [dirname(process.execPath), dirname(openCodeCommand), packageBin, ...systemPaths].join(delimiter),
     APPDATA: join(home, "AppData", "Roaming"), LOCALAPPDATA: join(home, "AppData", "Local"),
     TMPDIR: join(root, "tmp"), TMP: join(root, "tmp"), TEMP: join(root, "tmp"),
     npm_config_cache: npmCache ?? join(root, "npm-cache"),

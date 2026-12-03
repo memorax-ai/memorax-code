@@ -44,8 +44,9 @@ cd "$repo_root"
 # Never reuse an earlier artifact-validation result after an interrupted check.
 rm -f "$out_dir/check-result.json"
 
-node scripts/check-docs.mjs
-scripts/build-npm-packages.sh "$out_dir"
+scripts/npm-package-build.sh "$out_dir"
+# This entrypoint retains its stronger installed-package completion contract.
+rm -f "$out_dir/check-result.json"
 set +e
 (
   set -e
@@ -95,7 +96,6 @@ tarball_dir="$out_dir/tarballs"
 mkdir -p "$tarball_dir"
 
 main_pack_json="$out_dir/main-pack.json"
-npm pack "$out_dir/memorax-code" --pack-destination "$tarball_dir" --json > "$main_pack_json"
 node scripts/validate-npm-pack-json.mjs "$main_pack_json"
 main_tgz="$tarball_dir/$(node -e 'const fs=require("fs"); const value=JSON.parse(fs.readFileSync(process.argv[1],"utf8")); process.stdout.write(value[0].filename)' "$main_pack_json")"
 

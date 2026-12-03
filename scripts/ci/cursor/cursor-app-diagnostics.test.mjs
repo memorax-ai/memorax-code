@@ -8,9 +8,9 @@ import { collectCursorAppDiagnostics, collectCursorAppLaunchDiagnostics, collect
   createCursorAppDriverDiagnostics, projectCursorAppDriverDiagnostics,
   collectCursorAppBackendDiagnostics, projectCursorAppBackendDiagnostics,
   collectCursorAppSubmissionDiagnostics, projectCursorAppSubmissionDiagnostics,
-  collectCursorAppShellOutputDiagnostics, collectCursorAppStopDiagnostics, collectCursorAppWindowsStopDiagnostics,
+  collectCursorAppShellOutputDiagnostics, collectCursorAppStopDiagnostics,
   projectCursorAppDiagnostics, projectCursorAppLaunchDiagnostics, projectCursorAppShellDiagnostics,
-  projectCursorAppStopDiagnostics, projectCursorAppWindowsStopDiagnostics } from "./cursor-app-diagnostics.mjs";
+  projectCursorAppStopDiagnostics } from "./cursor-app-diagnostics.mjs";
 
 const privateCanary = "private-content-path-token-canary";
 const present = (text) => ({ status: "present", text });
@@ -156,7 +156,7 @@ test("launch diagnostics distinguish sandbox failure markers without retaining s
 });
 
 test("process projections retain bounded numeric outcomes, fixed codes and literal booleans", () => {
-  for (const project of [projectCursorAppLaunchDiagnostics, projectCursorAppStopDiagnostics, projectCursorAppWindowsStopDiagnostics]) {
+  for (const project of [projectCursorAppLaunchDiagnostics, projectCursorAppStopDiagnostics]) {
     const result = project({ exitCode: 1.5, taskkillExitCode: -1, childExitCode: 0x1_0000_0000,
       spawned: "true", timedOut: "true", signal: privateCanary, childSignal: privateCanary, spawnError: privateCanary,
       log: privateCanary, stderr: privateCanary, markers: { permissionDenied: "true", [privateCanary]: true },
@@ -169,7 +169,6 @@ test("process projections retain bounded numeric outcomes, fixed codes and liter
   }
   assert.equal(projectCursorAppLaunchDiagnostics({ exitCode: 0xc0000135, spawnError: "ENOENT" }).exitCode, 0xc0000135);
   assert.equal(projectCursorAppStopDiagnostics({ exitCode: 256 }).exitCode, null);
-  assert.equal(projectCursorAppWindowsStopDiagnostics({ childExitCode: 0xffff_ffff }).childExitCode, 0xffff_ffff);
 });
 
 test("Backend stop diagnostics redact structured failures and bound malformed output", () => {
@@ -191,27 +190,6 @@ test("Backend stop diagnostics redact structured failures and bound malformed ou
   }
 });
 
-test("Windows stop diagnostics capture the held child and distinguish bounded stderr, timeout and overflow", () => {
-  const child = { pid: 12345, exitCode: null, signalCode: null };
-  const result = collectCursorAppWindowsStopDiagnostics({ child,
-    error: { code: 128, stderr: 'ERROR: The process "12345" not found.\r\n' + privateCanary } });
-  assert.deepEqual(result, { taskkillExitCode: 128, childExitCode: null, childSignal: "none",
-    timedOut: false, outputOverflow: false, markers: { processNotFound: true, accessDenied: false } });
-  child.exitCode = 0;
-  assert.equal(result.childExitCode, null);
-  redacted(result, ["12345"]);
-  assert.equal(collectCursorAppWindowsStopDiagnostics({ error: { stderr: Buffer.from("Reason: Access is denied.\n") } })
-    .markers.accessDenied, true);
-  for (const error of [{ stdout: "ERROR: Access is denied." }, { stderr: "ERROR: Access is denied.extra" },
-    { stderr: "\u00e9".repeat(32 * 1024) + "\nERROR: Access is denied." }]) {
-    assert.equal(collectCursorAppWindowsStopDiagnostics({ error }).markers.accessDenied, false);
-  }
-  for (const [code, timedOut, outputOverflow] of [["ETIMEDOUT", true, false], ["ERR_CHILD_PROCESS_STDIO_MAXBUFFER", false, true]]) {
-    const stopped = collectCursorAppWindowsStopDiagnostics({ error: { code, killed: true } });
-    assert.equal(stopped.timedOut, timedOut);
-    assert.equal(stopped.outputOverflow, outputOverflow);
-  }
-});
 
 async function fixture(t) {
   const home = await realpath(await mkdtemp(join(tmpdir(), "memorax-cursor-diagnostics-")));

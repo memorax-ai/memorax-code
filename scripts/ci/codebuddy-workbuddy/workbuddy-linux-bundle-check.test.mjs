@@ -28,6 +28,8 @@ function hashWarning(actualSha256, expectedSha256 = sha256) {
     + diagnosticLine({ actualSha256, expectedSha256 });
 }
 
+const downloadWarnings = "::warning::WorkBuddy Linux download retry 1/2.\n::warning::WorkBuddy Linux download retry 2/2.\n";
+
 test("WorkBuddy Linux acquisition rejects unsupported OS and architecture before downloading", posixOnly, async () => {
   for (const [os, machine, expected] of [["Darwin", "x86_64", "LINUX_REQUIRED"],
     ["Linux", "aarch64", "ARCH_UNSUPPORTED"]]) {
@@ -73,7 +75,7 @@ for (const args of [[], ["x64"]]) {
       assert.deepEqual(await calls(), ["curl", "sha256sum", ...fields.map((field) => `field:${field}`), "extract"]);
       assert.deepEqual(await curlArgs(), ["--disable", "--fail", "--silent", "--show-error", "--location",
         "--proto", "=https", "--proto-redir", "=https", "--connect-timeout", "30", "--max-time", "600",
-        "--retry", "2", "--retry-max-time", "900",
+
         "--write-out", "%{http_code}\\n%header{content-length}\\n%header{content-range}\\n%{url_effective}\\n%{num_redirects}\\n%header{etag}\\n%header{last-modified}\\n%header{content-encoding}\\n",
         "--output", join(destination, "WorkBuddy.deb.partial"),
         "https://download.codebuddy.cn/workbuddy/saas/linux-x64-deb/WorkBuddy-linux-x64-deb-5.5.6.38337834-5f969292.deb"]);
@@ -184,7 +186,7 @@ for (const version of ["latest", "2.160.1-beta.1", "02.160.1", "2.160", "2.160.1
 }
 
 for (const [name, options, expected, expectedCalls] of [
-  ["network failure", { curlExit: "22" }, "DOWNLOAD_FAILED", ["curl"]],
+  ["network failure", { curlExit: "22" }, "DOWNLOAD_FAILED", ["curl", "curl", "curl"]],
   ["checksum tool failure", { hashExit: "1" }, "HASH_FAILED", ["curl", "sha256sum"]],
   ["invalid checksum output", { hash: "invalid-digest" }, "HASH_FAILED", ["curl", "sha256sum"]],
   ["package name mismatch", { packageName: "codebuddy" }, "PACKAGE_METADATA_INVALID", ["curl", "sha256sum", "field:Package"]],
@@ -198,7 +200,7 @@ for (const [name, options, expected, expectedCalls] of [
       assert.equal(result.code, 1);
       assert.equal(result.stdout, "");
       const diagnostic = expected === "DOWNLOAD_FAILED" ? diagnosticLine({ curlExit: Number(options.curlExit) }) : "";
-      assert.equal(result.stderr, `WORKBUDDY_BUNDLE_${expected}\n${diagnostic}`);
+      assert.equal(result.stderr, (expected === "DOWNLOAD_FAILED" ? downloadWarnings : "") + `WORKBUDDY_BUNDLE_${expected}\n${diagnostic}`);
       assert.deepEqual(await calls(), expectedCalls);
       assert.deepEqual(await readdir(destination), []);
     }, options);
@@ -255,10 +257,10 @@ test("WorkBuddy Linux download failure omits malformed and oversized response me
       const result = await run([destination]);
       assert.equal(result.code, 1);
       assert.equal(result.stdout, "");
-      assert.equal(result.stderr, "WORKBUDDY_BUNDLE_DOWNLOAD_FAILED\n" + diagnosticLine({
+      assert.equal(result.stderr, downloadWarnings + "WORKBUDDY_BUNDLE_DOWNLOAD_FAILED\n" + diagnosticLine({
         curlExit: 22, httpStatus: contentRange.length > 256 ? null : 403, contentLength: null,
       }));
-      assert.deepEqual(await calls(), ["curl"]);
+      assert.deepEqual(await calls(), ["curl", "curl", "curl"]);
       assert.deepEqual(await readdir(destination), []);
     }, { curlExit: "22", httpStatus: "403", contentLength: "private-header-canary", contentRange,
       curlError: "Authorization: Bearer private-credential-canary" });
@@ -297,7 +299,7 @@ test("WorkBuddy Linux opt-in keeps only sanitized metadata after an incomplete d
   await fixture(async ({ run, destination, diagnosticDir }) => {
     const result = await run([destination]);
     assert.equal(result.code, 1);
-    assert.equal(result.stderr, "WORKBUDDY_BUNDLE_DOWNLOAD_FAILED\n" + diagnosticLine({ curlExit: 22 }));
+    assert.equal(result.stderr, downloadWarnings + "WORKBUDDY_BUNDLE_DOWNLOAD_FAILED\n" + diagnosticLine({ curlExit: 22 }));
     assert.deepEqual(await readdir(diagnosticDir), ["download.json"]);
     const text = await readFile(join(diagnosticDir, "download.json"), "utf8");
     const metadata = JSON.parse(text);
@@ -319,7 +321,7 @@ test("WorkBuddy Linux diagnostic capture failure preserves the original acquisit
       const result = await run([destination]);
       assert.equal(result.code, curlExit === "0" ? 0 : 1);
       assert.equal(result.stderr, (curlExit === "0" ? hashWarning("0".repeat(64))
-        : "WORKBUDDY_BUNDLE_DOWNLOAD_FAILED\n" + diagnosticLine({ curlExit: 22 }))
+        : downloadWarnings + "WORKBUDDY_BUNDLE_DOWNLOAD_FAILED\n" + diagnosticLine({ curlExit: 22 }))
         + "WORKBUDDY_BUNDLE_DIAGNOSTIC_CAPTURE_FAILED\n");
       assert.deepEqual(await readdir(diagnosticDir), ["sentinel"]);
       assert.equal(await readFile(join(diagnosticDir, "sentinel"), "utf8"), "Existing diagnostic.\n");
