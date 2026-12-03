@@ -52,8 +52,11 @@ export async function removeNativeFixture(root, { profile = process.env.MEMORAX_
 // Presentation wrappers are not product contracts. Still require the complete
 // installed reference and a parseable native tool result returned to the model.
 export function assertReferenceContent(output, expected) {
-  const normalized = String(output).split(/\r?\n/).map((line) => line.replace(/^\s*\d+[→|:\t]\s?/, "")).join("\n");
-  if (!expected.trim().split(/\r?\n/).filter((line) => line.trim()).every((line) => normalized.includes(line))) {
+  const lines = String(output).replaceAll("\r\n", "\n").split("\n").map((line) => line.replace(/^\s*\d+[→|:\t]/, ""));
+  const normalized = lines.join("\n");
+  const normalizedTrimSpace = lines.map((line) => line.replace(/^ /, "")).join("\n");
+  const required = expected.replaceAll("\r\n", "\n").trim().split("\n").filter((line) => line.trim());
+  if (!required.every((line) => normalized.includes(line) || normalizedTrimSpace.includes(line))) {
     throw Object.assign(new Error("NATIVE_SKILL_REFERENCE_INCOMPLETE"), { nativeCode: "NATIVE_SKILL_REFERENCE_INCOMPLETE" });
   }
 }

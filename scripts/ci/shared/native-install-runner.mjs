@@ -96,7 +96,7 @@ async function install(client, options) {
   env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = "1"; env.DISABLE_AUTOUPDATER = "1";
   // Suites construct their own complete isolated client environment. Never pass
   // the platform fixture's disabled-client switches into a legacy full wrapper.
-  const suiteEnv = { ...env };
+  const suiteEnv = { ...env, MEMORAX_CODE_TEST_NPM_CACHE: env.npm_config_cache };
   for (const key of Object.keys(suiteEnv)) if (/^MEMORAX_CODE_(?:SKIP_|.*_(?:COMMAND|ENSURE_BACKEND|TRACE_ENABLED)$)/.test(key)) delete suiteEnv[key];
   async function checked(name, action) {
     stage = name; const time = Date.now();

@@ -177,7 +177,7 @@ export async function createNativeHarness({ packageRoot, openCodeCommand, label 
       check(response.writableEnded, "MODEL_HANDLER_DID_NOT_COMPLETE");
     }, serverErrors);
     backendPort = await freePort();
-    env = isolatedEnv({ root, home, stateHome, openCodeConfigDir, openCodeCommand, backendPort,
+    env = isolatedEnv({ root, home, stateHome, openCodeConfigDir, openCodeCommand, packageRoot, backendPort,
       memoryUrl: memoryServer.url, writeback, npmCache });
     const rg = ripgrepCommand ? resolve(ripgrepCommand) : await findExecutable(process.platform === "win32" ? "rg.exe" : "rg");
     check(rg && await stat(rg).then((info) => info.isFile(), () => false), "NATIVE_RIPGREP_MISSING");
@@ -550,14 +550,15 @@ async function findExecutable(name) {
   }
   return undefined;
 }
-function isolatedEnv({ root, home, stateHome, openCodeConfigDir, openCodeCommand, backendPort, memoryUrl, writeback, npmCache }) {
+function isolatedEnv({ root, home, stateHome, openCodeConfigDir, openCodeCommand, packageRoot, backendPort, memoryUrl, writeback, npmCache }) {
   const windowsRoot = process.env.SystemRoot ?? process.env.SYSTEMROOT ?? "C:\\Windows";
   const systemPaths = process.platform === "win32" ? [join(windowsRoot, "System32"), windowsRoot,
     join(windowsRoot, "System32", "Wbem"), join(windowsRoot, "System32", "WindowsPowerShell", "v1.0")]
     : ["/usr/bin", "/bin", "/usr/sbin", "/sbin"];
+  const packageBin = process.platform === "win32" ? resolve(packageRoot, "../../..") : resolve(packageRoot, "../../../..", "bin");
   const env = {
     HOME: home, USERPROFILE: home, USER: "native-fixture", LOGNAME: "native-fixture", LANG: "en_US.UTF-8",
-    PATH: [dirname(process.execPath), dirname(openCodeCommand), ...systemPaths].join(delimiter),
+    PATH: [dirname(process.execPath), dirname(openCodeCommand), packageBin, ...systemPaths].join(delimiter),
     APPDATA: join(home, "AppData", "Roaming"), LOCALAPPDATA: join(home, "AppData", "Local"),
     TMPDIR: join(root, "tmp"), TMP: join(root, "tmp"), TEMP: join(root, "tmp"),
     npm_config_cache: npmCache ?? join(root, "npm-cache"),

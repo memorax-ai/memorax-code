@@ -65,7 +65,8 @@ export async function checkShims(context) {
 }
 export async function checkInstalledPackage(context) {
   await context.check("installed_license_and_docs", async () => {
-    assert.deepEqual(await readFile(join(context.packageRoot, "LICENSE")), await readFile(join(repo, "LICENSE")));
+    const normalizeEol = (buffer) => buffer.toString("utf8").replaceAll("\r\n", "\n");
+    assert.equal(normalizeEol(await readFile(join(context.packageRoot, "LICENSE"))), normalizeEol(await readFile(join(repo, "LICENSE"))));
     await context.run(process.execPath, [script("npm-package-check-helpers.mjs"), "installed-docs",
       join(context.packageRoot, "docs"), join(repo, "packages/npm/memorax-code/shipped-docs.json")]);
     const lifecycle = await import(pathToFileURL(join(context.packageRoot, "lib/dsh-plugin-install.mjs")).href);

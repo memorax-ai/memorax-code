@@ -48,8 +48,11 @@ test("only ephemeral probe directory contention may warn; all other cleanup erro
 });
 test("native Skill verification requires content and JSON, not third-party line or echo decoration", () => {
   assertReferenceContent("1→ # Skill\n2→ Search and Add", "# Skill\nSearch and Add");
+  assertReferenceContent("    1\t# Skill\n    2\t  --memory 'Indented line.' \\\n", "# Skill\n  --memory 'Indented line.' \\");
+  assertReferenceContent("    1→# Skill\n    2→  --memory 'Indented line.' \\\n", "# Skill\n  --memory 'Indented line.' \\");
   assertReferenceContent("# Skill\nSearch and Add", "# Skill\nSearch and Add");
   assert.throws(() => assertReferenceContent("# Skill", "# Skill\nSearch and Add"));
+  assert.throws(() => assertReferenceContent("    1\t# Skill\n    2\t --memory 'Indented line.' \\", "# Skill\n  --memory 'Indented line.' \\"));
   assert.deepEqual(nativeToolJson('tool wrapper\n{"ok":true}\nfinished'), { ok: true });
   assert.throws(() => nativeToolJson("not JSON"));
 });

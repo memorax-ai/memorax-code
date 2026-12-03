@@ -157,8 +157,10 @@ test("Windows acquisition does not publish success when owned cleanup fails", wi
   }, "cleanup");
 });
 
+const downloadWarnings = "::warning::WorkBuddy Windows download retry 1/2.\n::warning::WorkBuddy Windows download retry 2/2.\n";
+
 for (const [scenario, expected, tools] of [
-  ["network", "DOWNLOAD_FAILED", ["curl"]],
+  ["network", "DOWNLOAD_FAILED", ["curl", "curl", "curl"]],
   ["hash", "HASH_MISMATCH", ["curl", "hash"]],
   ["signature", "SIGNATURE_INVALID", ["curl", "hash", "signature"]],
   ["publisher", "SIGNATURE_INVALID", ["curl", "hash", "signature"]],
@@ -183,7 +185,7 @@ for (const [scenario, expected, tools] of [
       const result = await run();
       assert.equal(result.code, 1);
       assert.equal(result.stdout, "");
-      assert.equal(result.stderr.trim(), `WORKBUDDY_BUNDLE_${expected}`);
+      assert.equal(result.stderr.replaceAll("\r\n", "\n").trim(), (expected === "DOWNLOAD_FAILED" ? downloadWarnings : "") + `WORKBUDDY_BUNDLE_${expected}`);
       assert.deepEqual((await calls()).map((call) => call.tool), ["release", ...tools]);
       assert.deepEqual(await readdir(destination), []);
       assert.equal(await readFile(join(outside, "codebuddy"), "utf8"), "Outside data; preserve.");

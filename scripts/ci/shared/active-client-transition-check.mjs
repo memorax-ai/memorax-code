@@ -9,6 +9,7 @@ import { alive, assertPortFree, createContext, OS, readJson, requireCheck, waitF
 import { assertPreservedState, cleanupTransition, installTransitionClient, preservedState, readyTransition,
   setupTransition, verifyTransitionClient, verifyTransitionReplacement } from "./installed-transition-support.mjs";
 import { candidateRegistry } from "./candidate-registry.mjs";
+import { downloadNpm } from "./npm-download.mjs";
 import { writeNativeReport } from "./native-acceptance-report.mjs";
 import { removeNativeFixture } from "./native-profile.mjs";
 
@@ -96,7 +97,8 @@ export async function runActiveTransition(options, env = process.env) {
     });
     await checked("candidate_and_client_install", async () => {
       await installTransitionClient(context, options, env);
-      await context.install(options.tarball);
+      await downloadNpm(["install", "--global", "--prefix", context.prefix, "--no-audit", "--no-fund", "--registry=https://registry.npmjs.org/", options.tarball],
+        { env: context.env, cwd: context.workspace, start: context.start, operation: "transition-candidate", summaryPath: context.summaryPath });
       const installed = await readJson(join(context.packageRoot, "package.json"));
       requireCheck(installed.name === "@memorax/memorax-code" && installed.version === env.PACKAGE_VERSION, "ACTIVE_TRANSITION_PACKAGE_MISMATCH");
       requireCheck(!existsSync(context.statePath()) && !existsSync(join(context.env.MEMORAX_CODE_HOME, "config.toml")), "ACTIVE_TRANSITION_INSTALL_SIDE_EFFECT");
