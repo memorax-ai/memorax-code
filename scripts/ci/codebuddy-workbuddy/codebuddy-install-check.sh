@@ -32,7 +32,7 @@ for version in "$codebuddy_version" "$previous_version"; do
 done
 set -- "$tarball_dir"/memorax-memorax-code-*.tgz
 if [[ $# -ne 1 || ! -f "$1" ]]; then
-  echo 'Expected exactly one MemoraX Code tarball; run make npm-package-check first.' >&2
+  echo 'Expected exactly one MemoraX Code tarball; run make npm-package-build (or make npm-package-check) first.' >&2
   exit 1
 fi
 tarball="$1"
