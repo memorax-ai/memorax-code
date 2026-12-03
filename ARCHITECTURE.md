@@ -1753,13 +1753,47 @@ Placement rules:
   not reported units. Candidate/package/run identity, unique reports per unit and
   attempt, a latest passing report for each unit and confirmed cleanup are
   mandatory. Partial reruns may retain earlier successful units within the
-  current attempt ceiling; newer failures never fall back to older successes. L1 uses it now; existing native
-  client evidence and channel gates retain their contracts until a later migration.
+  current attempt ceiling; newer failures never fall back to older successes.
+  Native wrappers and the compatibility radar also emit this contract; radar
+  metadata identifies main versus published plugin source and optional worker
+  coverage. Promotion requires one exact attempt, not a partial-rerun mixture.
 - `native-scope.mjs` retains six client outputs and adds independent L1 routing
   for shared core, lifecycle, deployment/Hook/layout paths and unknown files.
   `platform-result` feeds the stable PR/release gates; it is not a new required
   status check. `native-auto-recheck.yml` is manual read-only diagnosis only;
   operational retry and emergency rules belong in CONTRIBUTING.
+- `scripts/ci/shared/isolated-process-support.mjs` and `npm-download.mjs` own
+  shared isolation, process-group cleanup and bounded HTTP retry observation.
+  L1 keeps compatibility re-exports; native installers do not import L1 code.
+  `native-profile.mjs` validates full/probe arguments; `native-install-runner.mjs`
+  owns isolated installation and report supervision. Client-specific suites
+  remain the authority for native completion, cancellation and Skill execution.
+- CLI profiles default to full. PR/release accepted cells remain three-OS full;
+  baseline moves to Ubuntu probes, with effective minimum Node also required at
+  release. Deduplication includes source/integrity, OS, Node and profile. Probe
+  keeps real discovery, completed native writeback, positive cancel/recovery
+  with post-cleanup late-Add checks, and native Skill Search/Add. L1 owns the
+  repeated client-independent lifecycle cases; full retains diagnostic breadth.
+- Cursor blocking acceptance is one accepted Linux/Xvfb short probe; weekly
+  Linux full checks retain the mock protocol and native-storage drift signal.
+  WorkBuddy blocking acceptance uses Linux/Windows bundled runtimes, never a
+  standalone CodeBuddy substitute. Weekly macOS checks inspect signed archive
+  structure without launching runtime or GUI. Desktop manual release evidence
+  and runtime qualification cannot be inferred from static-package reports.
+- `.github/workflows/compat-radar.yml` owns non-blocking latest observations.
+  Its producer freezes candidate SHA, tarball and client versions once.
+  `compat-radar-issues.mjs` plans deduplicated client/version Issues, retaining
+  every unresolved platform/profile or planned Repo Memory worker until explicit
+  green with cleanup. `acceptance-job-attempts.mjs` binds observation reports to
+  deterministic job names and complete listings of every run attempt. Only a
+  successful latest execution can establish recovery; a missing report from a
+  cancelled rerun cannot inherit an older green artifact.
+  Only its serialized executor job has Issue-write permission.
+  `client-acceptance-refresh.mjs` separates advisory two-OS proposals from
+  validated three-OS main candidates with successful CI contracts and L1.
+  Published evidence or mixed provenance cannot promote the main manifest.
+  Release-day latest observations use the same release candidate but never
+  decide the blocking release verdict. No required check names change.
 - Cross-capability server composition belongs in `test/app`; wire-level Hook
   protocol behavior belongs in `test/transport/http`.
 - Area-specific fixtures belong in `test/<area>/support`; only helpers truly

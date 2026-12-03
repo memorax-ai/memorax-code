@@ -310,6 +310,10 @@ the union of the native matrices selected for its changed files.
 - Only `scripts/ci/package.json` and `scripts/ci/package-lock.json` are exempt
   as CI test dependencies: every pull request verifies them in `Tests` and
   `CI script contracts`. Other CI files and JSON files retain their usual scope.
+- Radar-only files (`compat-radar-*.mjs`, `workbuddy-macos-static-check.*` and
+  `.github/workflows/compat-radar.yml`) select neither PR native matrices nor
+  L1; every PR still runs their CI contracts. Shared probe/report/process code
+  follows its actual consumers.
 - A shared or unclassified file selects every client. Shared files are the
   canonical Skill and the client Hook runtime, in the `skills/`, `src/` and
   `runtime-hooks/` directories of the Codex and Claude adapters, and the
@@ -321,7 +325,7 @@ the union of the native matrices selected for its changed files.
   clients. Formatting or key order alone selects none. Changed shared fields
   (`node`, `schemaVersion`, `runs`, or `gaps`), added/deleted unknown keys,
   incompatible client sections, or unreadable JSON select every client.
-  In Phase 0, a single-client version adjustment or `deferred` change takes
+  With the current manifest, a single-client version adjustment or `deferred` change takes
   the narrow route only when it changes `clients.<client>` alone. If the same
   commit also changes shared `runs` or `gaps`, as historical
   `client-acceptance-refresh` promotion commits do, it still selects all clients
@@ -366,10 +370,11 @@ Contract tests that only `Tests` or `CI script contracts` runs, such as
 request runs them. The scope job's summary lists each changed file with its
 clients and reason.
 
-A selected client keeps its complete matrix: the same platforms and suites as
-release acceptance, with the baseline and accepted versions pinned in the
-[client acceptance manifest](#client-acceptance-versions) instead of a latest
-lookup. The package job reads client and desktop release versions only for
+A selected client runs its PR matrix from the
+[client acceptance manifest](#client-acceptance-versions): CLI accepted stays
+three-OS/full while baseline is Ubuntu/probe; Cursor uses one Linux/Xvfb probe
+and WorkBuddy uses Linux/Windows bundled probes. Release adds the documented
+minimum-Node baseline cells. Neither blocking path resolves latest. The package job reads client and desktop release versions only for
 selected clients, and the WorkBuddy releases job reads WorkBuddy releases only
 when WorkBuddy is selected. An unselected client looks up and downloads no
 version, runs no matrix, and skips its result job.
@@ -397,16 +402,13 @@ historical diagnostic decision, never reruns jobs. Use the
 [retry and emergency rules](#native-ci-retries-and-platform-emergencies) below.
 
 `PR acceptance` and each selected client's result job also run after a
-dependency fails; failed, cancelled, or skipped dependencies fail them. Push,
-scheduled, manual, and release acceptance runs reuse only the `Tests` and
-`Documentation` names, whose jobs always execute. Their other result names add
-the purpose, such as `(main push)`, `(compatibility monitor)`, or
-`(release-acceptance)`, and provider-only runs report
-`Codex provider-only result`. These results stay visible without being mistaken
-for pull request acceptance. In each workflow, a newer run cancels an older one
-only for the same pull request, for pushes to `main`, for compatibility
-monitors, or for the same manual mode on the same ref; release acceptance runs
-are never cancelled.
+dependency fails; failed, cancelled, or skipped selected dependencies fail them.
+Push, manual and release acceptance results add their purpose to result names,
+such as `(main push)` or `(release-acceptance)`; provider-only reports
+`Codex provider-only result`. Only PR results use the stable merge-gate name.
+A newer run cancels an older one only for the same PR, pushes to main, or the
+same manual mode/ref. Release acceptance runs are not cancelled. The separate
+radar retains each run and serializes Issue synchronization.
 
 A push to `main` runs a health check, not this acceptance: pull requests run it
 before merging, and release acceptance runs it for a candidate. Besides `Tests`
@@ -418,53 +420,28 @@ or desktop release versions and skips the scope, every client matrix, WorkBuddy,
 PR acceptance, and result job. These skipped placeholders never carry a merge
 check name and claim no functional acceptance.
 
-The native client functional workflow also runs on `main` every day at 03:17
-UTC as a compatibility monitor. Like release acceptance, it resolves every
-client's baseline and official latest versions, not the pinned versions pull
-requests use, and runs every client's complete matrix, including WorkBuddy, plus L1, but
-it records no release candidate. It neither gates merges nor accepts a release:
-a failure shows that a client release, platform, or service changed, or that
-`main` regressed for a client that no recent pull request selected. A WorkBuddy
-cell whose release is deferred, as described below, still runs and keeps its
-evidence, but unlike in release acceptance its failure does not fail the run;
-the WorkBuddy result job lists it with a notice. After the
-result jobs, its `Client acceptance refresh (compatibility monitor)` job
-proposes the [acceptance update](#updating-accepted-versions) that the attempt
-supports and uploads it as `client-acceptance-refresh-attempt<N>`; it never
-commits the update or opens a pull request, and it fails only when its own
-contract breaks. GitHub sends a scheduled run's
-failure notification only to the user who last changed its `cron` line, so
-maintainers should review the monitor's runs.
+Daily/weekly compatibility runs live in
+[compat-radar.yml](.github/workflows/compat-radar.yml), not the native PR workflow.
+The [radar](#compatibility-radar-and-issues) records latest-version observations
+and synchronizes one `compat` Issue per client/version. Its daily proposals
+remain advisory; only frozen three-OS evidence can produce a CLI
+[acceptance update](#updating-accepted-versions). It never commits that update.
 
-Once the package job, and for WorkBuddy the release resolution, has succeeded,
-each client's result job looks up every cell of its matrix, by the job name the
-workflow gives it, in this attempt's job listing from the GitHub API, and
-classifies the cell by its channel, version, and conclusion. A failed cell whose
-channel includes `baseline` or `accepted` is a `baseline-regression`. A failed
-`latest` or WorkBuddy `fallback` cell is `client-release-deferred` when the
-client's `deferred` list in the
-[client acceptance manifest](scripts/ci/shared/client-acceptance.json) holds its
-version back for that cell, and `client-release-new` otherwise: register its
-signature in the
-[native CI failure register](docs/native-ci-failure-register.md) first, then
-defer the version or fix it. When its signature is already registered, record
-the failure as a later sighting of that entry instead of a new entry, and defer
-the version only as the [register rules](#native-ci-failure-register) allow. A
-`deferred` entry that lists `platforms` applies
-only to WorkBuddy cells on those release platforms; one without `platforms`
-applies to every cell of its version. On the compatibility monitor, in place of
-the entire-matrix requirement that each client section describes, a client's
-result passes only when every cell succeeded or was deferred, and each deferred
-cell leaves a notice. A regression, a new client release failure, a cell that
-did not complete (cancelled, timed out, or skipped), a cell missing from the
-listing or listed twice, an unreadable listing, a missing matrix, a matrix
-result that the cells do not explain, or a deferred WorkBuddy cell that
-succeeded fails it. A deferred cell still failed, so
-a passing result does not make its version a candidate for an acceptance
-update. Every other run, except a provider-only one, reports the same classes
-but still requires the entire matrix to succeed. The job summary lists each
-cell's channel, version, conclusion, and class, and the record is uploaded as
+A selected client's blocking result still reads the complete job listing and
+matches each expected matrix row by its deterministic name, including profile.
+The blocking verdict requires the matrix job to succeed; failed, skipped or
+cancelled matrix dependencies fail. The listing supplies per-cell diagnostics,
+including missing/ambiguous/unreadable entries, rather than replacing the
+authoritative matrix result on PR/release runs. The summary records each
+channel, version, profile and conclusion in
 `client-result-<client>-attempt<N>`.
+
+The historical classification reader and `deferred` manifest entries remain
+available during transition; they do not excuse any failing PR/release cell or
+close a radar Issue. Preserve first-failure evidence and the
+[native CI failure register](docs/native-ci-failure-register.md). Historical
+`client-release-deferred` records still describe failed cells, never verified
+support or permission to promote that version.
 
 Protect `main` in GitHub branch protection by requiring `Tests`,
 `Documentation`, and `PR acceptance` from GitHub Actions, requiring branches to
@@ -483,7 +460,7 @@ setting is managed separately from the workflows. The `Tests` check runs
 `scripts/ci/shared/client-acceptance-refresh.test.mjs`, and
 `scripts/ci/shared/native-auto-recheck.test.mjs`. The first evaluates the
 expressions these workflows use for triggers, job conditions, the package job's
-pinned and latest version lookups, check names, and concurrency groups in each
+pinned version lookups, radar boundaries, check names, and concurrency groups in each
 event, manual selection, and client selection, and runs each result script,
 including `PR acceptance`, against failed, cancelled, and skipped dependencies
 and partial selections. The second checks the selection rules, the command on a
@@ -524,10 +501,9 @@ Consecutive package-only dispatches on the same ref cancel the older run:
 
 The package job builds once; four client-free consumers install that same
 artifact: Ubuntu, macOS and Windows on the pinned Node 24 release, plus Ubuntu
-on the product's pinned Node 20 floor. L1 runs for selected pull requests,
-schedules and release acceptance. Push, package-only, provider-only and
-single-client diagnostic modes skip it. Existing native client matrices and
-baseline/latest gates are unchanged.
+on the product's pinned Node 20 floor. L1 runs for selected pull requests and release acceptance. The radar also runs
+L1 for `plugin_source=main` with `include_macos=true`, before promotion. Push,
+package-only, provider-only and single-client diagnostics skip it.
 
 `native-scope.mjs` emits `platform` separately from its six client outputs.
 Shared core, Backend, npm packaging, lifecycle and `scripts/ci/platform/` changes
@@ -535,8 +511,8 @@ select L1. Adapter deployment code, Hook templates and packaged Skill/layout
 changes also select it, including adapters without a native matrix. Unknown
 files fail closed. Ordinary documentation, the two exact `scripts/ci/package*.json`
 files, pure test files, and valid client-only acceptance edits do not select L1. Shared manifest
-fields or unreadable/invalid manifests select it. L1 files and the shared acceptance
-result module select no native client. Reused PTY/replacement helpers and
+fields or unreadable/invalid manifests select it. L1-only files select no native
+client; shared acceptance and process helpers follow their native consumers. Reused PTY/replacement helpers and
 Cursor/Qoder/Antigravity package smokes select L1; unrelated client harness
 scripts retain their native-only routing.
 
@@ -608,19 +584,75 @@ when selected. Acceptance refresh also requires a successful platform result
 before generating or uploading promotion candidates. No additional
 branch-protection check is needed.
 
+### Native Probe Profiles
+
+All four CLI wrappers accept `--profile full|probe` (`-Profile` in PowerShell),
+defaulting to `full`. Unknown profiles fail before installation. PR and release
+`accepted` CLI cells still use the full suites. `baseline` and radar cells use
+`probe`; this does not switch PR accepted runs to the future serial macOS lane.
+
+A probe installs the exact client and candidate into isolated homes/prefixes,
+runs real setup and discovery without model/Memory requests, and verifies one
+ordinary completed native turn with identity, workspace scope, first-request
+reminder, credential redaction and no automatic Search. It also executes real
+native Skill Search/Add through `memorax-cli`. The permission suite proves a
+turn started, observes cancellation, completes a new turn in the same session,
+then checks the incremental Add requests again after cleanup: only the recovery
+turn may have written back. OpenCode retains command completion and Backend
+readiness checks; no Hook or trace content replaces native authority.
+
+Probe skips repeated workspace/turn scenarios, broad policy matrices and
+client-independent lifecycle/interruption suites; it does not install node-pty.
+Full retains those cases. WorkBuddy probe includes `user-cancel`, but its two
+unresolved runtime-interrupt diagnostics remain explicit manual cases.
+
+```bash
+memorax_dev bash scripts/ci/codex/codex-install-check.sh \
+  dist/npm/tarballs <exact-codex-version> --profile probe
+memorax_dev bash scripts/ci/claude/claude-install-check.sh \
+  dist/npm/tarballs <exact-claude-version> --profile probe --include-repo-memory
+```
+
+OpenCode and CodeBuddy use the equivalent wrapper in their harness directory.
+`--include-repo-memory` (`-IncludeRepoMemory`) adds the real client CLI worker
+check to a probe. It proves the existing worker contract, not general successful
+Repo Memory artifact generation. WorkBuddy uses
+`workbuddy-e2e.mjs TARBALL_DIR BUNDLED_COMMAND RUNTIME_VERSION --profile probe`.
+The standalone CodeBuddy CLI is never a substitute for that bundled command.
+
+`--report PATH` (`-ReportPath`, or `MEMORAX_ACCEPTANCE_REPORT_PATH`) adds a unified
+schema-v1 report alongside sanitized first-failure evidence. Supply the candidate
+SHA, package hash/artifact name, run and attempt variables listed under L1,
+plus `ACCEPTANCE_OS`, `ACCEPTANCE_LAYER` and `ACCEPTANCE_CHANNEL` as appropriate.
+The native installer hashes the candidate before installation. Radar reports
+also record `pluginSource` and `repoMemoryIncluded`. Reports never include raw
+client output. Process/listener cleanup must be confirmed before a report can
+pass. Only outer disposable directory `EBUSY`/`ENOTEMPTY` in a GitHub Actions
+probe may become a warning; product retirement/uninstall and process/port failures
+remain failures.
+
 ### Client Acceptance Versions
 
-Pull requests install fixed client versions from the version-controlled
-[client acceptance manifest](scripts/ci/shared/client-acceptance.json) instead
-of querying the latest release; the compatibility monitor and release acceptance
-keep resolving official latest releases. Each client has two channels:
+PR and blocking release checks install pinned versions from the
+[client acceptance manifest](scripts/ci/shared/client-acceptance.json). `baseline`
+is the supported reproducible floor; `accepted` is the reviewed newer release.
+Neither blocking matrix resolves `latest`.
 
-- `baseline` is the reproducible floor named in each client section below. It
-  changes only together with the code that pins it, never in a routine update,
-  and the tests require both to agree.
-- `accepted` is the most recent version that passed this repository's native
-  matrix. Pull request matrices, summaries, reports, and artifact names label it
-  `accepted`, or `baseline+accepted` when it equals the baseline, never `latest`.
+| Path | Four CLI clients | Cursor | WorkBuddy |
+| --- | --- | --- | --- |
+| Selected PR | Accepted: three OSes, Node 24, full; baseline: Ubuntu, Node 24, probe | Accepted Ubuntu/Node 24 Linux/Xvfb probe | Accepted Linux DEB and Windows user installer, Node 24, bundled probe |
+| Release | Accepted as PR; baseline additionally on Ubuntu at each client's minimum Node | Same Linux/Xvfb probe, plus isolated manual macOS/Windows checklist before publish | Accepted Linux/Windows probes; baseline Linux/Node 20 probe |
+| Daily radar | Latest Ubuntu/Windows probes; Ubuntu Repo Memory worker | Not run | Not run |
+| Weekly radar | Daily probes plus Windows Repo Memory worker | Latest Ubuntu/Node 24 full native suite | Latest Linux/Windows runtime probes and macOS static signed-package check |
+
+Effective minimum Node is 20 for Codex/OpenCode/CodeBuddy, 22 for Claude.
+`npm-matrix <client> --mode pr|release|radar` plans those channels. Deduplication
+requires identical version and source/integrity, OS, Node and profile; equal
+baseline/accepted versions never erase minimum-Node or full-versus-probe checks.
+The native `.tgz` artifact remains identical across every consuming cell.
+Cursor's `accepted MANIFEST --mode pr|release` and WorkBuddy's `accepted --mode
+pr|release` plan their reduced blocking matrices. Explicit
+`cursor-desktop-diagnostic` selects three OSes with full Cursor suites.
 
 Every entry records its version and acceptance: the runs that passed it, with
 failed cells, rechecks, and warnings kept on record. npm clients record the
@@ -656,44 +688,41 @@ baseline hash stays advisory. A missing client or channel, an unreadable or
 invalid manifest, a failed registry lookup, or an integrity mismatch fails the
 run; nothing falls back to a latest lookup or another version.
 
-The manifest and its reader live in `scripts/ci/shared/`, so changing either
-selects every client and runs every client's complete native matrix: an
-acceptance update is never treated as a change that needs no client tests.
+Manifest routing is field-aware: client-only changes select their clients,
+while shared `node`, `runs` or `gaps` changes select all clients. Reader, gate and
+shared probe changes fail closed; ordinary documentation does not run native
+matrices.
 
 #### Updating Accepted Versions
 
-Accepted versions change only through a reviewed pull request. Collect a week's
-updates in one pull request:
+The daily two-OS radar is advisory. `client-acceptance-refresh.mjs radar` produces
+`radar-proposal` with `pendingPlatforms: ["macos-15"]` when a newer CLI version
+passed Ubuntu and Windows. It does not write a promotable manifest or diff for
+that client. The summary gives a `compat-radar.yml` dispatch command with
+`plugin_source=main`, `include_macos=true` and an `expected_sha` guard. Use a
+reviewed branch or tag at that commit; a moved ref is refused. GitHub dispatches
+[branch or tag refs](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflow_dispatch),
+not an arbitrary reviewed SHA alone.
 
-1. Download `client-acceptance-refresh-attempt<N>` from the most recent
-   compatibility monitor run. Its `refresh.json` and the job summary give each
-   client's decision: an official latest version is a candidate only when every
-   cell of that version passed in that attempt and the client does not defer
-   it, and a fallback, deferred, failed, or missing cell, or a missing artifact,
-   is reported with its reason instead. `client-acceptance.diff` records each
-   candidate under `accepted` with the integrity, hashes, and sizes that the
-   attempt recorded, cites the run in `runs` and in the entry's `acceptance`,
-   and leaves the `node` section alone; `client-acceptance.proposed.json` is
-   the resulting manifest, which already passed the acceptance reader. A version
-   that only a release acceptance run passed is still recorded by hand from that
-   run's input record, Cursor App inventory and cell evidence, and WorkBuddy
-   reports.
-2. Review the diff against the evidence it names and apply it with
-   `git apply client-acceptance.diff`, leaving out any candidate you do not
-   take; the diff is against the manifest that run checked out, so carry the
-   same changes over by hand when `main` has changed the manifest since. Keep
-   earlier failures and warnings on record: add a `note` where `refresh.json`
-   reports a WorkBuddy download SHA-256 `warning`, and update the `gaps` that
-   the new records make stale.
-3. Check the edit with `node --test scripts/ci/shared/client-acceptance.test.mjs`
-   and, for each updated npm client,
-   `node scripts/ci/shared/client-acceptance.mjs npm-matrix <client>`, which
-   compares the recorded integrity with the registry.
-4. Merge only after `PR acceptance` passes: the manifest change runs every
-   client's complete matrix with the new inputs. When a client fails, restore
-   its previous `accepted` entry, add the failed version to its `deferred` list
-   with the runs and reason, and keep the other updates. Retry the deferred
-   version in a later update.
+A candidate requires all three CLI platforms, CI contracts and L1 to pass with
+confirmed cleanup. Every native report must match the exact same candidate SHA,
+package SHA-256/artifact, run, attempt and resolved version. Results from another
+run/date/package cannot fill gaps. Complete job listings must also confirm that
+these are the latest successful executions; a cancelled or crashed rerun cannot
+reuse its previous report. Partial reruns can recover compatibility Issues, but
+mixed-attempt results do not produce a promotable manifest. Published-plugin evidence cannot promote the
+main manifest (`PLUGIN_SOURCE_NOT_MAIN`). Cursor Linux and WorkBuddy's static
+macOS check do not establish missing desktop/runtime qualification; those
+manifest updates still require reviewed platform evidence.
+
+Download `client-acceptance-refresh-attempt<N>` and inspect `refresh.json`.
+Only qualified candidates appear in `client-acceptance.proposed.json` and
+`client-acceptance.diff`. Review the cited source and apply the diff in a PR;
+nothing is auto-committed. Validate with
+`node --test scripts/ci/shared/client-acceptance.test.mjs` and
+`node scripts/ci/shared/client-acceptance.mjs npm-matrix <client>`. Keep failure
+and deferred-version evidence. The current `runs` ledger is retained, so a
+promotion updating it still selects all clients.
 
 The same weekly update refreshes the `node` section. `24` and `22` follow the
 releases preinstalled in the runner images, which setup-node reports as
@@ -709,7 +738,7 @@ which is the same on the x64 runner and an arm64 workstation.
 
 Nothing commits, opens, or merges these updates automatically. A pull request
 that needs a newer client waits for the next update or carries its own manifest
-change, which runs every client's matrix.
+change, whose affected fields determine native scope.
 
 ### Release Acceptance
 
@@ -719,12 +748,15 @@ defaults to `mode=release-acceptance`. It runs the complete acceptance for the
 dispatched commit: the CI workflow's `Tests` and `Documentation` jobs, called
 with an explicit purpose, candidate commit, and comparison base; the package
 job's single candidate tarball; and every client matrix, including WorkBuddy.
-It never applies the pull request scope or its pinned versions: it resolves
-every client's official latest versions, runs every matrix, and skips the scope
-and `PR acceptance` jobs. The other
-modes, `provider-only`, `opencode-initialization-diagnostic`, and
-`workbuddy-download-diagnostic`, are isolated diagnostics and never accept a
-release.
+It skips PR scope and `PR acceptance`, but uses the pinned release matrix above.
+`release-latest-resolve` freezes four official latest CLI versions once;
+`release-latest-observation` probes all three OSes against this same candidate
+SHA and artifact. Its failure or cancellation is non-blocking and appears in a
+separate `latestObservation` section, never in the release verdict. Before
+publishing, review open `compat` Issues: supported-version regressions and
+serious writeback, credential or configuration faults must be resolved.
+Package-only and the provider, OpenCode initialization, WorkBuddy download and
+Cursor desktop modes remain diagnostics, not release acceptance.
 
 The `Release candidate` job records the dispatched commit as both the candidate
 and the test-script commit; an optional `expected_sha` must equal it. It records
@@ -779,13 +811,72 @@ Publishing stays manual and must use the accepted file:
 1. Download the recorded package artifact from the accepted run. Do not rebuild;
    `make npm-publish-dry-run` builds a new package, not the accepted file.
 2. Confirm the file's SHA-256 against the record.
-3. Run `npm publish <file> --access public --tag latest`.
-4. Compare `npm view @memorax/memorax-code@<version> dist.integrity dist.shasum`
+3. Review `latestObservation` and open `compat` Issues, and attach the completed
+   [isolated desktop checklist](#release-day-isolated-desktop-checklist).
+4. Run `npm publish <file> --access public --tag latest`.
+5. Compare `npm view @memorax/memorax-code@<version> dist.integrity dist.shasum`
    with the file's SHA-512 and SHA-1.
-5. Tag `v<version>` at the candidate commit and attach the same file and its
+6. Tag `v<version>` at the candidate commit and attach the same file and its
    `SHA256SUMS` to the GitHub Release.
 
 These steps are a procedure, not a technical lock on other publishing paths.
+
+### Compatibility Radar and Issues
+
+`.github/workflows/compat-radar.yml` runs daily at 20:17 UTC (04:17 Beijing),
+and weekly Sunday at 21:17 UTC. It does not supply required PR checks.
+Default `plugin_source=main` builds one development candidate: this signal does
+not claim the published npm release is compatible. `plugin_source=published`
+downloads the current npm tarball with registry SHA-512/SHA-1 verification and
+records its actual SHA-256, without rebuilding. `include_weekly=true` enables
+the desktop and Windows worker checks on demand. `include_macos=true` freezes
+three-OS CLI evidence, and for main also runs contracts and L1. All cells use
+one resolved version inventory, candidate SHA and tarball.
+
+```bash
+gh workflow run compat-radar.yml --ref main \
+  -f plugin_source=published -f include_weekly=true -f dry_run_issues=true
+```
+
+Only `compat-issues` has `issues: write`; its serialized planner deduplicates by
+(client, version) using a hidden marker and the `compat` label. Main and
+published signals are identified separately. Repeated failures update the same
+Issue. Each failing OS/profile or Repo Memory unit stays open until that exact
+unit explicitly passes with confirmed cleanup. Missing, cancelled, skipped or
+incomplete units cannot clear it; one green OS never closes another OS's failure.
+Planned worker coverage remains outstanding even when the job uploads no report.
+Daily probe-only recovery cannot clear a weekly Windows or WorkBuddy worker failure.
+Both Issue sync and promotion read every attempt's complete job listing with
+`actions: read`. A report must match the latest actual execution and that job
+must have concluded successfully. An older green is reusable only when its unit
+was not rerun.
+`dry_run_issues=true` writes the proposed actions without mutating Issues.
+Only read-only acquisition steps retry (at most twice), with warnings and summary
+entries. Setup, native turns and writeback are never retried.
+
+### Release-day Isolated Desktop Checklist
+
+Reserve about 15 minutes after acquiring the frozen accepted Cursor Apps and
+candidate tarball. Run the checklist on local macOS and a separate Windows
+machine, using the same candidate SHA, tarball hash and accepted version as the
+release record. Do not combine evidence from another build or date.
+
+1. Create disposable HOME, client/user-data directories, MemoraX state and npm
+   prefix/cache. Use synthetic credentials and the existing local Cursor Agent
+   and Memory fixtures; do not use a signed-in profile, live providers or the
+   real OS credential store. Check downloaded source, hash and signature first.
+2. Install that tarball, run setup, open the isolated App and confirm native
+   Hook discovery. Complete one synthetic turn; verify matching native SQLite
+   session/turn identity, workspace scope, one Add and no automatic Search.
+3. Start a pending Shell action, confirm cancellation after native work began,
+   recover in the same conversation and stop the App/Backend. Confirm only the
+   recovery turn added memory in that slice and no cancelled late Add arrived.
+4. In another isolated run, invoke the installed Skill through Cursor's native
+   tools for Search and Add. Verify the local receiver, not UI echo formatting.
+5. Confirm owned processes and listening ports are gone; remove only the fixture.
+   Attach sanitized OS/Node/App versions, candidate/hash, pass/fail checklist and
+   cleanup status to the release PR. Missing or failed items remain unresolved;
+   the automated Linux probe does not replace them.
 
 ### Verification Profiles
 
@@ -857,8 +948,8 @@ Validate either report with
 Live-provider, MemoraX-backed, and live Jev checks are explicit opt-in tests.
 The credential-free Codex, OpenCode, Claude, CodeBuddy, and WorkBuddy functional checks
 below run on each pull request whose changes can affect that client (see
-[Merge Checks](#merge-checks)), in the daily compatibility monitor, and in
-release acceptance. Report
+[Merge Checks](#merge-checks)) and in release acceptance. The independent radar
+probes the four CLI clients daily and WorkBuddy weekly. Report
 native-client and synthetic evidence separately, record platform and scenarios,
 redact output, and explain any relevant checks not run. Public fixtures must never contain
 real API keys, private transcripts, personal memory, or infrastructure
@@ -1090,8 +1181,8 @@ or timeout of unknown cause:
 ### Codex Functional CI
 
 The [native client functional workflow](.github/workflows/macos-codex-install.yml)
-runs on pull requests targeting `main`, pushes to `main`, a daily compatibility
-monitor, and manual dispatch. A pull request runs a client's matrix only when its
+runs on pull requests targeting `main`, pushes to `main`, and manual dispatch.
+The separate compatibility radar owns daily and weekly schedules. A pull request runs a client's matrix only when its
 scope selects that client, and a push to `main` runs its package and CI script contracts jobs (see
 [Merge Checks](#merge-checks)).
 Reuse the basic `Tests` and `Documentation` jobs above; this workflow adds
@@ -1105,16 +1196,11 @@ and the existing native matrices consume the same artifact. The local
 `make npm-package-check` retains its build, package regression and installation
 behavior; `make test` alone does not validate an installed tarball.
 
-Native jobs use temporary user and client homes on Ubuntu, macOS, and Windows
-with Node.js 24, plus Ubuntu with the minimum Node.js 20 runtime. They install
-the same artifact. Codex 0.147.0 remains the reproducible baseline. A pull
-request also checks the [accepted version](#client-acceptance-versions); the
-compatibility monitor and release acceptance instead resolve the npm `latest`
-tag once. That exact release runs on all three systems with Node.js 24. When it
-equals the baseline, those jobs cover both tracks without duplicate execution;
-Ubuntu/Node.js 20 remains a baseline check. Requested and actual CLI versions
-are recorded and must match. A failed accepted- or latest-version check fails
-the workflow instead of falling back to the baseline.
+Native jobs use isolated homes and the shared candidate. Codex 0.147.0 remains
+the baseline. PR accepted runs use the three-OS full suites described below;
+PR baseline runs one Ubuntu/Node 24 probe. Release adds Ubuntu/Node 20 baseline.
+The independent radar probes latest Ubuntu/Windows; promotion and release-day
+observation add macOS. Requested and actual versions must match without fallback.
 The `Codex functional result` summary requires the package and entire matrix to
 succeed; failed, cancelled, or skipped dependencies fail it. Provider-only manual
 runs use a different result name and cannot supply this functional result. This
@@ -1308,13 +1394,11 @@ building or invoking npm's dry-run.
 The same workflow has an independent OpenCode matrix and an `OpenCode functional
 result` check. It consumes the package job's exact tarball, without rebuilding
 per client or operating system. OpenCode 1.18.18 is the reproducible baseline.
-Pull requests also test the [accepted version](#client-acceptance-versions); the
-compatibility monitor and release acceptance resolve npm's latest stable version
-once instead. Either is tested as that exact version without fallback. Both
-tracks run on Ubuntu, macOS, and Windows with
-Node.js 24; Ubuntu also checks the baseline with Node.js 20. Failed, cancelled,
-or skipped required jobs fail the result. The existing Codex result remains
-separate. Provider-only manual dispatch does not run either functional matrix.
+Accepted PR/release cells use full suites on three OSes with Node 24; baseline
+uses Ubuntu/Node 24 probe, plus Ubuntu/Node 20 in release. Latest runs only in
+the radar and non-blocking release observation. First-turn command completion
+and Backend readiness remain mandatory in both profiles. Failed, cancelled or
+skipped required jobs fail this result. Provider-only runs neither matrix.
 
 OpenCode follows the same acceptance goals as [Codex](#codex-functional-ci),
 using its own plugin, native SDK messages, tools, and permission protocol:
@@ -1417,14 +1501,10 @@ interruption, native memory, scripted Skill, permission, and Repo Memory global
 configuration categories. Client-specific evidence and exclusions below still
 differ from the Codex and OpenCode suites. It consumes the package job's exact
 validated tarball and installs the official Claude Code CLI. Version 2.1.277 is
-the baseline. Pull requests also test the
-[accepted version](#client-acceptance-versions); the compatibility monitor and
-release acceptance resolve npm's latest stable version once per run instead.
-Either is tested as an exact release without fallback. Both tracks run on
-Ubuntu, macOS, and Windows with Node.js 24. Ubuntu also checks the baseline with
-Node.js 22, matching the official Claude npm package's minimum runtime rather
-than MemoraX Code's Node.js 20 minimum. When the accepted or latest version
-equals the baseline, the Node.js 24 jobs cover both tracks without duplicates.
+the baseline. Accepted PR/release cells use three-OS Node 24 full suites;
+baseline uses Ubuntu/Node 24 probe and release adds Ubuntu/Node 22, Claude's
+effective minimum. Latest probes belong to the separate radar/observation.
+Equal versions never erase the different Node or profile checks.
 Requested and installed Claude versions must match.
 
 The result requires the package job and every Claude smoke matrix job to
@@ -1566,15 +1646,10 @@ itself; use the Make target when the artifact has not already passed
 The CodeBuddy Code matrix uses the same workflow and validated MemoraX Code
 tarball, with a separate `CodeBuddy functional result` check.
 It installs the official `@tencent-ai/codebuddy-code` npm package. Version
-2.159.0 is the baseline. Pull requests also install the
-[accepted version](#client-acceptance-versions); the compatibility monitor and
-release acceptance resolve npm's latest stable version once per run instead.
-Either is installed as an exact version without fallback. Both tracks run on
-Ubuntu, macOS, and Windows with Node.js 24. Ubuntu also runs the baseline with
-Node.js 20, covering MemoraX Code's minimum and satisfying CodeBuddy's runtime
-requirement. When the accepted or latest version equals the baseline, the
-Node.js 24 jobs cover both tracks without duplicates. Requested and installed
-CLI versions must match.
+2.159.0 is the baseline. Accepted PR/release cells use three-OS Node 24 full
+suites; baseline uses Ubuntu/Node 24 probe and release adds Ubuntu/Node 20.
+Latest probes belong to the radar/observation. Requested and installed versions
+must match, and equal versions do not erase Node/profile-specific checks.
 
 The result requires both the package job and every CodeBuddy functional job to
 succeed; failed, cancelled, or skipped dependencies cannot pass it. Existing
@@ -1722,41 +1797,22 @@ They do not validate the desktop UI or login flow. The desktop application and
 bundled runtime have distinct versions. Do not substitute the independently
 installed CodeBuddy CLI for that runtime.
 
-The native client functional workflow runs WorkBuddy native checks automatically
-for pull requests targeting `main` that select WorkBuddy, the compatibility monitor
-and release acceptance, on `ubuntu-24.04` (x64), `macos-15`
-(arm64), and `windows-2025` (x64), using Node.js 24. Each platform runs its
-fixed baseline and a second desktop release: in a pull request, the accepted
-release pinned in the [client acceptance manifest](#client-acceptance-versions);
-in the compatibility monitor and release acceptance, the latest official release
-resolved once for that run, subject to the narrow Windows fallback below.
-Identical full versions, URLs, and checksums share one `baseline+accepted` or
-`baseline+latest` job (a latest Linux release is compared without its advisory
-checksum); a different desktop build still gets a separate job even if its
-bundled CLI version is unchanged. One additional Ubuntu job uses the minimum
-supported Node.js 20 with the fixed Linux baseline. All four to seven jobs run
-the complete default suites. `Tests` runs the CodeBuddy/WorkBuddy contracts on
-every pull request. The separate `WorkBuddy releases` job runs only for a
-WorkBuddy-selected pull request, schedule, release acceptance or explicit
-WorkBuddy diagnostic. It reads the pinned release matrix without installing
-a YAML parser on pull requests and resolves official releases on other runs; every platform consumes the package job's validated candidate, the
-same artifact as the other clients.
-Manual `mode=workbuddy-download-diagnostic` runs the package, CI script contracts
-and WorkBuddy jobs. Matrix failures do not cancel the other platforms.
-The `WorkBuddy functional result` check requires both the package and the entire
-native matrix to succeed. Failed, cancelled, or unexpectedly skipped dependencies
-fail that check. Release acceptance, the WorkBuddy diagnostic and the
-compatibility monitor report it with their purpose, such as
-`WorkBuddy functional result (release-acceptance)`; the other manual modes skip
-it, as does a pull request that does not select WorkBuddy. Each cell also
-uploads a `workbuddy-report-*` artifact with
-its run and attempt, verified desktop and bundled CLI versions, channel, download
-host, and the reference and actual SHA-256 with their match or warning status, for
-the release record; an accepted release reports `mismatch` instead of a warning
-and fails the cell. The aggregate also requires the release resolution and its
-coverage report. A successful matrix
-can have degraded Windows coverage: its summary names the untested official
-latest and the selected older release instead of claiming latest coverage.
+Selected PRs run only pinned accepted Linux DEB and Windows user-installer
+bundled-runtime probes on Node 24, without online release/YAML-feed resolution.
+Release adds the pinned Linux baseline on Node 20. `Tests` and CI contracts run
+the CodeBuddy/WorkBuddy contracts on every PR; unrelated PRs skip WorkBuddy
+release resolution and native jobs.
+
+Weekly radar resolves strict latest Linux/Windows representatives plus macOS
+`static-package`. The macOS script verifies the official DMG/ZIP SHA-256,
+Gatekeeper, deep publisher signature, Info.plist version and actual bundled
+`cli/package.json`/`cli/bin/codebuddy` layout, then unmounts in finally. It never
+launches a GUI or runs the CLI and is not macOS runtime qualification.
+`workbuddy-report/report.json` and the unified report record that boundary.
+The explicit `workbuddy-download-diagnostic` retains legacy three-OS full
+resolution, including its labeled Windows fallback; radar never silently
+substitutes that fallback for latest.
+
 Each runner consumes the frozen release description. macOS and Windows require
 its selected SHA-256 before mounting or extracting; Linux records the actual
 SHA-256 and warns on differences while requiring package and runtime identity,
@@ -1778,7 +1834,7 @@ fixed baselines are:
 | macOS arm64 | `5.6.2.39298511` DMG | `2.147.0` |
 | Windows x64 | `5.6.2.39298511` EXE | `2.147.0` |
 
-Linux functional CI permits same-version rebuilds of the baseline and latest
+The Linux acquisition helper permits same-version rebuilds of baseline and latest
 releases: the same official DEB URL was observed returning packages built on
 2026-09-10 and 2026-09-21 with different hashes but the same product and bundled
 CLI versions. Its baseline hash is a maintainer-recorded reference; other latest
@@ -1788,7 +1844,8 @@ records the actual download hash; neither downloads nor feeds replace the
 baseline reference. Linux deduplicates the same full version and URL regardless
 of reference hash differences. An accepted Linux release is pinned to the hash
 its acceptance recorded, so a rebuild fails pull requests until an acceptance
-update records the new package.
+update records the new package. Radar retains the actual and reference Linux
+hashes and their warning status; Windows and macOS still require an exact match.
 
 The official HTTPS source, successful complete HTTP 200 response, valid DEB
 format, package name/version/architecture, and bundled CLI identity/version
@@ -1808,12 +1865,13 @@ Latest discovery uses each platform's official update feed. macOS preserves the
 feed URL and its matching checksum: latest ZIP archives are extracted into the
 private runner directory, while pinned DMG images remain mounted read-only.
 Both paths require the application's Tencent signature, Apple notarization
-assessment, product version, and bundled runtime validation before execution.
+assessment, product version, and bundled runtime metadata. Weekly macOS stops
+after these static checks; only explicit full diagnosis executes its CLI.
 When the Windows feed has an empty checksum, the resolver freezes one commit
 of Microsoft's `winget-pkgs` repository and reads the matching WorkBuddy
 installer manifest from that immutable revision. It requires a unique x64/user
-entry with the exact official URL and product version. Only when that exact
-manifest returns HTTP 404 does it list WorkBuddy version directories at the same
+entry with the exact official URL and product version. Only the explicit legacy download diagnostic may, when that exact
+manifest returns HTTP 404, list WorkBuddy version directories at the same
 frozen commit and select the highest stable three-part version below the
 requested official product version. That single fallback must pass the same
 manifest validation, including its exact official installer URL, full desktop
@@ -1824,11 +1882,10 @@ the baseline runs once as `baseline`, never `baseline+latest`; other selected
 older releases are labeled `fallback`. Coverage explicitly remains degraded,
 with the requested official latest recorded as untested.
 
-The YAML parser
-(`yaml@2.9.1`) is installed without lifecycle scripts in an isolated runner
-temporary directory, not added to product dependencies; package-job helper
-tests exercise the real parser. Native jobs and offline release selection need
-only Node built-ins. All other feed, network, metadata, signature, or checksum
+The locked YAML parser (`yaml@2.9.1`) is a CI-only dependency in
+`scripts/ci/package-lock.json`, installed without lifecycle scripts. `Tests` and
+CI contracts exercise its real parser. PR/release WorkBuddy selection reads
+pinned JSON and performs no online YAML/feed lookup. All other feed, network, metadata, signature, or checksum
 errors fail the check, except the Linux hash differences described above.
 A missing older candidate, invalid selected manifest, conflicting non-Linux
 known pin, or failed acquisition also fails; the resolver does not
@@ -1844,14 +1901,13 @@ directories; Windows `TEMP` and `TMP` use `runner.temp`. No desktop application
 or credential store is installed or changed, and native transcripts are not
 uploaded as artifacts.
 
-Every platform runs all five default suites below without replacing the public
-command shims. The permission suite runs four cases; the two explicit runtime
-`interrupt` cases are separate strict manual diagnostics, not part of the matrix.
-A failing default suite still fails its job. An overall result requires
-every platform and Node combination to pass; one platform's result is not evidence for the
-others. The minimum-Node-version job uses the pinned Linux pair; latest jobs
-use Node.js 24. This remains bundled-runtime acceptance, not desktop UI or
-login-flow coverage.
+The local default `full` profile and explicit diagnostics retain all five
+suites below. PR/release and weekly representative runtime cells use `probe`,
+retaining native Memory/Skill and `user-cancel` recovery without repeated
+lifecycle or broad permission cases. The two strict runtime-interrupt cases
+remain manual. Every selected blocking unit must pass; one platform is not
+evidence for another. The release minimum-Node cell uses the pinned Linux pair;
+radar uses Node 24. This is bundled-runtime, not GUI or login-flow acceptance.
 
 After `make npm-package-check` validates the candidate artifact, run the isolated
 installation, setup-interruption, Memory/Skill, permission, and Repo
@@ -1866,7 +1922,7 @@ memorax_dev node scripts/ci/codebuddy-workbuddy/workbuddy-e2e.mjs dist/npm/tarba
 The runner reuses the CodeBuddy installation wrappers with an explicit
 `workbuddy` client. macOS and Linux use Bash; native Windows requires PowerShell 7 and Git
 for Windows. The supplied bundle is read-only; only MemoraX Code and test-only
-`node-pty@1.1.0` are installed into disposable prefixes. No standalone CodeBuddy
+`node-pty@1.1.0` (full profile only) are installed into disposable prefixes. No standalone CodeBuddy
 package is installed for WorkBuddy. The wrapper validates the bundled path
 before installation, and the suites verify the exact runtime version and
 WorkBuddy plugin metadata. CodeBuddy's existing invocation and full suite remain
@@ -2007,30 +2063,21 @@ successful native jobs on each target platform.
 
 ### Cursor App Native Canary
 
-The native-client workflow tests the official **Cursor Desktop App**, not Cursor
-CLI, on Ubuntu 24.04 x64, macOS 15 arm64 and Windows 2025 x64. Each platform runs
-baseline **3.21.18** and a second release on Node 24: the
-[accepted release](#client-acceptance-versions) in a pull request, or the latest
-stable release in the compatibility monitor and release acceptance. Identical
-release identities share a cell; Linux also runs baseline on Node 22.13 or newer
-for its native SQLite reader. The native-check process must use the selected
-Node version, including inside the Linux container. The container builds on the
-official `node:<release>-bookworm` image of the release that the manifest's
-`node` section pins for that major, at the digest recorded in
-`scripts/fixtures/cursor-app/provenance.json`; any other tag fails with
-`CURSOR_CONTAINER_NODE`, and the image build fails unless its Node is exactly
-that release.
+PR and release test the official **Cursor Desktop App**, not Cursor CLI, in
+one pinned accepted Ubuntu/Node 24 Linux/Xvfb short probe. Weekly radar runs the
+latest Linux full suite. Explicit `cursor-desktop-diagnostic` keeps three-OS
+accepted full checks; release publishing additionally requires the isolated
+macOS/Windows checklist above.
 
-Release resolution runs once in the package job of each run that includes Cursor
-App; a pull request freezes the recorded releases instead, without a release
-lookup. Every cell consumes the frozen
-inventory and the same validated candidate npm artifact, with no latest-version
-fallback. Package, lifecycle, native acceptance and cleanup failures fail the
-aggregate; a local or single-platform pass is not three-platform evidence.
+The package job freezes pinned releases; the radar resolves latest once.
+All cells consume that inventory and the same candidate tarball. Linux still
+verifies official APT SHA-256 provenance and runs the exact pinned Node image
+from `scripts/fixtures/cursor-app/provenance.json`. Neither profile weakens
+source, signature, hash, Chromium sandbox or native SQLite authority checks.
 
 #### Functional Coverage
 
-Every cell first runs `scripts/ci/cursor/cursor-lifecycle-check.mjs TARBALL REPORT_DIR` in
+Full desktop diagnostic cells first run `scripts/ci/cursor/cursor-lifecycle-check.mjs TARBALL REPORT_DIR` in
 an isolated npm prefix and client/Backend home. It covers fresh/repeated setup,
 uninstall/reinstall, saved account/configuration retention, real upgrade from
 published MemoraX Code **0.1.18**, rejected download, replacement failure and retry.
@@ -2052,7 +2099,10 @@ a simulated response stream. A separate read-only SQLite oracle verifies native
 composer/generation identity, checkpoint and every reachable content-addressed
 blob byte.
 
-The eleven native runs cover:
+The short probe retains one ordinary writeback, real native Skill Search/Add,
+and pending-Shell cancellation followed by same-session recovery and a final
+late-Add check after cleanup. L1 owns the client-independent lifecycle. The full
+suite's eleven native runs additionally cover:
 
 - Repeated prompts and follow-up in conversation A, conversation B in a genuinely
   different non-Git workspace, and App restart/resume back in A. Each turn retains
@@ -2073,8 +2123,8 @@ The eleven native runs cover:
   Parent/child native identities and completion notification must match. Only
   the parent writes back; this is not successful bundle-generation coverage.
 
-The final audit requires nine exact automatic Adds plus the two explicit Skill
-requests, with complete Unicode/multiline content, authentication, client/session
+The full audit requires nine exact automatic Adds plus the two explicit Skill
+requests; probe requires four automatic Adds plus the two explicit Skill requests, with complete Unicode/multiline content, authentication, client/session
 identity, local or Git scope and idempotency keys. Exact ordered transport and
 native-content counts are enforced by the executable report gate. Missing,
 duplicate, cross-session or late requests fail, including after cleanup.
@@ -2092,8 +2142,8 @@ publisher, bundle ID, Gatekeeper result, architecture, sealed version and
 launch. Windows verifies the official installer and installed executable's
 Authenticode, publisher, architecture, version and release commit, waiting for
 the installer process tree. Observed desktop hashes do not replace signatures;
-a pull request also requires each pinned macOS and Windows download to match
-the SHA-256 and size recorded in the manifest.
+explicit desktop diagnostic runs also require each pinned macOS and Windows
+download to match the SHA-256 and size recorded in the manifest.
 
 Linux runs non-root under Xvfb in a network-disabled Docker container with
 Chromium sandboxing, dropped capabilities, no-new-privileges and the pinned
@@ -2136,11 +2186,13 @@ freeze releases with `node scripts/ci/cursor/cursor-app-release.mjs resolve-linu
 `MANIFEST baseline 22` to the container command. To reproduce a pull request
 cell, freeze the recorded releases with
 `node scripts/ci/cursor/cursor-app-release.mjs accepted MANIFEST`, which makes no
-network request, and append `MANIFEST accepted 24` or `MANIFEST baseline 22`.
+network request, and append `MANIFEST accepted 24 --profile probe`. Omit the
+profile or use `--profile full` to reproduce the complete suite.
 The metadata-only `resolve`
 command does not verify Linux apt metadata and is not CI acceptance evidence.
 
-Only lifecycle and native `report.json` files are uploaded. Diagnostic helpers
+Native `report.json` files and requested unified acceptance reports are uploaded;
+lifecycle reports are uploaded only when the lifecycle suite runs. Diagnostic helpers
 allow only fixed error/status enums, bounded counts and marker booleans; raw
 App/installer logs, command output, transcripts, database files, Hook traces,
 credentials, PIDs and private paths are excluded. Diagnostics never replace the
