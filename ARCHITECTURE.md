@@ -458,8 +458,11 @@ group.
 On Windows, normal successful commands can proceed without process-tree proof.
 The `install.retire` supervisor additionally confirms a package-replacement
 `stop --clients none` that exits cleanly with a non-degraded successful stop
-report, a successful non-skipped Backend stop, and only a successful, skipped
-DSH adapter report with `managed: false` and `reason: "not_managed"`. This
+report, a successful non-skipped Backend stop, and only a successful
+`dsh-plugin-quiesce` adapter report. DSH must be either skipped and unmanaged
+with `reason: "not_managed"`, or managed, non-skipped, and quiesced with both
+`enabled: false` and `authorityEnabled: false`. Already-quiesced state and empty
+managed Profile lists are valid; a `dsh-plugin-disable` report is not. This
 invocation executes no external client-native commands. Read-only system
 probes and synchronous Backend termination remain allowed. The confirmation
 covers this stop invocation, not historical descendants of other operations.
@@ -469,9 +472,9 @@ failure after retirement and before any restoration starts, subject to valid
 control evidence, the installed package's recovery support, and unrevoked
 permission. Recovery starts a new Backend instance from the package actually
 left on disk after npm exits. This normal-completion exception does not cover
-`start`, managed DSH commands that exit on their own, a dead updater, power loss,
-or a historical transition. Existing bounded `taskkill /T /F` confirmation while
-the direct child is alive remains valid; other unconfirmed calls cannot
+`start`, failed-stop reactivation or other native-command compensation, a dead
+updater, power loss, or a historical transition. Existing bounded `taskkill /T /F`
+confirmation while the direct child is alive remains valid; other unconfirmed calls cannot
 authorize a failed start retry or parent automatic recovery.
 
 The Backend spawn environment omits the one-shot recovery revision, attempt,
@@ -616,9 +619,19 @@ state and runtime-generation metadata when that Profile is managed. The adapter
 never enables reserved-profile access through an npm CLI or edits native package
 manager state directly. The Backend lifecycle lock precedes the DSH state lock.
 Start quiesces old authority, prepares artifacts while disabled, and activates
-them only after Backend readiness; stop, update, and uninstall disable
-authority before Profile mutation. Disabled or invalid runtime registers no
-listeners and cannot recover the Backend. Auto-discovered DSH failures degrade
+them only after Backend readiness. Package-replacement stop only quiesces DSH
+and stops the Backend: it preserves installed Profiles, their runtime generation,
+managed Profile claims, and active-client intent. Package-replacement start
+continues to prefer that active selection over configuration. Ordinary stop,
+uninstall, and actual deselection still disable authority and remove the managed
+plugin through DSH's native plugin manager.
+
+Quiescence revokes MemoraX DSH automatic handling and Backend recovery authority;
+the static bundled Skill remains discoverable and readable. It is not a guarantee
+that the disabled state survives whole-machine power loss. Disabled or invalid
+runtime registers no listeners and cannot recover the Backend. A DSH process
+started in the quiescent window must reload the plugin after activation; activation
+alone does not register its skipped listeners. Auto-discovered DSH failures degrade
 setup and unqualified `start` or `status` without blocking the Backend or other
 clients; explicit client selection remains strict. See
 [DSH configuration](docs/configuration.md#deepseek-harness-integration-paths)

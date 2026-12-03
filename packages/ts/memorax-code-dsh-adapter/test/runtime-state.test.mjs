@@ -4,6 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
+import { withDshPluginLifecycleLock } from "../src/profile-lifecycle.mjs";
+
 import {
   buildDshCommand,
   dshCommandEnvironment,
@@ -12,7 +14,7 @@ import {
   requireEnabledDshRuntime,
 } from "../src/runtime-state.mjs";
 
-test("re-reads durable DSH authority without pinning the host version", (t) => {
+test("re-reads durable DSH authority after quiesce and rejects a superseded generation", async (t) => {
   const root = mkdtempSync(join(tmpdir(), "memorax-code-dsh-state-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const pluginRoot = join(root, "profile", "node_modules", "@memorax-code", "dsh-memorax-code");
@@ -68,12 +70,22 @@ test("re-reads durable DSH authority without pinning the host version", (t) => {
     revision: state.updatedAt,
   });
 
-  writeJson(statePath, { ...state, enabled: false });
+  const quiesced = await withDshPluginLifecycleLock({ memoraxCodeHome, dshHome,
+    runDsh: () => assert.fail("quiesce must not invoke DSH"),
+  }, lifecycle => lifecycle.quiesce());
+  assert.equal(quiesced.ok, true);
   assert.equal(requireDshRuntimeAuthority(pluginRoot).enabled, false);
   assert.throws(
     () => requireEnabledDshRuntime(pluginRoot),
     (error) => error?.code === "MEMORAX_CODE_DSH_DISABLED",
   );
+  const nextRoot = join(memoraxCodeHome, "adapters", "dsh", "runtime", "generations", "generation-2");
+  mkdirSync(nextRoot, { recursive: true });
+  writeJson(join(nextRoot, ".memorax-code-package.json"), { ...metadata, runtimeBundleRoot: nextRoot });
+  writeJson(statePath, { ...state, runtimeBundleRoot: nextRoot });
+  assert.throws(() => requireEnabledDshRuntime(pluginRoot), { code: "MEMORAX_CODE_DSH_DISABLED" });
+  assert.equal(requireEnabledDshRuntime(nextRoot).memoraxCodeHome, memoraxCodeHome);
+
   const desktopRuntime = {
     version: 1, command: join(root, "Desktop", "dsh"), dshVersion: "0.2.0-rc.2",
   };

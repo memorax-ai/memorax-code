@@ -1,5 +1,11 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
+import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { withDshPluginLifecycleLock } from "../src/profile-lifecycle.mjs";
+import { requireEnabledDshRuntime } from "../src/runtime-state.mjs";
 import { PassThrough } from "node:stream";
 import test from "node:test";
 
@@ -20,6 +26,60 @@ import {
 const MEMORY_REMINDER_CONTEXT = memorySkillReminderContext("/memorax-code");
 const PERSONAL_MEMORY_REMINDER_CONTEXT = personalMemoryReminderContext("/memorax-code");
 const snapshotSessionEvents = new WeakMap();
+
+test("a living DSH plugin loses automatic handling and Backend recovery authority during quiescence", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "memorax-code-dsh-live-quiesce-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const memoraxCodeHome = join(root, "home");
+  const dshHome = join(root, "dsh");
+  const pluginRoot = join(memoraxCodeHome, "adapters", "dsh", "runtime", "generations", "old");
+  mkdirSync(pluginRoot, { recursive: true });
+  cpSync(new URL("../src", import.meta.url), join(pluginRoot, "src"), { recursive: true });
+  cpSync(new URL("../../memorax-code-adapter-common/src", import.meta.url),
+    join(pluginRoot, "memorax-code-adapter-common", "src"), { recursive: true });
+  const metadata = { version: 1, memoraxCodeHome, dshHome, runtimeBundleRoot: pluginRoot,
+    sourceAdapterRoot: join(root, "adapter"), memoraxCodeCommand: "memorax-code", dshCommand: "dsh", dshVersion: "0.1.0-rc.6" };
+  const state = { ...metadata, runtime: "dsh", integration: "plugin", enabled: true,
+    adapterRoot: metadata.sourceAdapterRoot, profiles: ["web"], updatedAt: new Date().toISOString() };
+  const statePath = join(memoraxCodeHome, "adapters", "dsh", "state.json");
+  writeFileSync(join(pluginRoot, ".memorax-code-package.json"), JSON.stringify(metadata));
+  writeFileSync(statePath, JSON.stringify(state));
+  const { createDshBackendClient } = await import(pathToFileURL(join(pluginRoot, "src", "backend-client.mjs")).href);
+  const calls = [];
+  const backendClient = createDshBackendClient({
+    pluginRoot, env: {}, resolveConnection: () => ({}),
+    ensureBackend: async () => { calls.push("recover"); },
+    httpClient: {
+      async recordTurnStart() { calls.push("turn-start"); return { ok: true }; },
+      async recordSkillReminder() { calls.push("reminder"); },
+      async writebackTurn() { calls.push("writeback"); },
+    },
+  });
+  const ctx = mockContext({ flush: async () => true, readFrom: async () => ({ events: [] }) });
+  registerMemoraxCodePlugin(ctx, pluginDependencies({ backendClient, memoraxCodeHome,
+    assertEnabled: () => requireEnabledDshRuntime(pluginRoot) }));
+  const session = topLevelSession();
+  await runTurnStartStep(ctx, session, 1, 0);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.ok(calls.includes("turn-start"));
+  assert.ok(calls.includes("recover"));
+  await withDshPluginLifecycleLock({ memoraxCodeHome, dshHome,
+    runDsh: () => assert.fail("quiesce must not invoke DSH"),
+  }, lifecycle => assert.equal(lifecycle.quiesce().ok, true));
+  calls.length = 0;
+  const quiet = await runTurnStartStep(ctx, session, 2, 10);
+  assert.equal(quiet.messages.length, 1);
+  await assert.rejects(backendClient.ensureReady(), { code: "MEMORAX_CODE_DSH_DISABLED" });
+  await assert.rejects(backendClient.writebackTurn({}), { code: "MEMORAX_CODE_DSH_DISABLED" });
+  assert.deepEqual(calls, []);
+
+  writeFileSync(statePath, JSON.stringify({ ...state, runtimeBundleRoot: join(pluginRoot, "..", "new") }));
+  const stale = await runTurnStartStep(ctx, session, 3, 20);
+  assert.equal(stale.messages.length, 1);
+  await assert.rejects(backendClient.ensureReady(), { code: "MEMORAX_CODE_DSH_DISABLED" });
+  assert.deepEqual(calls, []);
+  await ctx.dispose();
+});
 
 test("records once and writes the exact durable top-level DSH Turn", async () => {
   const deferred = [];
