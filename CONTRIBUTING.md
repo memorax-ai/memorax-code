@@ -307,12 +307,26 @@ the union of the native matrices selected for its changed files.
 
 - Documentation (`docs/`, root Markdown files, `LICENSE`, issue and pull request
   templates, and lint configuration) selects no client.
+- Only `scripts/ci/package.json` and `scripts/ci/package-lock.json` are exempt
+  as CI test dependencies: every pull request verifies them in `Tests` and
+  `CI script contracts`. Other CI files and JSON files retain their usual scope.
 - A shared or unclassified file selects every client. Shared files are the
   canonical Skill and the client Hook runtime, in the `skills/`, `src/` and
   `runtime-hooks/` directories of the Codex and Claude adapters, and the
   adapter-common, Backend and npm packages. Unclassified files include root
   files such as the `Makefile`, the workflows, `scripts/ci/shared/`, and any
   other file outside a client's directories.
+- `scripts/ci/shared/client-acceptance.json` compares the base and merged
+  candidate JSON. Changes confined to `clients.<client>` select only those
+  clients. Formatting or key order alone selects none. Changed shared fields
+  (`node`, `schemaVersion`, `runs`, or `gaps`), added/deleted unknown keys,
+  incompatible client sections, or unreadable JSON select every client.
+  In Phase 0, a single-client version adjustment or `deferred` change takes
+  the narrow route only when it changes `clients.<client>` alone. If the same
+  commit also changes shared `runs` or `gaps`, as historical
+  `client-acceptance-refresh` promotion commits do, it still selects all clients
+  by design. Broader use of the narrow route awaits retirement of the `runs`
+  history ledger in a later phase.
 - A client's CI file selects that client: `scripts/ci/<client>/`, and
   `scripts/fixtures/cursor-app/` for Cursor App. A test, under a `test/`
   directory or named `*.test.*`, selects no client by itself.

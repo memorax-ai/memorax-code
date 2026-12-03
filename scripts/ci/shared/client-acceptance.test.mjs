@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { CHANNELS, MANIFEST, npmMatrix, pinNodeVersions, readAcceptance, readNodeVersions, runCli, verifyNpm } from "./client-acceptance.mjs";
+import { CHANNELS, MANIFEST, npmMatrix, pinNodeVersions, readAcceptance, readNodeVersions, runCli, validateAcceptance, validateNodeVersions, verifyNpm } from "./client-acceptance.mjs";
 
 const SCRIPT = fileURLToPath(new URL("./client-acceptance.mjs", import.meta.url));
 const ROOT = new URL("../../../", import.meta.url);
@@ -40,6 +40,7 @@ const recorded = (section) => Object.fromEntries(CHANNELS.map((channel) => [`${s
 test("the manifest pins a baseline and an accepted release of every native client, each cited by a run that passed it", () => {
   for (const client of [...NPM, "cursor", "workbuddy"]) {
     const section = readAcceptance(client);
+    assert.deepEqual(validateAcceptance(client, structuredClone(manifest)), section);
     assert.ok(Object.isFrozen(section) && CHANNELS.every((channel) => Object.isFrozen(section[channel])), client);
   }
   assert.deepEqual(Object.keys(manifest.clients).sort(), [...NPM, "cursor", "workbuddy"].sort());
@@ -85,6 +86,7 @@ test("each Node major is pinned to one exact release, and .node-version and the 
   const nodes = readNodeVersions();
   assert.ok(Object.isFrozen(nodes));
   assert.deepEqual(nodes, manifest.node);
+  assert.deepEqual(validateNodeVersions(manifest), nodes);
   assert.deepEqual(Object.keys(nodes), ["20", "22", "24"]);
   for (const [major, version] of Object.entries(nodes)) assert.match(version, new RegExp(`^${major}\\.\\d+\\.\\d+$`));
   assert.equal(await readFile(new URL(".node-version", ROOT), "utf8"), `${manifest.node["24"]}\n`);
@@ -121,6 +123,7 @@ test("a missing, extra or malformed Node pin fails before any lookup, and so doe
     change(copy);
     await writeFile(file, JSON.stringify(copy));
     assert.throws(() => readNodeVersions(file), { code: "CLIENT_ACCEPTANCE_NODE_INVALID" }, String(index));
+    assert.throws(() => validateNodeVersions(copy), { code: "CLIENT_ACCEPTANCE_NODE_INVALID" }, String(index));
   }
   await writeFile(join(root, "null.json"), "null");
   assert.throws(() => readNodeVersions(join(root, "null.json")), { code: "CLIENT_ACCEPTANCE_NODE_INVALID" });
@@ -150,6 +153,7 @@ test("a missing client, channel or record, an unreadable manifest and an invalid
     ["codex", (m) => { delete m.clients.codex.accepted; }, "CLIENT_ACCEPTANCE_CHANNEL_MISSING"],
     ["cursor", (m) => { m.clients.cursor.baseline = null; }, "CLIENT_ACCEPTANCE_CHANNEL_MISSING"],
     ["workbuddy", (m) => { m.clients.workbuddy.accepted.platforms = {}; }, "CLIENT_ACCEPTANCE_CHANNEL_MISSING"],
+    ...[...NPM, "cursor", "workbuddy"].map((client) => [client, (m) => { m.clients[client].unknown = {}; }, "CLIENT_ACCEPTANCE_INVALID"]),
     // Each pinned version cites a recorded run that passed it.
     ["codex", (m) => { m.clients.codex.accepted.acceptance = []; }, "CLIENT_ACCEPTANCE_INVALID"],
     ["codex", (m) => { m.clients.codex.accepted.acceptance = [{ run, result: "failed", failed: ["windows-2025, Node 24"] }]; },
@@ -178,6 +182,7 @@ test("a missing client, channel or record, an unreadable manifest and an invalid
     if (typeof change === "function") change(copy);
     await writeFile(file, typeof change === "string" ? change : JSON.stringify(copy));
     assert.throws(() => readAcceptance(client, file), { code }, `${index}: ${client}`);
+    if (typeof change === "function") assert.throws(() => validateAcceptance(client, copy), { code }, `${index}: ${client}`);
   }
   assert.throws(() => readAcceptance("codex", join(root, "missing.json")), { code: "CLIENT_ACCEPTANCE_UNREADABLE" });
 });

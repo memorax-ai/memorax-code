@@ -8,6 +8,8 @@ import { spawnSync } from "node:child_process";
 import { appendFileSync, lstatSync, readFileSync, statSync } from "node:fs";
 import { posix } from "node:path";
 import { pathToFileURL } from "node:url";
+import { isDeepStrictEqual } from "node:util";
+import { validateAcceptance, validateNodeVersions } from "./client-acceptance.mjs";
 
 export const CLIENTS = ["codex", "opencode", "claude", "codebuddy", "cursor", "workbuddy"];
 const NAMES = { codex: "Codex", opencode: "OpenCode", claude: "Claude", codebuddy: "CodeBuddy", cursor: "Cursor App",
@@ -87,7 +89,34 @@ export function nativeSteps(workflow, files) {
   }));
 }
 
-export function selectClients({ changed, files, read, workflow }) {
+const ACCEPTANCE = "scripts/ci/shared/client-acceptance.json";
+const CI_DEPENDENCIES = new Set(["scripts/ci/package.json", "scripts/ci/package-lock.json"]);
+
+// The current manifest nests the six client sections under `clients`. Shared metadata, missing sections and unknown
+// structure cannot safely narrow the native matrix. Read both committed revisions, never an untrusted diff fragment.
+function acceptanceClients(readBase, readHead) {
+  const invalid = { clients: CLIENTS, reason: "manifest invalid/unreadable (fail-closed)" };
+  try {
+    const before = JSON.parse(readBase(ACCEPTANCE));
+    const after = JSON.parse(readHead(ACCEPTANCE));
+    const object = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+    for (const value of [before, after]) {
+      if (!object(value) || !object(value.clients)
+        || !isDeepStrictEqual(Object.keys(value.clients).sort(), [...CLIENTS].sort())) return invalid;
+      validateNodeVersions(value);
+      for (const client of CLIENTS) validateAcceptance(client, value);
+    }
+    const { clients: oldClients, ...oldShared } = before;
+    const { clients: newClients, ...newShared } = after;
+    if (!isDeepStrictEqual(oldShared, newShared)) return { clients: CLIENTS, reason: "shared fields changed" };
+    const clients = CLIENTS.filter((client) => !isDeepStrictEqual(oldClients[client], newClients[client]));
+    return { clients, reason: clients.length ? "client fields changed" : "formatting only" };
+  } catch {
+    return invalid;
+  }
+}
+
+export function selectClients({ changed, files, read, workflow, readBase, readHead }) {
   const steps = nativeSteps(workflow, files);
   const runners = files.filter((file) => !NOT_A_RUNNER(file));
   const known = new Set([...files, ...changed]);
@@ -119,6 +148,8 @@ export function selectClients({ changed, files, read, workflow }) {
   };
   const namedBy = (file) => runners.filter((runner) => runner !== file && references(runner).has(file));
   const decisions = changed.map((file) => {
+    if (file === ACCEPTANCE) return { file, ...acceptanceClients(readBase, readHead) };
+    if (CI_DEPENDENCIES.has(file)) return { file, clients: [], reason: "CI test dependencies" };
     if (DOCUMENTATION.test(file)) return { file, clients: [], reason: "documentation" };
     const selected = new Set();
     const via = [];
@@ -185,7 +216,8 @@ export function runCli(args) {
   if (head !== options["expected-head"]) throw new Error(`The checkout merges ${head}, not the pull request head ${options["expected-head"]}`);
   const list = (...command) => git(...command).split("\0").filter(Boolean);
   const scope = selectClients({ changed: list("diff", "--name-only", "--no-renames", "-z", "HEAD^1", "HEAD"),
-    files: list("ls-files", "-z"), read: readText, workflow: readFileSync(WORKFLOW, "utf8") });
+    files: list("ls-files", "-z"), read: readText, workflow: readFileSync(WORKFLOW, "utf8"),
+    readBase: (file) => git("show", `HEAD^1:${file}`), readHead: (file) => git("show", `HEAD:${file}`) });
   if (options["github-output"]) {
     appendFileSync(options["github-output"], CLIENTS.map((client) => `${client}=${scope.clients.includes(client)}\n`).join(""));
   }

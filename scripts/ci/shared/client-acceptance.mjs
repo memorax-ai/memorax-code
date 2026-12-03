@@ -69,7 +69,10 @@ function readManifest(file) {
 
 // Read and validate one client's section. Cursor and WorkBuddy releases are checked further by their own validators.
 export function readAcceptance(client, file = MANIFEST) {
-  const manifest = readManifest(file);
+  return validateAcceptance(client, readManifest(file));
+}
+
+export function validateAcceptance(client, manifest) {
   check(isObject(manifest) && manifest.schemaVersion === 1 && isObject(manifest.runs) && isObject(manifest.clients)
     && Object.entries(manifest.runs).every(([key, run]) => RUN.test(key) && validRun(run))
     && (manifest.gaps === undefined || (Array.isArray(manifest.gaps) && manifest.gaps.every(text))));
@@ -88,13 +91,18 @@ export function readAcceptance(client, file = MANIFEST) {
     && (item.platforms === undefined || (Array.isArray(item.platforms) && item.platforms.every(text)))
     && Array.isArray(item.runs) && item.runs.every((run) => typeof run === "string" && Object.hasOwn(manifest.runs, run)))));
   if (npmClient(client)) validateNpm(client, section);
+  else check(only(section, [...CHANNELS, "deferred"]));
   return freeze(section);
 }
 
 // The exact Node release of each major, for every run that builds a native matrix, not only pull requests. Jobs outside the
 // matrices read the root .node-version, which equals the pinned 24 release.
 export function readNodeVersions(file = MANIFEST) {
-  const versions = readManifest(file)?.node;
+  return validateNodeVersions(readManifest(file));
+}
+
+export function validateNodeVersions(manifest) {
+  const versions = manifest?.node;
   check(only(versions, NODE_MAJORS) && NODE_MAJORS.every((major) => typeof versions[major] === "string"
     && new RegExp(`^${major}\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)$`).test(versions[major])), "CLIENT_ACCEPTANCE_NODE_INVALID");
   return Object.freeze({ ...versions });

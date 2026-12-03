@@ -6,6 +6,7 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { CLIENTS, WORKFLOW, nativeSteps, readText, selectClients } from "./native-scope.mjs";
+import { MANIFEST } from "./client-acceptance.mjs";
 
 const ROOT = fileURLToPath(new URL("../../../", import.meta.url));
 const SCRIPT = fileURLToPath(new URL("./native-scope.mjs", import.meta.url));
@@ -197,6 +198,8 @@ test("this repository's changes select the clients that can be affected", () => 
     // #234 changed only this contract test, which the package job runs for every pull request.
     ["scripts/ci/codebuddy-workbuddy/codebuddy-native-content-check.test.mjs", []],
     ["docs/troubleshooting.md", []],
+    ["scripts/ci/package.json", []],
+    ["scripts/ci/package-lock.json", []],
     ["scripts/ci/codex/codex-install-smoke.mjs", ["codex"]],
     ["scripts/ci/opencode/opencode-native-check.mjs", ["opencode"]],
     ["scripts/ci/claude/claude-install-smoke.mjs", ["claude"]],
@@ -211,7 +214,7 @@ test("this repository's changes select the clients that can be affected", () => 
     ["scripts/ci/codex/codex-setup-pty.mjs", CLIENTS],
     [WORKFLOW, CLIENTS],
     ["scripts/ci/shared/native-scope.mjs", CLIENTS],
-    // The client acceptance manifest and its reader pin every client's pull request inputs, so an update runs every matrix.
+    // Without both committed manifest revisions the selection fails closed; its shared reader always selects every client.
     ["scripts/ci/shared/client-acceptance.json", CLIENTS],
     ["scripts/ci/shared/client-acceptance.mjs", CLIENTS],
     // Adapter files that shared code loads whichever client it serves: the Backend loads the OpenCode plugin installer to
@@ -246,6 +249,7 @@ test("the command selects from the pull request merge commit and writes the job 
   };
   await write(WORKFLOW, await readFile(join(ROOT, WORKFLOW), "utf8"));
   await write("docs/guide.md", "Guide.\n");
+  await write(ACCEPTANCE, JSON.stringify(manifest()));
   await write("scripts/ci/cursor/cursor-helper.mjs", "export {};\n");
   // A link to a directory has no text to search.
   await symlink("../../../docs", join(root, "scripts/ci/cursor/docs-link"));
@@ -254,6 +258,9 @@ test("the command selects from the pull request merge commit and writes the job 
   git("commit", "--quiet", "--message", "Base");
   git("switch", "--quiet", "--create", "change");
   await write("docs/guide.md", "Changed guide.\n");
+  const updatedManifest = manifest();
+  updatedManifest.clients.codex.accepted.version = "1.2.0";
+  await write(ACCEPTANCE, JSON.stringify(updatedManifest));
   await write("scripts/ci/cursor/cursor-helper.mjs", "export const changed = true;\n");
   git("commit", "--quiet", "--all", "--message", "Change");
   const head = git("rev-parse", "HEAD");
@@ -268,11 +275,11 @@ test("the command selects from the pull request merge commit and writes the job 
   const selected = run("select", "--expected-head", head, "--github-output", output, "--github-summary", summary);
   assert.equal(selected.status, 0, selected.stderr);
   // The base's own change is not part of the pull request.
-  assert.deepEqual(JSON.parse(selected.stdout).files.map(({ file }) => file), ["docs/guide.md", "scripts/ci/cursor/cursor-helper.mjs"]);
-  assert.equal(await readFile(output, "utf8"), CLIENTS.map((client) => `${client}=${client === "cursor"}\n`).join(""));
+  assert.deepEqual(JSON.parse(selected.stdout).files.map(({ file }) => file), ["docs/guide.md", "scripts/ci/cursor/cursor-helper.mjs", ACCEPTANCE]);
+  assert.equal(await readFile(output, "utf8"), CLIENTS.map((client) => `${client}=${["codex", "cursor"].includes(client)}\n`).join(""));
   const text = await readFile(summary, "utf8");
   assert.match(text, /^\| Cursor App \| selected \|$/m);
-  assert.match(text, /^\| Codex \| not selected: this pull request does not validate it \|$/m);
+  assert.match(text, /^\| Codex \| selected \|$/m);
   assert.match(text, /^\| `docs\/guide\.md` \| none \| documentation \|$/m);
   assert.match(text, /^\| `scripts\/ci\/cursor\/cursor-helper\.mjs` \| Cursor App \| its own native step or client file \|$/m);
 
@@ -301,4 +308,116 @@ test("the command selects from the pull request merge commit and writes the job 
   assert.equal(unreadable.status, 1, unreadable.stdout);
   assert.match(unreadable.stderr, /^::error title=Native client scope::ENOENT.+scripts\/ci\/claude\/claude-check\.mjs/);
   await assert.rejects(readFile(join(root, "unused")), { code: "ENOENT" });
+});
+
+const ACCEPTANCE = "scripts/ci/shared/client-acceptance.json";
+const acceptanceManifest = JSON.parse(await readFile(MANIFEST, "utf8"));
+const manifest = () => structuredClone(acceptanceManifest);
+const manifestScope = (before, after, changed = [ACCEPTANCE]) => selectClients({ changed,
+  files: [...Object.keys(FILES), ACCEPTANCE], read: (file) => FILES[file] ?? "", workflow: WORKFLOW_TEXT,
+  readBase: () => typeof before === "string" ? before : JSON.stringify(before),
+  readHead: () => typeof after === "string" ? after : JSON.stringify(after) });
+
+test("acceptance manifest changes select exactly their client sections, including multiple clients and formatting-only edits", () => {
+  for (const selected of [[], ...CLIENTS.map((client) => [client]), ["codex", "claude", "workbuddy"], CLIENTS]) {
+    const before = manifest(), after = manifest();
+    for (const client of selected) {
+      const entry = client === "workbuddy" ? Object.values(after.clients[client].accepted.platforms)[0] : after.clients[client].accepted;
+      entry.acceptance[0].note = "Updated client acceptance note";
+    }
+    const scope = manifestScope(before, after);
+    assert.deepEqual(scope.clients, CLIENTS.filter((client) => selected.includes(client)));
+    assert.equal(scope.files[0].reason, selected.length ? "client fields changed" : "formatting only");
+  }
+  const before = manifest();
+  const reordered = Object.fromEntries(Object.entries(before).reverse());
+  reordered.clients = Object.fromEntries(Object.entries(before.clients).reverse());
+  assert.deepEqual(manifestScope(JSON.stringify(before), JSON.stringify(reordered, null, 4)).files,
+    [{ file: ACCEPTANCE, clients: [], reason: "formatting only" }]);
+  const after = manifest();
+  after.clients.codex.deferred = [{ version: "1.2.0", date: "2026-12-03", runs: [], reason: "Pending acceptance" }];
+  assert.deepEqual(manifestScope(before, after, [ACCEPTANCE, "scripts/ci/cursor/cursor-app-check.mjs"]).clients, ["codex", "cursor"]);
+});
+
+test("shared manifest fields select every client with a shared-change reason", () => {
+  for (const change of [
+    (value) => { value.node[24] = "24.23.0"; },
+    (value) => { value.runs[Object.keys(value.runs)[0]].head = "a".repeat(40); },
+    (value) => { value.gaps.push("shared coverage change"); },
+    (value) => { value.unknown = {}; },
+    (value) => { delete value.gaps; },
+  ]) {
+    const before = manifest(), after = manifest();
+    change(after);
+    for (const [base, head] of [[before, after], [after, before]]) {
+      assert.deepEqual(manifestScope(base, head).files, [{ file: ACCEPTANCE, clients: CLIENTS, reason: "shared fields changed" }]);
+    }
+  }
+});
+
+test("incompatible or invalid manifests and unreadable revisions fail closed with an invalid reason", () => {
+  const invalidDecision = [{ file: ACCEPTANCE, clients: CLIENTS, reason: "manifest invalid/unreadable (fail-closed)" }];
+  const changes = [
+    (value) => { value.schemaVersion = 2; },
+    (value) => { value.runs.newRun = {}; },
+    (value) => { delete value.node; },
+    (value) => { delete value.clients.codex; },
+    (value) => { value.clients.unknown = {}; },
+    (value) => { value.clients.codex = null; },
+    (value) => { value.clients.claude = []; },
+    (value) => { value.clients = []; },
+    (value) => { value.node = []; },
+    ...CLIENTS.flatMap((client) => [
+      (value) => { value.clients[client] = {}; },
+      (value) => { delete value.clients[client].accepted; },
+      (value) => { value.clients[client].unknown = {}; },
+    ]),
+    (value) => { value.clients.codex.accepted.version = "latest"; },
+    (value) => { value.clients.codex.accepted.acceptance = []; },
+  ];
+  for (const change of changes) {
+    const before = manifest(), after = manifest();
+    change(after);
+    assert.deepEqual(manifestScope(before, after).files, invalidDecision);
+    assert.deepEqual(manifestScope(after, before).files, invalidDecision);
+  }
+  for (const invalid of ["{", "", "null", "[]", "1", '"text"', "{}", "{\"schemaVersion\":1}"]) {
+    assert.deepEqual(manifestScope(invalid, manifest()).files, invalidDecision);
+    assert.deepEqual(manifestScope(manifest(), invalid).files, invalidDecision);
+  }
+  for (const missing of ["readBase", "readHead"]) {
+    const options = { changed: [ACCEPTANCE], files: Object.keys(FILES), read: () => "", workflow: WORKFLOW_TEXT,
+      readBase: () => JSON.stringify(manifest()), readHead: () => JSON.stringify(manifest()) };
+    options[missing] = () => { throw new Error("unreadable revision"); };
+    assert.deepEqual(selectClients(options).files, invalidDecision);
+    delete options[missing];
+    assert.deepEqual(selectClients(options).files, invalidDecision);
+  }
+});
+
+test("packaged Skill Markdown and scope, permission and gate scripts never select an empty matrix", () => {
+  const paths = [
+    "packages/ts/memorax-code-codex-adapter/skills/memorax-code/references/memorax-search.md",
+    "packages/ts/memorax-code-claude-adapter/skills/memorax-code/SKILL.md",
+    "scripts/ci/shared/native-scope.mjs",
+    "scripts/ci/shared/client-result.mjs",
+    "scripts/ci/shared/release-acceptance.mjs",
+    "scripts/ci/shared/native-auto-recheck.mjs",
+    "scripts/ci/codebuddy-workbuddy/codebuddy-permissions-check.mjs",
+    "scripts/ci/claude/claude-permissions-check.mjs",
+  ];
+  for (const file of paths) assert.ok(synthetic([file]).clients.length > 0, file);
+  assert.deepEqual(synthetic(["docs/configuration.md", "CONTRIBUTING.md", "README.zh.md"]).clients, []);
+});
+
+
+test("only the two locked CI dependency manifests bypass native matrices", () => {
+  for (const file of ["scripts/ci/package.json", "scripts/ci/package-lock.json"]) {
+    assert.deepEqual(synthetic([file]).files, [{ file, clients: [], reason: "CI test dependencies" }]);
+  }
+  for (const file of ["scripts/ci/package.json.backup", "scripts/ci/other.json", "scripts/ci/shared/package.json",
+    "scripts/ci/shared/package-lock.json", "package.json", "package-lock.json"]) {
+    assert.deepEqual(synthetic([file]).clients, CLIENTS, file);
+  }
+  assert.deepEqual(synthetic(["scripts/ci/package.json", "scripts/ci/claude/claude-check.sh"]).clients, ["claude"]);
 });
