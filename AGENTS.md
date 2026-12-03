@@ -100,8 +100,8 @@ contracts in the same change.
   metadata allow bounded step-local retries with warnings and summary entries.
   A confirmed S2 zero-step platform cancellation permits at most one authorized
   manual rerun; a second no-runner result is recorded, not retried again.
-  Automatic `workflow_run` rechecking is disabled. Never relax assertions or
-  convert cancellation into success. Keep the failure register during transition.
+  The automatic `workflow_run` recheck workflow has been removed. Never relax
+  assertions or convert cancellation into success.
   Administrator-enforcement exceptions require the documented maintainer
   procedure and confirmed restoration; they never apply to functional failures
   or unexplained timeouts.

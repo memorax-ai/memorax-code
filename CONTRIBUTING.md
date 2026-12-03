@@ -162,7 +162,6 @@ Current source and executable tests remain authoritative for behavior.
 | [Architecture](ARCHITECTURE.md) | Package and capability ownership, runtime flows, authority, dependencies, packaging boundaries, and test placement | A documented boundary changes; use its [maintenance criteria](ARCHITECTURE.md#9-maintaining-this-document) |
 | [Agent guide](AGENTS.md) | Mandatory agent constraints, runtime and data invariants, and Git permissions | An agent working rule or invariant changes |
 | [Contributor guide](CONTRIBUTING.md) | Shared developer entrypoint: source setup, isolation, running/debugging, verification profiles, harness onboarding, documentation routing, and PR workflow | A development or verification procedure changes |
-| [Native CI failure register](docs/native-ci-failure-register.md) and its machine-readable mirror, [registered-signatures.json](scripts/ci/shared/registered-signatures.json) | Native CI failure signatures with their first and later sightings, rechecks, and status; the mirror maps supported evidence signatures to their `open`, `observing #PR`, or `mitigated #PR` register entries for the manual read-only native diagnostic | A native CI cell fails, a registered signature recurs or is rechecked, or an entry's status changes; follow the [register rules](#native-ci-failure-register) and update the mirror in the same change |
 | [Security policy](SECURITY.md) | Vulnerability reporting, trust policy, and data-protection guarantees | A security or trust boundary changes; implementation maps link to this policy |
 | [Changelog](CHANGELOG.md) | Notable user-facing release changes | Recording a release or its pending notes; internal-only refactors and tests normally do not need an entry |
 | [Canonical shared Skill](packages/ts/memorax-code-codex-adapter/skills/memorax-code/SKILL.md) and its references | Product instructions consumed by coding clients | Agent-facing product behavior changes; preserve shared materialization and keep maintainer runbooks out of the Skill |
@@ -323,14 +322,10 @@ the union of the native matrices selected for its changed files.
 - `scripts/ci/shared/client-acceptance.json` compares the base and merged
   candidate JSON. Changes confined to `clients.<client>` select only those
   clients. Formatting or key order alone selects none. Changed shared fields
-  (`node`, `schemaVersion`, `runs`, or `gaps`), added/deleted unknown keys,
-  incompatible client sections, or unreadable JSON select every client.
-  With the current manifest, a single-client version adjustment or `deferred` change takes
-  the narrow route only when it changes `clients.<client>` alone. If the same
-  commit also changes shared `runs` or `gaps`, as historical
-  `client-acceptance-refresh` promotion commits do, it still selects all clients
-  by design. Broader use of the narrow route awaits retirement of the `runs`
-  history ledger in a later phase.
+  (`node` or `schemaVersion`), added/deleted unknown keys, incompatible client
+  sections, or unreadable JSON select every client and L1. Schema v2 embeds
+  verification provenance inside each baseline/accepted entry, so a single-client
+  version and provenance update selects only that client, with `platform=false`.
 - A client's CI file selects that client: `scripts/ci/<client>/`, and
   `scripts/fixtures/cursor-app/` for Cursor App. A test, under a `test/`
   directory or named `*.test.*`, selects no client by itself.
@@ -396,11 +391,8 @@ malformed selection, or a failed scope, which selects no client. Its summary
 reports each unselected client as `not selected: this pull request does not
 validate it`; not running a client's matrix is never reported as passing it.
 
-Automatic `workflow_run` rechecks are disabled. The retained
-[native auto recheck](.github/workflows/native-auto-recheck.yml) workflow accepts
-only manual `decide-only` requests with read-only permissions. It records a
-historical diagnostic decision, never reruns jobs. Use the
-[retry and emergency rules](#native-ci-retries-and-platform-emergencies) below.
+Automatic `workflow_run` rechecking and its manual diagnostic workflow have been
+removed. Use the [retry and emergency rules](#native-ci-retries-and-platform-emergencies).
 
 `PR acceptance` and each selected client's result job also run after a
 dependency fails; failed, cancelled, or skipped selected dependencies fail them.
@@ -428,8 +420,7 @@ and synchronizes one `compat` Issue per client/version. Its daily proposals
 remain advisory; only frozen three-OS evidence can produce a CLI
 [acceptance update](#updating-accepted-versions). It never commits that update.
 
-The four CLI reusable results, serial macOS result and targeted active-transition
-result verify the expected
+All L1/L2 result gates, including Cursor and WorkBuddy, verify the expected
 `acceptance-result.mjs` units against all report artifacts from this run. Reports
 must match candidate SHA and run ID. Current evidence must also match package
 SHA-256 and artifact name. Earlier-attempt reports for a superseded artifact
@@ -439,16 +430,10 @@ the highest valid attempt up to the current attempt wins; duplicate unit/attempt
 reports and newer failures fail closed. The matrix job must also succeed, so a
 crashed rerun without a report cannot inherit an older green result. Legitimate
 partial reruns retain reports from cells that did not rerun only when the
-producer artifact name and hash are unchanged. Cursor and WorkBuddy
-continue to use complete job listings and `client-result-<client>-attempt<N>`
-records for their desktop-specific contracts.
-
-The historical classification reader and `deferred` manifest entries remain
-available during transition; they do not excuse any failing PR/release cell or
-close a radar Issue. Preserve first-failure evidence and the
-[native CI failure register](docs/native-ci-failure-register.md). Historical
-`client-release-deferred` records still describe failed cells, never verified
-support or permission to promote that version.
+producer artifact name and hash are unchanged. WorkBuddy reports bind the
+verified bundled runtime to the frozen desktop release before aggregation;
+its version report retains the separate runtime version and download hashes.
+Preserve sanitized first-failure artifacts even when an authorized rerun passes.
 
 Protect `main` in GitHub branch protection by requiring `Tests`,
 `Documentation`, and `PR acceptance` from GitHub Actions, requiring branches to
@@ -459,29 +444,12 @@ unselected client's result job is skipped, so a required client result would
 either never report under its formal name or report a skip that validates
 nothing. When `main` moves, update
 an open pull request to rerun both workflows on the new merge result. This
-setting is managed separately from the workflows. The `Tests` check runs
-`scripts/ci/shared/workflow-scenarios.test.mjs`,
-`scripts/ci/shared/native-scope.test.mjs`,
-`scripts/ci/shared/client-acceptance.test.mjs`,
-`scripts/ci/shared/client-result.test.mjs`,
-`scripts/ci/shared/client-acceptance-refresh.test.mjs`, and
-`scripts/ci/shared/native-auto-recheck.test.mjs`. The first evaluates the
-expressions these workflows use for triggers, job conditions, the package job's
-pinned version lookups, radar boundaries, check names, and concurrency groups in each
-event, manual selection, and client selection, and runs each result script,
-including `PR acceptance`, against failed, cancelled, and skipped dependencies
-and partial selections. The second checks the selection rules, the command on a
-merge commit, and this repository's own files. The third validates the client
-acceptance manifest and, without network access, its fail-closed reader. The
-fourth classifies the job listings of recorded monitor and pull request runs
-with their matrices and checks each client's cell names against the workflow.
-The fifth decides the acceptance refresh from the trimmed artifacts of a
-recorded monitor run and checks that pull requests read the proposed manifest.
-The sixth decides the native auto recheck from the job listing and failed-cell
-evidence of a recorded pull request run, checks the registered signatures
-against the register, and checks the recheck workflow's triggers, permissions,
-and absence of automatic triggers or write permissions. All six are source contracts, not a complete model
-of GitHub Actions execution.
+setting is managed separately from the workflows. `Tests` runs workflow,
+scope, manifest/refresh, unified result, execution-attempt, L2 and compatibility
+radar contracts. These exercise actual selected/skipped gates, malformed or
+missing reports, retained/rebuilt-producer partial reruns and strict promotion
+provenance. They complement runner verification rather than model all of GitHub
+Actions execution.
 
 ### Package-only Dispatch
 
@@ -770,18 +738,18 @@ and profile. Matching baseline/accepted Ubuntu Node 24 probes merge into
 `baseline+accepted`; the distinct Node 20/22 release baseline always remains.
 The native `.tgz` artifact remains identical across every consuming cell.
 Cursor's `accepted MANIFEST --mode pr|release` and WorkBuddy's `accepted --mode
-pr|release` plan their reduced blocking matrices. Explicit
-`cursor-desktop-diagnostic` selects three OSes with full Cursor suites.
+pr|release` plan their reduced blocking matrices. Cursor desktop GUI automation
+is retired; pre-release macOS/Windows coverage uses the manual checklist below.
 
-Every entry records its version and acceptance: the runs that passed it, with
-failed cells, rechecks, and warnings kept on record. npm clients record the
-package, registry, `dist.integrity`, and `dist.shasum`. Cursor App records the
-release commit and, per platform, the download URL, SHA-256 with its source,
-and size. WorkBuddy records each platform's desktop package (version, URL, and
-SHA-256) separately from its bundled runtime version. A client's `deferred` list
-names versions held back after a failed acceptance. `runs` gives each cited
-run's event, pull request, head commit, date, and rerun scope, and `gaps` lists
-what the records do not establish.
+Schema v2 keeps only `schemaVersion`, `node` and `clients`. Each baseline and
+accepted entry has minimal `provenance`: a 40-hex `candidateSha`, the exact
+verified runner `platforms`, and `reportSource` (`run:<runId>/<attempt>`).
+These describe the source evidence, not a claim that the current PR ran those
+platforms. npm entries retain package, registry, `dist.integrity` and
+`dist.shasum`. Cursor retains only the Linux `linux-x64` release commit, official
+URL, SHA-256/source and size. WorkBuddy records each platform's desktop package
+separately from its bundled runtime version, with platform-specific provenance.
+Invalid provenance or legacy ledger/deferral fields are rejected.
 
 The manifest's `node` section pins the exact Node.js release of each major the
 native matrices run (`24`, `22`, and `20`), and every run builds its matrices
@@ -808,7 +776,7 @@ invalid manifest, a failed registry lookup, or an integrity mismatch fails the
 run; nothing falls back to a latest lookup or another version.
 
 Manifest routing is field-aware: client-only changes select their clients,
-while shared `node`, `runs` or `gaps` changes select all clients. Reader, gate and
+while shared Node/schema changes select all clients and L1. Reader, gate and
 shared probe changes fail closed; ordinary documentation does not run native
 matrices.
 
@@ -839,9 +807,10 @@ Only qualified candidates appear in `client-acceptance.proposed.json` and
 `client-acceptance.diff`. Review the cited source and apply the diff in a PR;
 nothing is auto-committed. Validate with
 `node --test scripts/ci/shared/client-acceptance.test.mjs` and
-`node scripts/ci/shared/client-acceptance.mjs npm-matrix <client>`. Keep failure
-and deferred-version evidence. The current `runs` ledger is retained, so a
-promotion updating it still selects all clients.
+`node scripts/ci/shared/client-acceptance.mjs npm-matrix <client>`. A qualified
+candidate writes its exact SHA, three verified platforms and run/attempt source
+onto the accepted entry. Failure evidence stays in artifacts and `compat` Issues;
+a single-client promotion now selects only that client.
 
 The same weekly update refreshes the `node` section. `24` and `22` follow the
 releases preinstalled in the runner images, which setup-node reports as
@@ -996,29 +965,38 @@ was not rerun.
 Only read-only acquisition steps retry (at most twice), with warnings and summary
 entries. Setup, native turns and writeback are never retried.
 
-### Release-day Isolated Desktop Checklist
+<a id="release-day-isolated-desktop-checklist"></a>
 
-Reserve about 15 minutes after acquiring the frozen accepted Cursor Apps and
-candidate tarball. Run the checklist on local macOS and a separate Windows
-machine, using the same candidate SHA, tarball hash and accepted version as the
-release record. Do not combine evidence from another build or date.
+### Pre-Release 15-Minute Isolated Manual Desktop Checklist
 
-1. Create disposable HOME, client/user-data directories, MemoraX state and npm
-   prefix/cache. Use synthetic credentials and the existing local Cursor Agent
-   and Memory fixtures; do not use a signed-in profile, live providers or the
-   real OS credential store. Check downloaded source, hash and signature first.
-2. Install that tarball, run setup, open the isolated App and confirm native
-   Hook discovery. Complete one synthetic turn; verify matching native SQLite
-   session/turn identity, workspace scope, one Add and no automatic Search.
-3. Start a pending Shell action, confirm cancellation after native work began,
-   recover in the same conversation and stop the App/Backend. Confirm only the
-   recovery turn added memory in that slice and no cancelled late Add arrived.
-4. In another isolated run, invoke the installed Skill through Cursor's native
-   tools for Search and Add. Verify the local receiver, not UI echo formatting.
-5. Confirm owned processes and listening ports are gone; remove only the fixture.
-   Attach sanitized OS/Node/App versions, candidate/hash, pass/fail checklist and
-   cleanup status to the release PR. Missing or failed items remain unresolved;
-   the automated Linux probe does not replace them.
+Reserve about 15 minutes per OS after acquiring the candidate tarball and official
+Cursor/WorkBuddy distributions. Run on local macOS and a separate Windows machine
+against the same release candidate SHA and tarball hash. Record each exact client
+version, source URL, distribution hash and signature result; Cursor's manifest
+pins Linux only, so desktop downloads must be verified and recorded separately.
+Do not combine results from another build or date. The weekly WorkBuddy macOS
+static check establishes signed package structure, not runtime or GUI behavior.
+
+| Time | Check on both macOS and Windows | Required evidence |
+| --- | --- | --- |
+| 0–3 min | Create disposable `HOME`, `MEMORAX_CODE_HOME`, npm prefix/cache and workspace; set Windows `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, `TEMP` and `TMP` inside the fixture. Give Cursor a separate `--user-data-dir` and extensions directory, and WorkBuddy a separate runtime home/config. Verify official download hashes and platform signatures, then install the candidate and run client setup. | Exact candidate/client identities, successful setup and native Hook/Skill discovery; no changes to a real profile. |
+| 3–6 min | Complete one synthetic turn per client. Inspect the local receiver and matching native SQLite/session records, not Hook text or UI echo, for content authority, client/session/turn identity, workspace scope and redaction. | Exactly the expected completed Add, no synthetic credential leakage and no automatic Search. |
+| 6–9 min | Prove a turn began, cancel it, observe cancellation, then complete a recovery turn in the same session. | Only the recovery Add in this slice, with matching turn identity; no cancelled-turn Add, including after cleanup. |
+| 9–12 min | Invoke the installed Skill through each client's native tools to perform explicit Search and Add. | Native tool execution of `memorax-cli` and matching receiver receipts, not a harness-direct call. |
+| 12–15 min | Stop/uninstall the product, close fixture-owned foreground clients and inspect owned processes/listening ports. | Zero lingering Backend/listeners and fixture processes, preserved configuration where expected; remove only the disposable fixture after cleanup is confirmed. |
+
+Use synthetic accounts and local model/Memory fixtures. Any check needing a live
+provider or account requires explicit opt-in and an isolated verification account;
+never reuse a signed-in personal profile or the real credential store. Product
+shutdown owns Backend/adapter state, not termination of a user's foreground CLI;
+the fixture owner closes its own processes.
+
+Paste this redacted summary into the release PR **before publishing**, with one
+row per OS/client and links to sanitized evidence. Missing, cancelled or failed
+items remain unresolved; Linux automation does not replace this checklist.
+
+| OS / Node / client version | Candidate SHA / tarball SHA-256 | Setup + Hook load | Native writeback + redaction | Cancel + same-session recovery | Native Skill Search/Add | Cleanup | Evidence / unresolved items |
+| --- | --- | --- | --- | --- | --- | --- | --- |
 
 ### Verification Profiles
 
@@ -1249,42 +1227,9 @@ earlier failure as fixed. To keep evidence from a local run, set
 
 ### Native CI Failure Register
 
-The [native CI failure register](docs/native-ci-failure-register.md) lists the
-failure signatures of the native client functional workflow with their first
-sighting, later sightings, rechecks, and status. It names runs, attempts, jobs,
-and artifacts only. Maintain it in rounds:
-
-- Work on one issue per round. A new signature that appears during a round is
-  registered, not fixed, in that round.
-- Save the evidence before classifying a failure. The same signature does not
-  mean the same root cause: record "same signature recurred" or "not reproduced
-  this run", not a cause.
-- Follow the [retry rules](#native-ci-retries-and-platform-emergencies). A
-  historical registered signature does not authorize a functional rerun.
-  Keep first-failure evidence even if an authorized rerun passes.
-- Do not relax assertions, add sleeps, or extend timeouts to make a failure
-  pass.
-- A skipped, todo, or cancelled result is not a pass.
-- Do not merge while `PR acceptance` fails: return the pull request to Draft
-  and keep its evidence. Only a confirmed platform outage may use the bounded
-  [single-maintainer emergency procedure](#native-ci-retries-and-platform-emergencies).
-- Compare a failing `latest` or WorkBuddy `fallback` cell with the register
-  first. When its signature is already registered, add the failure to that
-  entry's later sightings with the cell's channel and version, and defer the
-  version only for a `client-release` signature. A sighting of a `cleanup`,
-  `environment`, `functional`, or `product` signature is registered, not
-  deferred.
-- When the signature of a failing `latest` or `fallback` cell is not
-  registered, record it as a new `client-release` signature and hold that
-  version back through the manifest's `deferred` list, as described in
-  [Updating Accepted Versions](#updating-accepted-versions).
-- A `latest` version that equals the `accepted` version is never deferred,
-  whether or not its signature is registered: handle its failure as a failure
-  of the `accepted` version, not as a `client-release` signature.
-- Close a signature only under the closing rule in the register's
-  [Status](docs/native-ci-failure-register.md#columns) column: 10 counted runs
-  of its cell after its last sighting. A closed signature that recurs reopens
-  as `open` instead of being registered again.
+The [historical register](docs/archive/native-ci-failure-register.md) preserves
+past observations. It is archived, not an active gate or maintenance ledger.
+Current failures use first-failure artifacts and deduplicated `compat` Issues.
 
 ### Native CI Retries and Platform Emergencies
 
@@ -1293,8 +1238,8 @@ failure and diagnose it; no setup, writeback or whole-session retries are allowe
 Only downloads and read-only metadata queries may use bounded step-local
 backoff. Each retry must emit `::warning::` and a step-summary entry identifying
 the operation and retry count. A retry never changes a functional failure into
-success. Automatic `workflow_run` rechecking is disabled; manual `decide-only`
-is a read-only transition tool until its later retirement.
+success. The automatic `workflow_run` recheck workflow and its manual diagnostic
+entrypoint have been removed.
 
 A confirmed S2 zero-step platform cancellation permits at most one authorized
 manual rerun. If the second attempt still obtains no runner, record both run/attempt IDs for
@@ -2207,9 +2152,8 @@ successful native jobs on each target platform.
 
 PR and release test the official **Cursor Desktop App**, not Cursor CLI, in
 one pinned accepted Ubuntu/Node 24 Linux/Xvfb short probe. Weekly radar runs the
-latest Linux full suite. Explicit `cursor-desktop-diagnostic` keeps three-OS
-accepted full checks; release publishing additionally requires the isolated
-macOS/Windows checklist above.
+latest Linux full suite. macOS/Windows GUI drivers are retired; release publishing
+requires the isolated manual desktop checklist above.
 
 The package job freezes pinned releases; the radar resolves latest once.
 All cells consume that inventory and the same candidate tarball. Linux still
@@ -2219,17 +2163,9 @@ source, signature, hash, Chromium sandbox or native SQLite authority checks.
 
 #### Functional Coverage
 
-Full desktop diagnostic cells first run `scripts/ci/cursor/cursor-lifecycle-check.mjs TARBALL REPORT_DIR` in
-an isolated npm prefix and client/Backend home. It covers fresh/repeated setup,
-uninstall/reinstall, saved account/configuration retention, candidate forced
-replacement, rejected download, replacement failure and retry. The offline
-legacy fixture owns the pre-Cursor registration boundary. Four real-PTY
-setup interruptions cover `after-config-write`, `before-backend-start`,
-`after-backend-start` and `saved-account-key-cancel`. A test-only child gate and
-the existing Backend lock control these boundaries; recovery requires no account
-input, complete installation and a saved-account Search. This does not simulate
-power loss or start the App. macOS and Windows also run the installed-package
-smoke; its synthetic Hook/database fixtures are not native App evidence.
+L1 owns client-independent lifecycle and PTY interruption coverage, including the
+installed `cursor-npm-package-smoke.mjs` deployment checks. L0 owns adapter/Hook
+and SQLite contracts. These synthetic checks are not native App evidence.
 
 The App uses Cursor's built-in smoke driver for synthetic login and real composer
 UI input, with `--smoke-test-use-real-agent-http` pointing to the local Agent
@@ -2276,37 +2212,17 @@ Linux baseline hashes are recorded reproducibility pins, not publisher-signed
 attestations. Latest Linux releases require the official download API and apt
 metadata to agree; the pinned apt key authenticates `InRelease`, package indexes
 and SHA-256. An accepted Linux release keeps the apt SHA-256 and size recorded at
-its acceptance; a pull request does not repeat the apt lookup. macOS verifies
-the mounted App's deep Apple-anchored signature,
-publisher, bundle ID, Gatekeeper result, architecture, sealed version and
-`realCommit`, then repeats validation on the private copy and detaches before
-launch. Windows verifies the official installer and installed executable's
-Authenticode, publisher, architecture, version and release commit, waiting for
-the installer process tree. Observed desktop hashes do not replace signatures;
-explicit desktop diagnostic runs also require each pinned macOS and Windows
-download to match the SHA-256 and size recorded in the manifest.
+its acceptance; a pull request does not repeat the apt lookup.
 
 Linux runs non-root under Xvfb in a network-disabled Docker container with
 Chromium sandboxing, dropped capabilities, no-new-privileges and the pinned
-seccomp profile. macOS and Windows require fresh GitHub-hosted runners, retain
-Chromium's default sandbox and isolate client homes, App data, shell environment
-and Backend state. All use synthetic credentials, in-memory App secret storage
-and local Agent/Memory fixtures. These macOS/Windows settings verify configured
-routes, not OS-enforced isolation of all traffic or credential stores.
-
-Native Shell commands require their matching Run approval. On macOS the Skill
-commands request network access to the local fixture, and the worker finish
-command requests full command permissions; these are not loopback-only sandbox
-policies. Cleanup targets only owned live processes. Windows first requests
-native quit, then falls back only for the held live App child. Windows process
-audits share a 60-second budget, with at most 30 seconds per query and one retry
-for a query timeout. Every successful snapshot still checks all returned
-processes; only a complete snapshot without owned processes passes. Other query
-errors and exhausted budgets fail. Unconfirmed cleanup fails and retains
-isolated state for runner teardown. App restart checks distinguish the closed
-former child from the new live child without requiring different PIDs. macOS
-descendant audits correlate observed PIDs with process start times and retire
-observations after a clear audit; indistinguishable start times remain fail-closed.
+seccomp profile. It uses synthetic credentials, in-memory App secret storage,
+isolated homes and local Agent/Memory fixtures. Native Shell commands require
+their matching Run approval. Cleanup targets only owned live processes and
+requires zero residual descendants; unconfirmed cleanup fails. App restart
+checks distinguish the closed former child from the new live child without
+requiring different PIDs. Container teardown removes owned resources only after
+exporting sanitized native evidence.
 
 #### Reproduction and Reports
 
@@ -2314,7 +2230,7 @@ After validating an installable candidate, use Node 24 and a local Linux-contain
 Docker daemon:
 
 ```bash
-node --test scripts/ci/cursor/cursor-app-*.test.mjs scripts/ci/cursor/cursor-lifecycle*.test.mjs
+node --test scripts/ci/cursor/cursor-app-*.test.mjs
 memorax_candidate_tarball="$(node -p "require('./dist/npm/main-pack.json')[0].filename")"
 node scripts/ci/cursor/cursor-app-container-check.mjs \
   "dist/npm/tarballs/$memorax_candidate_tarball" \
@@ -2332,8 +2248,8 @@ profile or use `--profile full` to reproduce the complete suite.
 The metadata-only `resolve`
 command does not verify Linux apt metadata and is not CI acceptance evidence.
 
-Native `report.json` files and requested unified acceptance reports are uploaded;
-lifecycle reports are uploaded only when the lifecycle suite runs. Diagnostic helpers
+Native `report.json` files and unified acceptance reports are uploaded on success
+and failure. Diagnostic helpers
 allow only fixed error/status enums, bounded counts and marker booleans; raw
 App/installer logs, command output, transcripts, database files, Hook traces,
 credentials, PIDs and private paths are excluded. Diagnostics never replace the
@@ -2351,26 +2267,11 @@ counts, first and last driver probes, fixed evaluation outcomes, slow probes, an
 relative times. Driver readiness keeps one evaluation in flight. An evaluation
 that takes 5 seconds or more is recorded as slow when this is first observed, and
 a pending one is still awaited. A wait that stays pending fails at a strict
-window that starts after CDP connection, 90 seconds on Windows and 30 seconds
-elsewhere; App exit and other existing errors still fail it earlier. A result
+30-second window that starts after CDP connection; App exit and other existing errors still fail it earlier. A result
 observed at or after that deadline never counts and leaves the report unchanged.
 A probe still pending at the deadline shows only that its evaluation did not
 complete within the window. Page selection stays unchanged; URLs, page titles
 and evaluation error text are excluded.
-
-Windows process-query diagnostics retain the first failed query and the last
-query, live bounded output counts, observed process lifecycle events, termination
-requests, and fixed PowerShell/CIM/JSON phase markers with relative times.
-Unavailable counts and times remain null instead of appearing as observed zeroes.
-No raw process rows or command output are included. Query deadlines, retry limits
-and complete-snapshot ownership checks remain unchanged.
-
-Windows installer reports retain the observed artifact hash and size, fixed
-PowerShell invocation and process-tree-wait markers, bounded output counts,
-and classified observations from the private installer log. The installer still
-uses the same 300-second deadline and waits for its process tree. A missing
-wait-completion marker leaves root and descendant exit unconfirmed; it does
-not establish which process stalled. Raw installer logs stay on the runner.
 
 Skill Hook checks read initial, fresh, dynamic, user-message and completed Exec
 contexts from the current native run and its referenced, completed same-session
@@ -2387,16 +2288,14 @@ agree. Failures retain the first rejected parent request for Hook and Backend
 diagnostics, plus a fixed rejection reason and bounded per-source presence and
 marker counts. Delegation prompts, invocations and capabilities stay private.
 
-Every platform waits for native user Hook configuration to load for the current
+The Linux driver waits for native user Hook configuration to load for the current
 App launch before opening a new session, then requires a successful marker-owned
 `sessionStart` for that session before its first submission. These bounded
 checks diagnose missing startup prerequisites; they do not make Cursor
 configuration reload and prompt submission atomic, and a check that waits does
-not exercise a session created before configuration finishes loading. Linux and
-macOS reports retain bounded relative Hook timing, including the first Repo
-Memory submission attempt, and Windows reports retain process-audit summaries,
-on success and failure, so passing cells can serve as controls. Windows polls
-the Hooks logs only during the two waits, not during turns. Native requests and
+not exercise a session created before configuration finishes loading. Linux
+reports retain bounded relative Hook timing, including the first Repo Memory
+submission attempt, on success and failure. Native requests and
 Backend registration remain independently observed; the fixture never supplies
 a missing Turn start.
 
@@ -2407,7 +2306,7 @@ filter counts and fixed response fields for the explicit session, including
 failures before any model request. Session IDs and raw Hook content are excluded;
 failed or late diagnostic reads do not replace the first native failure.
 
-Every platform also records `hookTimeline` on success and failure, so a failing
+The driver also records `hookTimeline` on success and failure, so a failing
 cell can be compared with its baseline. Before state cleanup, one bounded read of
 the Hooks logs keeps, relative to each launch, configuration states,
 `sessionStart` and `beforeSubmitPrompt` requests, session creation and submission

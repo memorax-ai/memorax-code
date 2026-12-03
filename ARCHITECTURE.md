@@ -1757,20 +1757,29 @@ Placement rules:
   Rebuilding the producer supersedes earlier artifacts: their reports cannot
   supply missing current evidence. Foreign run/SHA identity and current-attempt
   package mismatches still fail; newer failures never fall back to older successes.
-  Native wrappers and the compatibility radar also emit this contract; radar
+  Cursor and WorkBuddy result gates also require these reports and matrix
+  success. WorkBuddy binds a runtime report to the verified desktop release
+  through `workbuddy-acceptance.mjs`; runtime and distribution checks remain
+  mandatory. Native wrappers and the compatibility radar emit this contract; radar
   metadata identifies main versus published plugin source and optional worker
   coverage. Promotion requires one exact attempt, not a partial-rerun mixture.
 - `native-scope.mjs` retains six client outputs and adds independent L1 routing
   for shared core, lifecycle, deployment/Hook/layout paths and unknown files.
   `platform-result` feeds the stable PR/release gates; it is not a new required
-  status check. `native-auto-recheck.yml` is manual read-only diagnosis only;
-  operational retry and emergency rules belong in CONTRIBUTING.
+  status check. Automatic rechecking and its manual diagnostic workflow have
+  been removed; operational retry and emergency rules belong in CONTRIBUTING.
 - `scripts/ci/shared/isolated-process-support.mjs` and `npm-download.mjs` own
   shared isolation, process-group cleanup and bounded HTTP retry observation.
   L1 keeps compatibility re-exports; native installers do not import L1 code.
   `native-profile.mjs` validates full/probe arguments; `native-install-runner.mjs`
   owns isolated installation and report supervision. Client-specific suites
   remain the authority for native completion, cancellation and Skill execution.
+- `client-acceptance.json` is Schema v2: exact Node pins and six client sections,
+  with baseline/accepted entries containing minimal `provenance` (candidate SHA,
+  verified runner platforms, report source). There is no run-history ledger,
+  gaps list or deferral state machine. Client-only version/provenance changes
+  route to that client; shared or invalid manifest changes fail closed. Promotion
+  writes provenance on the accepted entry, never a shared historical ledger.
 - CLI wrappers default to full for local diagnostics. PR/release accepted cells
   use three-OS probes; baseline uses Ubuntu probes, with effective minimum Node
   also required at release. Deduplication includes version, npm package, registry,
@@ -1826,7 +1835,9 @@ Placement rules:
   package migration fixtures retain the 0.1.17/0.1.18 disk-format contracts;
   full client diagnostics retain candidate reinstall and failure recovery.
 - Cursor blocking acceptance is one accepted Linux/Xvfb short probe; weekly
-  Linux full checks retain the mock protocol and native-storage drift signal.
+  Linux full checks retain `cursor-app-mock-server.mjs`, `cursor-app-protocol.mjs`
+  and the native-storage drift signal. The macOS/Windows GUI drivers and duplicate
+  Cursor PTY lifecycle suites are retired; L1 retains `cursor-npm-package-smoke.mjs`.
   WorkBuddy blocking acceptance uses Linux/Windows bundled runtimes, never a
   standalone CodeBuddy substitute. Weekly macOS checks inspect signed archive
   structure without launching runtime or GUI. Desktop manual release evidence
@@ -1839,7 +1850,9 @@ Placement rules:
   deterministic job names and complete listings of every run attempt. Only a
   successful latest execution can establish recovery; a missing report from a
   cancelled rerun cannot inherit an older green artifact.
-  Only its serialized executor job has Issue-write permission.
+  Only its serialized executor job has Issue-write permission. The historical
+  failure register is archived; signatures and ten-run closing counters no longer
+  participate in acceptance. Sanitized first-failure artifacts remain required.
   `client-acceptance-refresh.mjs` separates advisory two-OS proposals from
   validated three-OS main candidates with successful CI contracts and L1.
   Published evidence or mixed provenance cannot promote the main manifest.
