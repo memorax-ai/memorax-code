@@ -23,6 +23,34 @@ test("partial reruns combine three earlier successes with the retried fourth uni
   assert.equal(result.ok, true);
   assert.deepEqual(result.rows.map((row) => row.attempt), [1, 1, 1, 2]);
 });
+test("rebuilt producers ignore superseded artifacts only when current units have replacement evidence", () => {
+  const units = [unit, { ...unit, os: "ubuntu-24.04" }];
+  const manifest = { ...expected(), attempt: 2, packageArtifactName: "candidate-attempt2", packageSha256: "c".repeat(64), units };
+  const historical = units.map((value) => ({ ...passed(), ...value }));
+  const current = units.map((value) => ({ ...passed(), ...value, attempt: 2,
+    packageArtifactName: manifest.packageArtifactName, packageSha256: manifest.packageSha256 }));
+  const result = verifyResults(manifest, [...historical, ...current]);
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.rows.map((row) => row.attempt), [2, 2]);
+  const missing = verifyResults(manifest, [...historical, current[0]]);
+  assert.equal(missing.ok, false);
+  assert.equal(missing.rows[1].reason, "MISSING_REPORT");
+});
+test("same-attempt package mismatches cannot be dismissed as superseded artifacts", () => {
+  for (const patch of [{ packageSha256: "c".repeat(64) }, { packageArtifactName: "candidate-other" }]) {
+    const result = verifyResults({ ...expected(), attempt: 2 }, [passed(), { ...passed(), attempt: 2, ...patch }]);
+    assert.equal(result.ok, false);
+    assert.equal(result.rows[0].reason, "IDENTITY_MISMATCH");
+  }
+});
+test("superseded artifacts never excuse foreign run identities, invalid attempts or duplicate evidence", () => {
+  const manifest = { ...expected(), attempt: 2, packageArtifactName: "candidate-attempt2" };
+  const current = { ...passed(), attempt: 2, packageArtifactName: manifest.packageArtifactName };
+  for (const patch of [{ runId: "124" }, { candidateSha: "c".repeat(40) }, { attempt: 0 }, { attempt: 3 }]) {
+    assert.equal(verifyResults(manifest, [{ ...passed(), ...patch }, current]).ok, false);
+  }
+  assert.equal(verifyResults(manifest, [passed(), passed(), current]).rows[0].reason, "DUPLICATE_REPORT");
+});
 test("a newer failed, unfinished or unclean report never falls back to an older success", () => {
   for (const latest of [{ status: "failed", firstFailure: failure }, { status: "not_run", firstFailure: failure }, { cleanupConfirmed: false }]) {
     const result = verifyResults({ ...expected(), attempt: 2 }, [{ ...passed(), attempt: 2, ...latest }, passed()]);
@@ -44,8 +72,8 @@ test("a future attempt and a foreign older candidate invalidate the evidence", (
   const future = verifyResults(expected(), [passed(), { ...passed(), attempt: 2 }]);
   assert.equal(future.ok, false);
   assert.equal(future.rows[0].reason, "ATTEMPT_OUT_OF_RANGE");
-  for (const field of ["candidateSha", "packageSha256", "packageArtifactName", "runId"]) {
-    const old = { ...passed(), [field]: { candidateSha: "c".repeat(40), packageSha256: "d".repeat(64), packageArtifactName: "other", runId: "124" }[field] };
+  for (const field of ["candidateSha", "packageSha256", "runId"]) {
+    const old = { ...passed(), [field]: { candidateSha: "c".repeat(40), packageSha256: "d".repeat(64), runId: "124" }[field] };
     const result = verifyResults({ ...expected(), attempt: 2 }, [old, { ...passed(), attempt: 2 }]);
     assert.equal(result.ok, false);
     assert.equal(result.rows[0].reason, "IDENTITY_MISMATCH");

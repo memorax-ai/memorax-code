@@ -36,12 +36,37 @@ export async function provisionOpenCode(context, env, { platform = process.platf
   return paths.join(context.prefix, platform === "win32" ? "node_modules/opencode-ai/bin/opencode.exe" : "bin/opencode");
 }
 
+export async function confirmSuiteCleanup(receipts, startedSuites) {
+  for (const name of startedSuites) {
+    try {
+      if (JSON.parse(await readFile(join(receipts, `${name}.json`), "utf8")).cleanupConfirmed !== true) return false;
+    } catch { return false; }
+  }
+  return true;
+}
+
 export async function runInstall(client, args) {
+  const options = parseNativeProfile(args);
+  const reportPath = options.reportPath ?? (options.profile === "probe"
+    ? join(process.env.RUNNER_TEMP ?? tmpdir(), "native-acceptance", `${client}.json`) : undefined);
+  const target = options.positional[2] === "workbuddy" ? "workbuddy" : client;
+  const started = Date.now();
+  if (reportPath) writeNativeReport(reportPath, { target, profile: options.profile, expectedVersion: options.positional[1],
+    firstFailure: { stage: "initialization", code: "NATIVE_NOT_COMPLETED", message: "Check did not run." }, durationMs: 0 }, process.env);
+  try { return await install(client, { ...options, reportPath }); }
+  catch (error) {
+    if (reportPath) writeNativeReport(reportPath, { target, profile: options.profile, expectedVersion: options.positional[1],
+      firstFailure: { stage: "initialization", code: /^[A-Z][A-Z0-9_]{0,95}$/.test(error.code ?? "") ? error.code : "NATIVE_INITIALIZATION_FAILED",
+        message: "Check failed." }, durationMs: Date.now() - started }, process.env);
+    throw error;
+  }
+}
+async function install(client, options) {
   requireCheck(Object.hasOwn(NPM_CLIENTS, client), "NATIVE_CLIENT_INVALID");
-  const options = parseNativeProfile(args), { profile, includeRepoMemory, reportPath } = options;
-  const [directory, version, previous = client === "codex" ? "0.1.17" : "0.1.18", bundled, bundledCommand] = options.positional;
-  requireCheck([2, 3, 5].includes(options.positional.length) && /^\d+\.\d+\.\d+$/.test(version ?? "")
-    && /^\d+\.\d+\.\d+$/.test(previous) && (options.positional.length !== 5 || (client === "codebuddy" && bundled === "workbuddy")), "NATIVE_ARGUMENTS_INVALID");
+  const { profile, includeRepoMemory, reportPath } = options;
+  const [directory, version, bundled, bundledCommand] = options.positional;
+  requireCheck([2, 4].includes(options.positional.length) && /^\d+\.\d+\.\d+$/.test(version ?? "")
+    && (options.positional.length !== 4 || (client === "codebuddy" && bundled === "workbuddy")), "NATIVE_ARGUMENTS_INVALID");
   const target = bundled === "workbuddy" ? "workbuddy" : client;
   const files = (await readdir(directory)).filter((file) => /^memorax-memorax-code-.+\.tgz$/.test(file));
   requireCheck(files.length === 1, "NATIVE_TARBALL_NOT_UNIQUE");
@@ -60,7 +85,8 @@ export async function runInstall(client, args) {
     try { action(process.env.MEMORAX_CI_EVIDENCE_DIR); } catch { evidence.issue("LEDGER_WRITE_FAILED"); }
   };
   ledger((directory) => { planLedger(directory, planned); phaseLedger(directory, "setup"); });
-  const checks = []; let stage = "install", firstFailure = null, actualVersion = null, cleanupConfirmed = false;
+  const checks = [], startedSuites = new Set();
+  let stage = "install", firstFailure = null, actualVersion = null, cleanupConfirmed = false;
   const env = context.env;
   env.GITHUB_ACTIONS = process.env.GITHUB_ACTIONS ?? "false";
   env.MEMORAX_NATIVE_PROFILE = profile;
@@ -80,10 +106,11 @@ export async function runInstall(client, args) {
   }
   try {
     if (profile === "full") {
+      for (const name of planned) startedSuites.add(name);
       const folder = client === "codebuddy" ? "codebuddy-workbuddy" : client;
       const wrapper = join(repository, `scripts/ci/${folder}/${client}-install-check.${process.platform === "win32" ? "ps1" : "sh"}`);
       const parameters = process.platform === "win32" ? ["-NoProfile", "-File", wrapper, "-TarballDirectory", resolve(directory),
-        `-${{ codex: "Codex", claude: "Claude", opencode: "OpenCode", codebuddy: "CodeBuddy" }[client]}Version`, version, "-PreviousVersion", previous,
+        `-${{ codex: "Codex", claude: "Claude", opencode: "OpenCode", codebuddy: "CodeBuddy" }[client]}Version`, version,
         ...(target === "workbuddy" ? ["-Client", "workbuddy", "-WorkBuddyCommand", resolve(bundledCommand)] : [])]
         : [wrapper, ...options.positional.map((value, index) => index === 0 ? resolve(value) : value)];
       await checked("full_suites", () => context.run(process.platform === "win32" ? join(process.env.ProgramFiles ?? "C:\\Program Files", "PowerShell/7/pwsh.exe") : "/bin/bash", parameters,
@@ -110,6 +137,7 @@ export async function runInstall(client, args) {
         const params = [join(repository, suite.path), context.packageRoot, command, ...(suite.version ? [version] : []), ...(suite.client ? [target] : []),
           ...(suite.background ? [] : ["--profile", "probe", ...(includeRepoMemory && suite.name === `${target}-native-check` ? ["--include-repo-memory"] : [])])];
         ledger((directory) => { phaseLedger(directory, "suites"); appendLedger(directory, "start", suite.name); });
+        startedSuites.add(suite.name);
         const result = await context.run(process.execPath, params, { env: suiteEnv, timeoutMs: 12 * 60_000, allowFailure: true });
         // Forward only the fixed, content-free cleanup warning, never raw native output.
         for (const line of result.stderr.split(/\r?\n/)) {
@@ -135,10 +163,10 @@ export async function runInstall(client, args) {
     ledger((directory) => phaseLedger(directory, "cleanup"));
     // A crashed or interrupted native suite has no proof of its own listener
     // cleanup, even if the outer process group subsequently disappears.
-    for (const suite of nativeSuites(target, options)) {
-      try { if (JSON.parse(await readFile(join(receipts, `${suite.name}.json`), "utf8")).cleanupConfirmed !== true) errors.push("suite_cleanup"); }
-      catch { errors.push("suite_cleanup_missing"); }
-    }
+    // A later suite that was never spawned owns no processes. A functional
+    // failure in an earlier suite may continue the serial plan only when every
+    // suite actually started has independently confirmed its cleanup.
+    if (!await confirmSuiteCleanup(receipts, startedSuites)) errors.push("suite_cleanup_unconfirmed");
     for (const child of context.children) try { await terminate(child); } catch { errors.push("process"); }
     try { await assertNoOwnedProcesses(context); } catch { errors.push("process_scan"); }
     for (const port of context.ports) try { await assertPortFree(port); } catch { errors.push("port"); }

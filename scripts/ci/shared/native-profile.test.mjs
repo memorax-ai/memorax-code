@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import test from "node:test";
-import { posix, win32 } from "node:path";
+import { join, posix, win32 } from "node:path";
 import { parseNativeProfile, removeNativeFixture, assertReferenceContent, nativeToolJson } from "./native-profile.mjs";
-import { nativeSuites, provisionOpenCode } from "./native-install-runner.mjs";
+import { confirmSuiteCleanup, nativeSuites, provisionOpenCode } from "./native-install-runner.mjs";
 import { nativeReport } from "./native-acceptance-report.mjs";
 
 test("profiles default to full, strip optional inputs and reject unknown or ambiguous choices before installing", () => {
@@ -88,4 +90,28 @@ test("Codex and Claude native summaries retain the same profile-aware memory bre
     const source = readFileSync(`scripts/ci/${client}/${client}-native-check.mjs`, "utf8");
     assert.match(source, /report.memoryRequests = \{ automaticAdd: expectedTurns.length, explicitAdd: profile === "probe" \? 1 : 2, explicitSearch: profile === "probe" \? 1 : 3 \}/);
   }
+});
+
+test("functional failure cleanup considers every started suite, not unexecuted later suites", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "native-cleanup-receipts-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await writeFile(join(root, "codex-native-check.json"), JSON.stringify({ status: "FAIL", cleanupConfirmed: true }));
+  assert.equal(await confirmSuiteCleanup(root, ["codex-native-check"]), true);
+  assert.equal(await confirmSuiteCleanup(root, ["codex-native-check", "codex-permissions-check"]), false);
+  await writeFile(join(root, "codex-native-check.json"), JSON.stringify({ status: "FAIL", cleanupConfirmed: false }));
+  assert.equal(await confirmSuiteCleanup(root, ["codex-native-check"]), false);
+});
+
+test("probe initialization failure still persists a failed unified report", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "native-initialization-report-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const path = join(root, "report.json");
+  const result = spawnSync(process.execPath, ["scripts/ci/shared/native-install-runner.mjs", "codex", join(root, "absent"), "1.2.3", "--profile", "probe", "--report", path],
+    { env: { ...process.env, CANDIDATE_SHA: "a".repeat(40), PACKAGE_SHA256: "b".repeat(64), PACKAGE_ARTIFACT_NAME: "candidate",
+      ACCEPTANCE_RUN_ID: "123", ACCEPTANCE_ATTEMPT: "1", ACCEPTANCE_OS: "macos-15", ACCEPTANCE_CHANNEL: "accepted" }, encoding: "utf8" });
+  assert.equal(result.status, 1);
+  const report = JSON.parse(await readFile(path, "utf8"));
+  assert.equal(report.status, "failed"); assert.equal(report.cleanupConfirmed, false);
+  assert.equal(report.firstFailure.stage, "initialization"); assert.equal(report.attempt, 1);
+  assert.equal(report.candidateSha, "a".repeat(40));
 });

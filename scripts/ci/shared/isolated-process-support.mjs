@@ -171,7 +171,7 @@ export async function createContext(root) {
     [context.npm, "install", "--offline", "--global", "--prefix", prefix, "--no-audit", "--no-fund", specifier], { timeoutMs: 180000, ...options });
   return context;
 }
-export async function assertNoOwnedProcesses(context) {
+export async function readProcessInventory(context) {
   let records;
   if (process.platform === "win32") {
     const shell = join(process.env.SystemRoot, "System32/WindowsPowerShell/v1.0/powershell.exe");
@@ -180,9 +180,16 @@ export async function assertNoOwnedProcesses(context) {
     const value = JSON.parse(output.stdout || "[]");
     records = (Array.isArray(value) ? value : [value]).map((item) => ({ pid: item.ProcessId, command: item.CommandLine ?? "" }));
   } else {
-    const output = await context.run("/bin/ps", ["-eo", "pid=,args="]);
+    // The C locale escapes non-ASCII paths on macOS, defeating command-path
+    // ownership checks. Keep the full command and decode it as UTF-8.
+    const output = await context.run("/bin/ps", ["-ww", "-eo", "pid=,args="],
+      { env: { ...context.env, LC_ALL: process.platform === "darwin" ? "en_US.UTF-8" : "C.UTF-8" } });
     records = output.stdout.split("\n").map((line) => /^\s*(\d+)\s+(.*)$/.exec(line)).filter(Boolean)
       .map(([, pid, command]) => ({ pid: Number(pid), command }));
   }
+  return records;
+}
+export async function assertNoOwnedProcesses(context) {
+  const records = await readProcessInventory(context);
   assert.ok(!records.some((item) => item.pid !== process.pid && item.command.toLowerCase().includes(context.root.toLowerCase())), "PLATFORM_PROCESS_LEAK");
 }

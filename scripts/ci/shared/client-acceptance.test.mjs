@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { CHANNELS, MANIFEST, deduplicateMatrix, npmMatrix, pinNodeVersions, readAcceptance, readNodeVersions, runCli, validateAcceptance, validateNodeVersions, verifyNpm } from "./client-acceptance.mjs";
+import { CHANNELS, MANIFEST, deduplicateMatrix, npmMatrix, macosSerialPlan, pinNodeVersions, readAcceptance, readNodeVersions, runCli, validateAcceptance, validateNodeVersions, verifyNpm } from "./client-acceptance.mjs";
 
 const SCRIPT = fileURLToPath(new URL("./client-acceptance.mjs", import.meta.url));
 const ROOT = new URL("../../../", import.meta.url);
@@ -46,13 +46,13 @@ test("the manifest pins a baseline and an accepted release of every native clien
   assert.deepEqual(Object.keys(manifest.clients).sort(), [...NPM, "cursor", "workbuddy"].sort());
 });
 
-test("PR keeps accepted full on three OSes and baseline probe on Ubuntu only", () => {
+test("PR keeps accepted probe on three OSes and baseline probe on Ubuntu only", () => {
   for (const client of NPM) {
     const section = readAcceptance(client), rows = npmMatrix(client, section).include;
-    assert.equal(rows.length, 4);
-    assert.deepEqual(rows.filter((row) => row.channel === "accepted").map((row) => [row.os, row.node, row.profile]),
-      PLATFORMS.map((os) => [os, "24", "full"]));
-    assert.deepEqual(rows.filter((row) => row.channel === "baseline").map((row) => [row.os, row.node, row.profile]), [["ubuntu-24.04", "24", "probe"]]);
+    assert.ok(rows.length >= 3 && rows.length <= 4);
+    assert.deepEqual(rows.filter((row) => row.channel.split("+").includes("accepted")).map((row) => [row.os, row.node, row.profile]),
+      PLATFORMS.map((os) => [os, "24", "probe"]));
+    assert.deepEqual(rows.filter((row) => row.channel.split("+").includes("baseline")).map((row) => [row.os, row.node, row.profile]), [["ubuntu-24.04", "24", "probe"]]);
     assert.ok(rows.every((row) => row.nodeVersion === manifest.node[row.node]));
   }
 });
@@ -60,19 +60,19 @@ test("release never blocks on latest and retains baseline minimum Node even for 
   for (const client of NPM) {
     const section = structuredClone(readAcceptance(client)); section.accepted = structuredClone(section.baseline);
     const rows = npmMatrix(client, section, manifest.node, { mode: "release" }).include;
-    assert.equal(rows.length, 5);
+    assert.equal(rows.length, 4);
     assert.ok(rows.every((row) => row.channel !== "latest"));
     assert.deepEqual(rows.filter((row) => row.channel === "baseline").map((row) => [row.os, row.node, row.profile]),
-      [["ubuntu-24.04", "24", "probe"], ["ubuntu-24.04", client === "claude" ? "22" : "20", "probe"]]);
+      [["ubuntu-24.04", client === "claude" ? "22" : "20", "probe"]]);
   }
   assert.throws(() => npmMatrix("cursor", {}, manifest.node));
   assert.throws(() => npmMatrix("codex", readAcceptance("codex"), manifest.node, { mode: "invalid" }));
 });
 test("matrix deduplication requires identical version, source, OS, Node and profile", () => {
   const baseline = { channel: "baseline", os: "ubuntu-24.04", node: "24", profile: "probe", version: "1.2.3", integrity: "sha512-one", shasum: "one" };
-  const source = (row) => [row.version, row.integrity, row.shasum];
+  const source = (row) => [row.version, row.package, row.registry, row.integrity, row.shasum];
   assert.equal(deduplicateMatrix([baseline, { ...baseline, channel: "accepted" }], source)[0].channel, "baseline+accepted");
-  for (const patch of [{ version: "1.2.4" }, { integrity: "sha512-two" }, { shasum: "two" }, { os: "macos-15" }, { node: "20" }, { profile: "full" }]) {
+  for (const patch of [{ version: "1.2.4" }, { package: "another-package" }, { registry: "https://another-registry.example" }, { integrity: "sha512-two" }, { shasum: "two" }, { os: "macos-15" }, { node: "20" }, { profile: "full" }]) {
     assert.equal(deduplicateMatrix([baseline, { ...baseline, channel: "accepted", ...patch }], source).length, 2);
   }
 });
@@ -98,11 +98,11 @@ test("each Node major is pinned to one exact release, and .node-version and the 
 test("every setup-node installs a pinned Node release", async () => {
   const ci = (await readFile(new URL(".github/workflows/ci.yml", ROOT), "utf8")).replaceAll("\r\n", "\n");
   const pinned = (node) => `        with:\n          ${node}\n          package-manager-cache: false\n`;
-  for (const [source, matrix, file] of [[workflow, 8, 16], [ci, 0, 2]]) {
+  const reusable = await readFile(new URL(".github/workflows/cli-native-probe.yml", ROOT), "utf8");
+  for (const source of [workflow, ci, reusable]) {
     const blocks = source.split(/^      - uses: actions\/setup-node@\S+\n/m).slice(1).map((step) => step.match(/^(?: {8}.*\n)*/)[0]);
-    assert.equal(blocks.filter((block) => block === pinned("node-version: ${{ matrix.nodeVersion }}")).length, matrix);
-    assert.equal(blocks.filter((block) => block === pinned("node-version-file: .node-version")).length, file);
-    assert.equal(blocks.length, matrix + file);
+    assert.ok(blocks.length > 0);
+    for (const block of blocks) assert.ok([pinned("node-version: ${{ matrix.nodeVersion }}"), pinned("node-version-file: .node-version")].includes(block));
   }
 });
 
@@ -224,4 +224,24 @@ test("the command writes the pinned matrix and summary only after both versions 
   assert.equal(cli.stdout, "");
   assert.match(cli.stderr, /^CLIENT_ACCEPTANCE_ARGUMENTS_INVALID: the pinned client inputs were not verified; no latest lookup or fallback\.\n$/);
   await assert.rejects(readFile(join(root, "cli-output")), { code: "ENOENT" });
+});
+
+
+test("non-macOS matrices and the ordered serial plan partition every CLI accepted unit", () => {
+  for (const mode of ["pr", "release"]) for (const client of NPM) {
+    const section = readAcceptance(client);
+    const all = npmMatrix(client, section, manifest.node, { mode }).include;
+    const non = npmMatrix(client, section, manifest.node, { mode, osScope: "non-macos" }).include;
+    const mac = npmMatrix(client, section, manifest.node, { mode, osScope: "macos" }).include;
+    assert.equal(non.length + mac.length, all.length);
+    assert.ok(non.every((row) => row.os !== "macos-15")); assert.equal(mac.length, 1);
+    assert.deepEqual(macosSerialPlan({ selectedClients: [client], mode }), mac);
+    const same = structuredClone(section); same.accepted = structuredClone(same.baseline);
+    const merged = npmMatrix(client, same, manifest.node, { mode }).include;
+    assert.equal(merged.filter((row) => row.channel === "baseline+accepted").length, 1);
+    if (mode === "release") assert.ok(merged.some((row) => row.channel === "baseline" && row.node === (client === "claude" ? "22" : "20")));
+  }
+  assert.deepEqual(macosSerialPlan({ selectedClients: ["codebuddy", "codex"] }).map((row) => row.client), ["codex", "codebuddy"]);
+  assert.throws(() => macosSerialPlan({ selectedClients: ["cursor"] }));
+  assert.throws(() => npmMatrix("codex", readAcceptance("codex"), manifest.node, { osScope: "unknown" }));
 });

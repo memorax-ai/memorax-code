@@ -130,20 +130,28 @@ export function deduplicateMatrix(rows, sourceOf) {
   return [...unique.values()];
 }
 
-export function npmMatrix(client, section, nodeVersions = readNodeVersions(), { mode = "pr" } = {}) {
-  check(npmClient(client) && ["pr", "release", "radar"].includes(mode), "CLIENT_ACCEPTANCE_ARGUMENTS_INVALID");
+export function npmMatrix(client, section, nodeVersions = readNodeVersions(), { mode = "pr", osScope = "all" } = {}) {
+  check(npmClient(client) && ["pr", "release", "radar"].includes(mode) && ["all", "macos", "non-macos"].includes(osScope), "CLIENT_ACCEPTANCE_ARGUMENTS_INVALID");
   const rows = mode === "radar"
     ? ["ubuntu-24.04", "windows-2025"].map((os) => ({ os, node: "24", [client]: section.latest.version, channel: "latest", profile: "probe" }))
     : [
-      ...PLATFORMS.map((os) => ({ os, node: "24", [client]: section.accepted.version, channel: "accepted", profile: "full" })),
+      ...PLATFORMS.map((os) => ({ os, node: "24", [client]: section.accepted.version, channel: "accepted", profile: "probe" })),
       { os: "ubuntu-24.04", node: "24", [client]: section.baseline.version, channel: "baseline", profile: "probe" },
       ...(mode === "release" ? [{ os: "ubuntu-24.04", node: NODE_FLOOR[client], [client]: section.baseline.version, channel: "baseline", profile: "probe" }] : []),
     ];
-  const include = deduplicateMatrix(rows, (row) => {
-    const entry = section[row.channel];
-    return [entry.version, section.package, section.registry, entry.integrity, entry.shasum];
-  });
+  const sourced = rows.map((row) => ({ ...row, client, version: row[client], package: section.package, registry: section.registry,
+    integrity: section[row.channel].integrity, shasum: section[row.channel].shasum }));
+  const include = deduplicateMatrix(sourced, (row) => [row.version, row.package, row.registry, row.integrity, row.shasum])
+    .filter((row) => osScope === "all" || (row.os === "macos-15") === (osScope === "macos"));
   return { include: pinNodeVersions(include, nodeVersions) };
+}
+
+export const CLI_CLIENTS = ["codex", "opencode", "claude", "codebuddy"];
+export function macosSerialPlan({ selectedClients, mode = "pr", file } = {}) {
+  check(Array.isArray(selectedClients) && new Set(selectedClients).size === selectedClients.length
+    && selectedClients.every((client) => CLI_CLIENTS.includes(client)) && ["pr", "release"].includes(mode), "CLIENT_ACCEPTANCE_ARGUMENTS_INVALID");
+  return CLI_CLIENTS.filter((client) => selectedClients.includes(client)).flatMap((client) =>
+    npmMatrix(client, readAcceptance(client, file), readNodeVersions(file), { mode, osScope: "macos" }).include);
 }
 
 // The registry must still serve each pinned version with its recorded integrity, so the install gets exactly that tarball.
@@ -162,8 +170,14 @@ export async function verifyNpm(section, { npm = ["npm"] } = {}) {
 }
 
 export async function runCli(args, { env = process.env, npm, file } = {}) {
-  const [command, client, flag, mode = "pr"] = args;
-  check(command === "npm-matrix" && (args.length === 2 || (args.length === 4 && flag === "--mode")) && ["pr", "release", "radar"].includes(mode) && npmClient(client), "CLIENT_ACCEPTANCE_ARGUMENTS_INVALID");
+  const [command, client, ...rest] = args, options = {};
+  check(rest.length % 2 === 0, "CLIENT_ACCEPTANCE_ARGUMENTS_INVALID");
+  for (let index = 0; index < rest.length; index += 2) {
+    check(["--mode", "--os-scope"].includes(rest[index]) && !Object.hasOwn(options, rest[index]), "CLIENT_ACCEPTANCE_ARGUMENTS_INVALID");
+    options[rest[index]] = rest[index + 1];
+  }
+  const mode = options["--mode"] ?? "pr", osScope = options["--os-scope"] ?? "all";
+  check(command === "npm-matrix" && ["pr", "release", "radar"].includes(mode) && ["all", "macos", "non-macos"].includes(osScope) && npmClient(client), "CLIENT_ACCEPTANCE_ARGUMENTS_INVALID");
   let section = readAcceptance(client, file);
   const nodeVersions = readNodeVersions(file);
   if (mode === "radar") {
@@ -173,7 +187,7 @@ export async function runCli(args, { env = process.env, npm, file } = {}) {
     check(/^\d+\.\d+\.\d+$/.test(latest.version) && /^sha512-/.test(latest.dist?.integrity) && /^[a-f0-9]{40}$/.test(latest.dist?.shasum), "CLIENT_ACCEPTANCE_LOOKUP_FAILED");
     section = { ...section, latest: { version: latest.version, integrity: latest.dist.integrity, shasum: latest.dist.shasum } };
   } else await verifyNpm(section, { npm });
-  const matrix = npmMatrix(client, section, nodeVersions, { mode });
+  const matrix = npmMatrix(client, section, nodeVersions, { mode, osScope });
   if (env.GITHUB_OUTPUT) appendFileSync(env.GITHUB_OUTPUT, `matrix=${JSON.stringify(matrix)}\n`);
   if (env.GITHUB_STEP_SUMMARY) {
     appendFileSync(env.GITHUB_STEP_SUMMARY, mode === "radar"

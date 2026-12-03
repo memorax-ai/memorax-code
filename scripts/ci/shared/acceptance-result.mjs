@@ -4,7 +4,8 @@ import { appendFileSync, lstatSync, readdirSync, readFileSync, writeFileSync } f
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-export const FAILURE_MESSAGES = ["Check failed.", "Check did not run.", "Cleanup could not be confirmed."];
+export const FAILURE_MESSAGES = ["Check failed.", "Check did not run.", "Cleanup could not be confirmed.",
+  "Skipped because an earlier serial macOS probe could not confirm cleanup."];
 const UNIT = ["layer", "target", "os", "node", "channel", "profile", "expectedVersion"];
 const SOURCE = ["candidateSha", "packageSha256", "packageArtifactName", "runId", "attempt"];
 const OPTIONAL = ["pluginSource", "repoMemoryIncluded"];
@@ -73,12 +74,17 @@ export function verifyResults(expected, reports, issues = []) {
     group.push(report); grouped.set(key, group);
   }
   const rows = expected.units.map((unit) => {
-    const matches = grouped.get(unitKey(unit)) ?? [];
+    const allAttempts = grouped.get(unitKey(unit)) ?? [];
+    // A rebuilt producer supersedes its earlier artifact, not this run's
+    // identity. Retained-producer partial reruns still reuse matching evidence.
+    const matches = allAttempts.filter((report) => report.attempt === expected.attempt
+      || report.packageArtifactName === expected.packageArtifactName);
     let reason;
     let selected;
-    if (!matches.length) reason = "MISSING_REPORT";
-    else if (new Set(matches.map((report) => report.attempt)).size !== matches.length) reason = "DUPLICATE_REPORT";
-    else if (matches.some((report) => report.attempt > expected.attempt)) reason = "ATTEMPT_OUT_OF_RANGE";
+    if (new Set(allAttempts.map((report) => report.attempt)).size !== allAttempts.length) reason = "DUPLICATE_REPORT";
+    else if (allAttempts.some((report) => report.attempt > expected.attempt)) reason = "ATTEMPT_OUT_OF_RANGE";
+    else if (allAttempts.some((report) => report.runId !== expected.runId || report.candidateSha !== expected.candidateSha)) reason = "IDENTITY_MISMATCH";
+    else if (!matches.length) reason = "MISSING_REPORT";
     else if (matches.some((report) => SOURCE.filter((field) => field !== "attempt").some((field) => report[field] !== expected[field])
       || report.expectedVersion !== unit.expectedVersion)) reason = "IDENTITY_MISMATCH";
     else {
