@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { runInNewContext } from "node:vm";
 import test from "node:test";
 
 const validator = fileURLToPath(
@@ -21,11 +22,19 @@ const lifecycleBooleans = [
   "cmdLifecycleVerified",
   "interruptedInstallRecovered",
   "backendLifecycleThreeCycles",
-  "pidChangedOnRestart",
+  "instanceChangedOnRestart",
   "stopRemovedProcess",
   "portReleased",
   "updateReady",
   "sentinelCreated",
+];
+
+const updatedBooleans = [
+  "updateInstalledNewVersion", "oldInstanceExited", "newInstanceHealthy", "versionAdvanced",
+  "partialUninstallOk", "partialUninstallKeptPackage", "partialUninstallKeptState",
+  "backendRestartedAfterPartialUninstall", "uninstallCommandOk", "uninstallRemovedProcess",
+  "uninstallReleasedPort", "uninstallRemovedPackage", "managedChildProcessesRemoved",
+  "userStatePreserved", "sentinelBytesPreserved",
 ];
 
 const codexBooleans = [
@@ -253,5 +262,87 @@ test("Windows package harness accepts kebab-case verification flags", async () =
     );
   } finally {
     await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("Windows replacement reports require instance-based assertions and reject each failed assertion", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "memorax-code-replacement-validator-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const report = join(root, "report.json");
+  for (const [kind, booleans, metadata] of [
+    ["lifecycle", lifecycleBooleans, { installedVersion: "0.1.25" }],
+    ["updated", updatedBooleans, { installedVersion: "0.1.25", expectedVersion: "0.1.25", baselineVersion: "0.1.24" }],
+  ]) {
+    const valid = { ...Object.fromEntries(booleans.map((key) => [key, true])), ...metadata };
+    for (const failedKey of [null, ...booleans]) {
+      await writeFile(report, JSON.stringify({ ...valid, ...(failedKey ? { [failedKey]: false } : {}) }));
+      const result = spawnSync(process.execPath, [validator, kind, report], { encoding: "utf8" });
+      assert.equal(result.status, failedKey ? 1 : 0, `${kind}: ${failedKey}: ${result.stderr}`);
+    }
+    const missing = { ...valid };
+    delete missing[kind === "lifecycle" ? "instanceChangedOnRestart" : "oldInstanceExited"];
+    await writeFile(report, JSON.stringify(missing));
+    const result = spawnSync(process.execPath, [validator, kind, report], { encoding: "utf8" });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /keys do not match/);
+  }
+});
+
+test("Windows replacement callers read PID-file authority and wait only for a different old PID", async () => {
+  const source = await readFile(packageHarness, "utf8");
+  const body = source.slice(source.indexOf("async function runLifecycle("), source.indexOf("async function createStateSentinels("));
+  for (const mode of ["runLifecycle", "runUpdated"]) {
+    for (const scenario of ["different PID", "reused PID", "old PID did not exit"]) {
+      const before = { pid: 101, instanceId: "previous-instance" };
+      const after = { pid: scenario === "reused PID" ? 101 : 102, instanceId: "replacement-instance" };
+      const events = [];
+      let restarted = mode === "runUpdated";
+      const verified = new Error("replacement verification reached");
+      const statePath = join("state", "backend.pid.json");
+      const context = {
+        join, nonEmptyString: (value) => typeof value === "string" && value.length > 0,
+        isSafePid: (pid) => Number.isSafeInteger(pid) && pid > 0,
+        backendStatePath: () => statePath,
+        required: (options, name) => options[name],
+        readJson: async (path) => {
+          if (path !== statePath) return { name: "@memorax/memorax-code", version: "0.1.25" };
+          events.push(restarted ? "read after" : "read before");
+          return restarted ? after : before;
+        },
+        isDirectory: async () => true,
+        exists: async (path) => path.includes("smol-toml"),
+        requireTrue: (values, keys) => { for (const key of keys) assert.equal(values[key], true, key); },
+        createStateSentinels: async () => {},
+        runJson: async (_command, args) => {
+          if (args[0] === "restart") { events.push("restart"); restarted = true; }
+          // Deliberately different from backend.pid.json: CLI summaries are not the replacement authority.
+          return { backend: { ok: true, service: "memorax-code-backend", state: { pid: 999, instanceId: "cli-summary" } } };
+        },
+        waitForExit: async (pid) => {
+          assert.equal(pid, before.pid);
+          events.push("wait for old PID");
+          return scenario !== "old PID did not exit";
+        },
+        verifyBackendReplacementState: async (oldState, options) => {
+          assert.equal(oldState.pid, before.pid);
+          assert.equal(oldState.instanceId, before.instanceId);
+          assert.equal(await options.readAfter(), after);
+          assert.equal(options.expectedUrl, "http://127.0.0.1:18787");
+          events.push("verify replacement");
+          throw verified;
+        },
+      };
+      const run = runInNewContext(`${body}\n${mode};`, context);
+      const options = { "bin-shims-verified": "true", "cmd-lifecycle-verified": "true", "interrupted-install-recovered": "true",
+        "old-pid": "101", "old-instance-id": before.instanceId, "expected-version": "0.1.25", "baseline-version": "0.1.24" };
+      await assert.rejects(run({ childEnv: {}, memoraxCode: "memorax-code", options, packageRoot: "package", port: 18787,
+        workspace: "workspace", prefix: "prefix" }), (error) => scenario === "old PID did not exit"
+        ? /previous Backend PID remained alive/.test(error.message) : error === verified);
+      assert.deepEqual(events, [
+        ...(mode === "runLifecycle" ? ["read before", "restart"] : []), "read after",
+        ...(scenario === "reused PID" ? [] : ["wait for old PID"]),
+        ...(scenario === "old PID did not exit" ? [] : ["verify replacement"]),
+      ], `${mode}: ${scenario}`);
+    }
   }
 });

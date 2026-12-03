@@ -704,6 +704,23 @@ The older Claude runner supplies synthetic Hook inputs; it does not establish
 native conversation or transcript writeback. Inspect each script's prerequisites
 and isolation before using it; a macOS/Linux suite or
 WSL run does not replace native Windows validation.
+The package runner's lifecycle report requires `instanceChangedOnRestart`:
+three restarts must replace Backend `instanceId`, retire the previous instance
+and establish a healthy matching new instance. PID reuse is permitted only when
+that identity and health verification succeeds; a different old PID must have
+exited. For `--mode updated`, capture the old Backend's `pid` and `instanceId`
+before updating and pass `--old-pid` and `--old-instance-id`, together with
+`--baseline-version` and `--expected-version`. The updated report requires
+`oldInstanceExited` and `newInstanceHealthy`; stop, port-release and uninstall
+assertions remain mandatory. Before and after a restart, the package runner uses
+`backend.pid.json` as the instance authority, rather than the CLI response.
+When the PID changes, restart and update checks poll for the old PID to exit
+before verifying the replacement. When Windows reuses the PID, they do not
+wait for that PID to disappear: `oldInstanceExited` is inferred from verified
+Backend instance replacement, with a healthy new `instanceId` responding on
+the exclusive port, rather than directly observing the old PID disappear.
+Validate either report with
+`scripts/validate-windows-e2e-report.mjs`.
 
 Live-provider, MemoraX-backed, and live Jev checks are explicit opt-in tests.
 The credential-free Codex, OpenCode, Claude, CodeBuddy, and WorkBuddy functional checks

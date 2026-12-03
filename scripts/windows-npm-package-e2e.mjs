@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { dirname, join, resolve } from "node:path";
+import { verifyBackendReplacementState } from "./ci/codex/codex-lifecycle-assertions.mjs";
 
 main().catch((error) => {
   console.error(`windows_npm_package_e2e_failed: ${safeFailureMessage(error)}`);
@@ -66,7 +67,7 @@ async function runLifecycle({
     cmdLifecycleVerified: options["cmd-lifecycle-verified"] === "true",
     interruptedInstallRecovered: options["interrupted-install-recovered"] === "true",
     backendLifecycleThreeCycles: false,
-    pidChangedOnRestart: false,
+    instanceChangedOnRestart: false,
     stopRemovedProcess: false,
     portReleased: false,
     updateReady: false,
@@ -86,16 +87,13 @@ async function runLifecycle({
   assertions.sentinelCreated = true;
   await runJson(memoraxCode, ["stop", "--json", "--clients", "none", "--port", String(port)], childEnv);
 
-  const pidPairs = [];
+  let verifiedRestarts = 0;
   for (let cycle = 0; cycle < 3; cycle += 1) {
-    const started = await runJson(
+    await runJson(
       memoraxCode,
       ["start", "--json", "--clients", "none", "--port", String(port)],
       childEnv,
     );
-    const startedPid = started.backend?.state?.pid;
-    if (!isSafePid(startedPid)) throw new Error("start did not report a safe Backend PID");
-
     const status = await runJson(
       memoraxCode,
       ["status", "--json", "--clients", "none", "--port", String(port)],
@@ -105,17 +103,24 @@ async function runLifecycle({
       throw new Error("Backend status was not healthy");
     }
 
-    const restarted = await runJson(
+    const beforeState = await readJson(backendStatePath());
+    const beforePid = beforeState?.pid;
+    if (!isSafePid(beforePid)) throw new Error("Backend state did not contain a safe PID before restart");
+    await runJson(
       memoraxCode,
       ["restart", "--json", "--clients", "none", "--port", String(port)],
       childEnv,
     );
-    const restartedPid = restarted.backend?.state?.pid;
-    if (!isSafePid(restartedPid) || restartedPid === startedPid) {
-      throw new Error("restart did not replace the Backend PID");
+    const afterState = await readJson(backendStatePath());
+    const restartedPid = afterState?.pid;
+    if (isSafePid(restartedPid) && restartedPid !== beforePid && !await waitForExit(beforePid)) {
+      throw new Error("previous Backend PID remained alive after restart");
     }
-    if (!await waitForExit(startedPid)) throw new Error("pre-restart Backend PID remained alive");
-    pidPairs.push([startedPid, restartedPid]);
+    await verifyBackendReplacementState(beforeState, {
+      readAfter: async () => afterState,
+      expectedUrl: `http://127.0.0.1:${port}`,
+    });
+    verifiedRestarts += 1;
 
     await runJson(
       memoraxCode,
@@ -127,7 +132,7 @@ async function runLifecycle({
   }
 
   assertions.backendLifecycleThreeCycles = true;
-  assertions.pidChangedOnRestart = pidPairs.length === 3;
+  assertions.instanceChangedOnRestart = verifiedRestarts === 3;
   assertions.stopRemovedProcess = true;
   assertions.portReleased = true;
 
@@ -155,18 +160,22 @@ async function runUpdated({
 }) {
   const oldPid = Number(required(options, "old-pid"));
   if (!isSafePid(oldPid)) throw new Error("--old-pid must be a safe positive integer");
+  const oldInstanceId = required(options, "old-instance-id");
   const expectedVersion = required(options, "expected-version");
   const baselineVersion = required(options, "baseline-version");
   const installedVersion = (await readJson(join(packageRoot, "package.json")))?.version;
-  const state = await readJson(backendStatePath());
-  const health = await backendHealth(state);
+  const afterState = await readJson(backendStatePath());
+  if (isSafePid(afterState?.pid) && afterState.pid !== oldPid && !await waitForExit(oldPid)) {
+    throw new Error("previous Backend PID remained alive after update");
+  }
+  await verifyBackendReplacementState({ pid: oldPid, instanceId: oldInstanceId }, {
+    readAfter: async () => afterState,
+    expectedUrl: `http://127.0.0.1:${port}`,
+  });
   const assertions = {
     updateInstalledNewVersion: installedVersion === expectedVersion,
-    oldPidRemoved: await waitForExit(oldPid),
-    newPidHealthy: isSafePid(state?.pid)
-      && state.pid !== oldPid
-      && health.service === "memorax-code-backend"
-      && health.instanceId === state.instanceId,
+    oldInstanceExited: true,
+    newInstanceHealthy: true,
     versionAdvanced: expectedVersion !== baselineVersion,
     partialUninstallOk: false,
     partialUninstallKeptPackage: false,
@@ -185,8 +194,8 @@ async function runUpdated({
   };
   requireTrue(assertions, [
     "updateInstalledNewVersion",
-    "oldPidRemoved",
-    "newPidHealthy",
+    "oldInstanceExited",
+    "newInstanceHealthy",
     "versionAdvanced",
   ]);
 
@@ -277,21 +286,6 @@ function hash(value) {
 
 function backendStatePath() {
   return join(requiredEnv("MEMORAX_CODE_HOME"), "runtime", "backend", "backend.pid.json");
-}
-
-async function backendHealth(state) {
-  if (!state?.url) return {};
-  try {
-    const url = new URL("/health", state.url);
-    if (!isLoopbackHostname(url.hostname)) return {};
-    const response = await fetch(url, {
-      signal: AbortSignal.timeout(2_000),
-    });
-    if (!response.ok) return {};
-    return await response.json();
-  } catch {
-    return {};
-  }
 }
 
 async function noProcessReferencesPrefix(prefix) {
@@ -449,10 +443,6 @@ function requiredEnv(name) {
 
 function nonEmptyString(value) {
   return typeof value === "string" && value.trim().length > 0;
-}
-
-function isLoopbackHostname(value) {
-  return value === "127.0.0.1" || value === "localhost" || value === "[::1]";
 }
 
 function safeFailureMessage(error) {
