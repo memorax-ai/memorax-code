@@ -162,15 +162,23 @@ try {
   for (const request of harness.memoryRequests) {
     check(request.authorization === `Token ${fixtureKey}`, "MEMORY_AUTHORIZATION_MISMATCH");
     const payload = JSON.stringify(request.body);
-    for (const forbidden of [fixtureKey, redactionCanary, toolCanary, commentaryCanary, "## Authority Router",
-      "# MemoraX Code Coding Memory Search", "# MemoraX Code Coding Memory Add", harness.root, harness.root.replaceAll("\\", "/")]) {
+    for (const forbidden of [fixtureKey, redactionCanary]) {
       check(!payload.includes(JSON.stringify(forbidden).slice(1, -1)), "LOCAL_OR_SENSITIVE_CONTENT_ENTERED_MEMORY_PAYLOAD");
+    }
+    const qaPayload = JSON.stringify({ ...request.body, coding_context: undefined });
+    for (const forbidden of [toolCanary, commentaryCanary, "## Authority Router",
+      "# MemoraX Code Coding Memory Search", "# MemoraX Code Coding Memory Add", harness.root, harness.root.replaceAll("\\", "/")]) {
+      check(!qaPayload.includes(JSON.stringify(forbidden).slice(1, -1)), "LOCAL_OR_SENSITIVE_CONTENT_ENTERED_MEMORY_PAYLOAD");
     }
     if (Array.isArray(request.body.messages)) {
       const workspace = request.body.metadata?.memorax_code_workspace;
       check(workspaceControls.has(workspace), "NATIVE_OUTBOUND_WORKSPACE_UNKNOWN");
-      assertNoForeignContent(request.body.messages,
-        [...workspaceControls].filter(([name]) => name !== workspace).flatMap(([, content]) => content));
+      const foreign = [...workspaceControls].filter(([name]) => name !== workspace).flatMap(([, content]) => content);
+      assertNoForeignContent(request.body.messages, foreign);
+      if (request.body.coding_context) {
+        const context = JSON.stringify(request.body.coding_context);
+        for (const fragment of foreign) check(!context.includes(JSON.stringify(fragment).slice(1, -1)), "NATIVE_FOREIGN_CONTENT");
+      }
     }
   }
   const trace = (await readFile(join(harness.stateHome, "debug", "traces", "claude", "sessions", first, "events.jsonl"), "utf8"))
@@ -262,7 +270,18 @@ async function turn({ prompt, answer, sessionId, cwd = harness.workspace, expect
   check(body.user_id === `${fixtureUser}@${basename(cwd)}` && body.metadata.memorax_code_workspace === basename(cwd)
     && body.metadata.memorax_code_memory_scope === "workspace-name.v1", "NATIVE_WRITEBACK_SCOPE_MISMATCH");
   check(body.content_type === "auto" && body.mode === "default", "NATIVE_WRITEBACK_ROUTE_MISMATCH");
-  check(body.metadata.idempotency_key === `automatic:claude-code:${hash(body.user_id)}:${output.sessionId}:${hash(body.messages[0].content)}:${hash(body.messages[1].content)}:auto`,
+  const context = body.coding_context;
+  check(context?.schema_version === 1 && context.redaction_version === 1
+    && context.client === "claude-code" && context.session_id === output.sessionId, "NATIVE_CODING_CONTEXT_IDENTITY_MISMATCH");
+  check(typeof context.batch_id === "string" && /^[0-9a-f]{64}$/.test(context.batch_id), "NATIVE_CODING_CONTEXT_BATCH_ID_INVALID");
+  check(Array.isArray(context.turns) && context.turns.length === 1
+    && typeof context.turns[0]?.turn_id === "string" && context.turns[0].turn_id.length > 0, "NATIVE_CODING_CONTEXT_TURNS_INVALID");
+  check(Array.isArray(context.items) && context.items.length === context.turns[0].item_count && context.items.length >= 2,
+    "NATIVE_CODING_CONTEXT_ITEMS_INVALID");
+  check(context.items.some((item) => item?.type === "message" && item.role === "user")
+    && context.items.some((item) => item?.type === "message" && item.role === "assistant" && item.phase === "final_answer"),
+    "NATIVE_CODING_CONTEXT_MESSAGES_MISSING");
+  check(body.metadata.idempotency_key === `automatic:claude-code:${hash(body.user_id)}:${output.sessionId}:${hash(body.messages[0].content)}:${hash(body.messages[1].content)}:auto:turn:${hash(body.coding_context.turns[0].turn_id)}`,
     "NATIVE_WRITEBACK_IDEMPOTENCY_MISMATCH");
   expectedTurns.push({ prompt, answer, expectedPrompt, sessionId: output.sessionId, assistantUuid: final[0].uuid, cwd, body, kind, tools });
   const workspace = basename(cwd);
@@ -276,6 +295,7 @@ async function verifyNativeTranscript(expected) {
   check(paths.length === 1, "NATIVE_SESSION_TRANSCRIPT_NOT_UNIQUE");
   const records = (await readFile(join(projects, paths[0]), "utf8")).trim().split(/\r?\n/).map(JSON.parse);
   const selected = selectNativeTurnContent(records, expected);
+  check(expected.body.coding_context.turns[0].turn_id === selected.promptId, "NATIVE_CODING_CONTEXT_TURN_MISMATCH");
   const userCoverage = assertCompleteText(expected.body.messages[0].content,
     selected.user.content.replaceAll(redactionCanary, "[REDACTED:API_KEY]"));
   const assistantCoverage = assertCompleteText(expected.body.messages[1].content, selected.assistant.content);
@@ -302,6 +322,9 @@ async function verifyNativeTranscript(expected) {
     const results = selected.lineage.flatMap((record) => Array.isArray(record.message?.content) ? record.message.content : [])
       .filter((part) => part.type === "tool_result" && part.tool_use_id === tool.id);
     check(calls.length === 1 && results.length === 1 && results[0].is_error !== true, "NATIVE_TRANSCRIPT_TOOL_NOT_COMPLETED");
+    check(expected.body.coding_context.items.some((item) => item.type === "function_call" && item.call_id === tool.id && item.name === tool.name)
+      && expected.body.coding_context.items.some((item) => item.type === "function_call_output" && item.call_id === tool.id),
+    "NATIVE_CODING_CONTEXT_TOOL_MISSING");
   }
   report.contentChecks.push({ case: expected.kind, source: "native Claude transcript", nativePromptCorrelation: true,
     completeSelectedContent: true, nativeTimestamps: true, completedNativeTools: expected.tools.length,
@@ -313,6 +336,7 @@ function verifyExplicitRequest(request, { operation, value, reason, sessionId })
   check(request?.method === "POST" && request.path === `/v1/memories/${operation}`
     && request.authorization === `Token ${fixtureKey}`, "EXPLICIT_MEMORY_TRANSPORT_MISMATCH");
   const body = request.body;
+  check(!Object.hasOwn(body, "coding_context"), "EXPLICIT_MEMORY_CODING_CONTEXT_PRESENT");
   check(body.user_id === `${fixtureUser}@${basename(harness.workspace)}`, "EXPLICIT_MEMORY_SCOPE_MISMATCH");
   if (operation === "search") {
     check(body.query === value && !Object.hasOwn(body, "session_id") && !Object.hasOwn(body, "metadata"), "EXPLICIT_SEARCH_PAYLOAD_MISMATCH");

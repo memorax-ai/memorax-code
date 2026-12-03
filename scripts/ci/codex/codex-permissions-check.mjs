@@ -285,14 +285,29 @@ async function verifyWriteback({ threadId, turnId, completed }) {
     && body.metadata.memorax_code_workspace === basename(harness.workspace)
     && body.metadata.memorax_code_memory_scope === "workspace-name.v1", "PERMISSION_WRITEBACK_SCOPE_MISMATCH");
   assertWritebackMessages(body.messages);
-  assertNoForeignContent(body.messages, cases.filter((test) => test.id !== current.test.id).flatMap((test) => [
+  const foreign = cases.filter((test) => test.id !== current.test.id).flatMap((test) => [
     `Run the isolated permission fixture ${test.id}, then report its result.`,
     `Permission case ${test.id} finished.`,
-  ]));
+  ]);
+  assertNoForeignContent(body.messages, foreign);
   const hash = (text) => createHash("sha256").update(text).digest("hex").slice(0, 16);
   check(body.content_type === "auto" && body.mode === "default",
     "PERMISSION_WRITEBACK_ROUTE_MISMATCH");
-  check(body.metadata.idempotency_key === `automatic:codex:${hash(body.user_id)}:${threadId}:${hash(body.messages[0].content)}:${hash(body.messages[1].content)}:auto`,
+  const context = body.coding_context;
+  check(context?.schema_version === 1 && context.redaction_version === 1
+    && context.client === "codex" && context.session_id === threadId, "PERMISSION_CODING_CONTEXT_IDENTITY_MISMATCH");
+  check(typeof context.batch_id === "string" && /^[0-9a-f]{64}$/.test(context.batch_id), "PERMISSION_CODING_CONTEXT_BATCH_ID_INVALID");
+  check(Array.isArray(context.turns) && context.turns.length === 1
+    && typeof context.turns[0]?.turn_id === "string" && context.turns[0].turn_id.length > 0, "PERMISSION_CODING_CONTEXT_TURNS_INVALID");
+  check(context.turns[0].turn_id === turnId, "PERMISSION_CODING_CONTEXT_TURN_MISMATCH");
+  check(Array.isArray(context.items) && context.items.length === context.turns[0].item_count && context.items.length >= 2,
+    "PERMISSION_CODING_CONTEXT_ITEMS_INVALID");
+  check(context.items.some((item) => item?.type === "message" && item.role === "user")
+    && context.items.some((item) => item?.type === "message" && item.role === "assistant" && item.phase === "final_answer"),
+    "PERMISSION_CODING_CONTEXT_MESSAGES_MISSING");
+  const serializedContext = JSON.stringify(context);
+  for (const fragment of foreign) check(!serializedContext.includes(JSON.stringify(fragment).slice(1, -1)), "NATIVE_FOREIGN_CONTENT");
+  check(body.metadata.idempotency_key === `automatic:codex:${hash(body.user_id)}:${threadId}:${hash(body.messages[0].content)}:${hash(body.messages[1].content)}:auto:turn:${hash(turnId)}`,
     "PERMISSION_WRITEBACK_IDEMPOTENCY_MISMATCH");
   const native = selectNativeTurnContent(records, { sessionId: threadId, turnId });
   const userCoverage = assertCompleteText(body.messages[0].content, native.user.content, "PERMISSION_NATIVE_USER_CONTENT_INCOMPLETE");
@@ -305,13 +320,14 @@ async function verifyWriteback({ threadId, turnId, completed }) {
     && timeSources.every((source) => ["native", "observed", "unspecified"].includes(source)), "PERMISSION_TIME_AUTHORITY_MISMATCH");
   const serialized = JSON.stringify(body);
   check(!serialized.includes(fixtureKey), "PERMISSION_SECRET_ENTERED_PAYLOAD");
+  const outbound = JSON.stringify(body.messages);
   return { requestCount: 1, selectedContentComplete: true, additionalContextAllowed: true, nativeSessionAndTurnMatched: true,
     foreignThreadFixtureContentExcluded: true,
     scopeMatched: true, timestampsMatched: true, nativeContentSources: [native.user.source, native.assistant.source],
     originalUserPromptIncluded: body.messages.some((message) => message.role === "user" && message.content.includes(current.prompt)),
     additionalContentObserved: userCoverage.additionalContentObserved || assistantCoverage.additionalContentObserved || body.messages.length > 2,
-    additionalContent: { syntheticSourcePathIncluded: serialized.includes(harness.root),
-      toolFixtureIncluded: serialized.includes(current.command), reviewerRationaleIncluded: serialized.includes("Controlled test verdict;") } };
+    additionalContent: { syntheticSourcePathIncluded: outbound.includes(harness.root),
+      toolFixtureIncluded: outbound.includes(current.command), reviewerRationaleIncluded: outbound.includes("Controlled test verdict;") } };
 }
 
 class AppServer {

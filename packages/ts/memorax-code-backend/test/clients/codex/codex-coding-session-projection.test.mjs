@@ -275,6 +275,7 @@ test("Codex archive reader omits empty image-only user item so image-only turn s
     sessionId: result.turn.sessionId,
     turnId: result.turn.turnId,
     turnIndex: result.turn.sessionTurnIndex,
+    outcome: "completed",
     closedAt: result.turn.closedAt,
     items: result.turn.items,
   });
