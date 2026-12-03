@@ -291,7 +291,7 @@ which together form the merge gate for `main`:
 | --- | --- | --- |
 | `Tests` | CI | Basic regression suite |
 | `Documentation` | CI | Documentation contracts and README synchronization |
-| `PR acceptance` | Native client functional checks | Native client and L1 scope, package job, CI script contracts, selected L1 platform result and every selected client result; WorkBuddy release resolution is required only when WorkBuddy is selected |
+| `PR acceptance` | Native client functional checks | Native client and L1 scope, package job, CI script contracts, selected L1 result, Linux/Windows CLI results, selected serial macOS L2 and targeted active-transition results; Cursor and WorkBuddy remain selected-client gates |
 
 Every pull request runs `Native client scope`, the package job with
 `make npm-package-build`, and an independent `CI script contracts` job. The
@@ -371,23 +371,24 @@ request runs them. The scope job's summary lists each changed file with its
 clients and reason.
 
 A selected client runs its PR matrix from the
-[client acceptance manifest](#client-acceptance-versions): CLI accepted stays
-three-OS/full while baseline is Ubuntu/probe; Cursor uses one Linux/Xvfb probe
+[client acceptance manifest](#client-acceptance-versions): CLI accepted uses
+three-OS probes while baseline is Ubuntu/probe; Cursor uses one Linux/Xvfb probe
 and WorkBuddy uses Linux/Windows bundled probes. Release adds the documented
 minimum-Node baseline cells. Neither blocking path resolves latest. The package job reads client and desktop release versions only for
 selected clients, and the WorkBuddy releases job reads WorkBuddy releases only
 when WorkBuddy is selected. An unselected client looks up and downloads no
 version, runs no matrix, and skips its result job.
-Each selected client still reports `Codex functional result`,
-`OpenCode functional result`, `Claude native smoke result`,
-`CodeBuddy functional result`, `Cursor App canary result`, or
-`WorkBuddy functional result`; the WorkBuddy result also requires the release
-resolution.
+The four CLI callers use [cli-native-probe.yml](.github/workflows/cli-native-probe.yml)
+for Linux/Windows, with at most two concurrent cells per caller. Their macOS
+accepted probes share the [serial L2 job](#serial-macos-l2-and-observation-period).
+Cursor and WorkBuddy retain their separate result jobs; WorkBuddy also requires
+release resolution.
 
 `PR acceptance` requires the scope, package, and CI script contracts jobs to
 succeed. `L1 platform result` must succeed when `platform=true` and be skipped
 when `platform=false`; missing, failed or cancelled selected platform evidence
-blocks the gate. WorkBuddy release resolution must succeed when WorkBuddy is selected
+blocks the gate. `l2-macos-result` must succeed when any CLI is selected and
+be skipped when none is selected. WorkBuddy release resolution must succeed when WorkBuddy is selected
 and be skipped otherwise. Every selected client's result must succeed, and every unselected
 client's result must be skipped. Anything else fails it: a selected client that
 was skipped or cancelled, an unselected client whose result ran, a missing or
@@ -404,8 +405,8 @@ historical diagnostic decision, never reruns jobs. Use the
 `PR acceptance` and each selected client's result job also run after a
 dependency fails; failed, cancelled, or skipped selected dependencies fail them.
 Push, manual and release acceptance results add their purpose to result names,
-such as `(main push)` or `(release-acceptance)`; provider-only reports
-`Codex provider-only result`. Only PR results use the stable merge-gate name.
+such as `(main push)` or `(release-acceptance)`; provider-only runs its own
+manual provider job and supplies no native acceptance. Only PR results use the stable merge-gate name.
 A newer run cancels an older one only for the same PR, pushes to main, or the
 same manual mode/ref. Release acceptance runs are not cancelled. The separate
 radar retains each run and serializes Issue synchronization.
@@ -427,14 +428,20 @@ and synchronizes one `compat` Issue per client/version. Its daily proposals
 remain advisory; only frozen three-OS evidence can produce a CLI
 [acceptance update](#updating-accepted-versions). It never commits that update.
 
-A selected client's blocking result still reads the complete job listing and
-matches each expected matrix row by its deterministic name, including profile.
-The blocking verdict requires the matrix job to succeed; failed, skipped or
-cancelled matrix dependencies fail. The listing supplies per-cell diagnostics,
-including missing/ambiguous/unreadable entries, rather than replacing the
-authoritative matrix result on PR/release runs. The summary records each
-channel, version, profile and conclusion in
-`client-result-<client>-attempt<N>`.
+The four CLI reusable results, serial macOS result and targeted active-transition
+result verify the expected
+`acceptance-result.mjs` units against all report artifacts from this run. Reports
+must match candidate SHA and run ID. Current evidence must also match package
+SHA-256 and artifact name. Earlier-attempt reports for a superseded artifact
+are ignored after a package rebuild; they cannot fill missing units for the new
+artifact. Same-attempt package mismatches always fail. For a unit,
+the highest valid attempt up to the current attempt wins; duplicate unit/attempt
+reports and newer failures fail closed. The matrix job must also succeed, so a
+crashed rerun without a report cannot inherit an older green result. Legitimate
+partial reruns retain reports from cells that did not rerun only when the
+producer artifact name and hash are unchanged. Cursor and WorkBuddy
+continue to use complete job listings and `client-result-<client>-attempt<N>`
+records for their desktop-specific contracts.
 
 The historical classification reader and `deferred` manifest entries remain
 available during transition; they do not excuse any failing PR/release cell or
@@ -587,9 +594,10 @@ branch-protection check is needed.
 ### Native Probe Profiles
 
 All four CLI wrappers accept `--profile full|probe` (`-Profile` in PowerShell),
-defaulting to `full`. Unknown profiles fail before installation. PR and release
-`accepted` CLI cells still use the full suites. `baseline` and radar cells use
-`probe`; this does not switch PR accepted runs to the future serial macOS lane.
+defaulting to `full` for local diagnostics. Unknown profiles fail before
+installation. PR and release `accepted` and `baseline` CLI cells use `probe`.
+Linux/Windows run through the reusable workflow; accepted macOS probes run
+serially in one isolated runner.
 
 A probe installs the exact client and candidate into isolated homes/prefixes,
 runs real setup and discovery without model/Memory requests, and verifies one
@@ -606,6 +614,19 @@ client-independent lifecycle/interruption suites; it does not install node-pty.
 Full retains those cases. WorkBuddy probe includes `user-cancel`, but its two
 unresolved runtime-interrupt diagnostics remain explicit manual cases.
 
+`probe` always writes a unified schema-v1 report, including initialization
+failures. `--report PATH` (`-ReportPath`, or `MEMORAX_ACCEPTANCE_REPORT_PATH`)
+chooses its location; the default is `native-acceptance/<client>.json` beneath
+`RUNNER_TEMP` or the isolated temporary directory. Supply the candidate
+SHA, package hash/artifact name, run and attempt variables listed under L1,
+plus `ACCEPTANCE_OS`, `ACCEPTANCE_LAYER` and `ACCEPTANCE_CHANNEL` as appropriate.
+The native installer hashes the candidate before installation. Radar reports
+also record `pluginSource` and `repoMemoryIncluded`. Reports never include raw
+client output. Process/listener cleanup must be confirmed before a report can
+pass. Only outer disposable directory `EBUSY`/`ENOTEMPTY` in a GitHub Actions
+probe may become a warning; product retirement/uninstall and process/port failures
+remain failures.
+
 ```bash
 memorax_dev bash scripts/ci/codex/codex-install-check.sh \
   dist/npm/tarballs <exact-codex-version> --profile probe
@@ -620,16 +641,112 @@ Repo Memory artifact generation. WorkBuddy uses
 `workbuddy-e2e.mjs TARBALL_DIR BUNDLED_COMMAND RUNTIME_VERSION --profile probe`.
 The standalone CodeBuddy CLI is never a substitute for that bundled command.
 
-`--report PATH` (`-ReportPath`, or `MEMORAX_ACCEPTANCE_REPORT_PATH`) adds a unified
-schema-v1 report alongside sanitized first-failure evidence. Supply the candidate
-SHA, package hash/artifact name, run and attempt variables listed under L1,
-plus `ACCEPTANCE_OS`, `ACCEPTANCE_LAYER` and `ACCEPTANCE_CHANNEL` as appropriate.
-The native installer hashes the candidate before installation. Radar reports
-also record `pluginSource` and `repoMemoryIncluded`. Reports never include raw
-client output. Process/listener cleanup must be confirmed before a report can
-pass. Only outer disposable directory `EBUSY`/`ENOTEMPTY` in a GitHub Actions
-probe may become a warning; product retirement/uninstall and process/port failures
-remain failures.
+
+### Targeted Active-Client Transitions
+
+`active-client-transition-check.mjs` consumes the same hash-verified candidate
+tarball and each selected CLI's exact accepted version, integrity and shasum.
+`active-transition` runs Windows first in the plan and Ubuntu for Codex, Claude,
+OpenCode and CodeBuddy, with at most two cells in flight. It adds no macOS jobs.
+
+The product owns managed Backend shutdown, adapter disable/quiesce and package
+transition authority. It does **not** terminate users' foreground CLI processes.
+The fixture owns its isolated homes, configuration, npm prefix/cache, ports and
+spawned processes. Its explicitly synthetic foreground sentinel must remain
+alive across product stop/update and is terminated by fixture cleanup. This
+checks the ownership boundary; the normal native probes supply conversation
+and writeback evidence.
+
+Each transition check installs the real CLI, verifies its version and runs
+`memorax-code setup` with a synthetic saved account and loopback endpoint. It
+then requires:
+
+1. Ready Backend and enabled client integration before stopping.
+2. `stop --clients <client> --json` succeeds, the Backend exits, its PID record
+   disappears, its port is released, and the independent status reader confirms
+   the target adapter is disabled. Saved configuration/account and personal
+   memory remain intact.
+3. `start --clients <client> --json` restores readiness, then
+   `update --latest --force` reinstalls the candidate through a scoped local
+   registry. A changed healthy Backend `instanceId`, cleared
+   `runtime/install/package-transition.json`, enabled/reconciled adapter and
+   unchanged saved state are mandatory. PID reuse is valid; when the PID differs,
+   the old PID must exit.
+4. Independent final cleanup stops the product, terminates fixture-owned process
+   groups and confirms no owned processes or listening ports remain. If product
+   stop fails, fixture recovery signals a detached Backend only after verifying
+   its PID/instance record and command path inside the isolated installation.
+   Unconfirmed process or port cleanup preserves the fixture directory and its
+   recovery records. Only outer
+   directory removal `EBUSY`/`ENOTEMPTY` may warn on ephemeral CI after those
+   checks pass. A failed cleanup never produces a passing report.
+
+`native-scope.mjs` emits `active-transition=true` for package transition/update
+and diagnostics, Backend lifecycle and CLI adapter-disable implementations,
+Repo Memory worker bridges, this checker
+and its shared installation/registry helpers. Unclassified shared files fail
+closed. Ordinary documentation, tests, radar-only and L1-only files, client
+version changes, and prompt/native-content-only changes do not select it.
+The job uses only selected CLI clients on PRs and all four on release acceptance.
+`active-transition-result` verifies every expected L2 `active-transition` JSON,
+including partial reruns, and requires producer success. `PR acceptance` requires
+success when selected and `skipped` otherwise; release acceptance always requires
+success. No additional branch-protection check is needed.
+
+### Serial macOS L2 and Observation Period
+
+Every PR uses at most two `macos-15` runners: one selected L1 platform unit and
+one `l2-macos` job for all selected CLI clients. Cursor stays on Linux; WorkBuddy
+and the reusable CLI matrices stay on Linux/Windows. `macosSerialPlan()` orders
+the accepted Codex, OpenCode, Claude and CodeBuddy units, omitting unselected
+clients. `macos-serial-l2.mjs` enforces four boundaries:
+
+1. Each probe is a separate `child_process.spawn` process, never an imported
+   suite in a shared Node heap. HOME, client homes, npm prefix/cache, state,
+   workspace, temporary directories, ports, evidence and summary paths are
+   independent. Only the read-only candidate and Node toolchain are shared;
+   children never receive or mutate `GITHUB_ENV`.
+2. A functional failure may continue only after its valid persisted report
+   confirms cleanup and the child/process inventory confirms exit. A crash,
+   timeout, missing/invalid report or unconfirmed process/port cleanup halts
+   the sequence. Remaining units get explicit `not_run` reports, never passes.
+   An unconfirmed process boundary retains its fixture directory for recovery.
+3. The default timeout is ten minutes per probe; the job allows 45 minutes for
+   four probes plus cleanup/upload. Each unit's JSON is persisted before the
+   next starts. `l2-macos-result` checks the complete expected plan and the
+   producer result, including partial reruns, before PR/release acceptance.
+4. Start a 30-day observation window when this lane is activated. Record the
+   following metrics without changing branch protection automatically.
+
+The denominator **N** is distinct `(PR number, head SHA)` pairs with a selected
+CLI L2 job created on attempt 1 and reaching a terminal state. Retries do not
+increase N. Pending jobs remain separate, not passes; L1 is counted separately.
+Exclude only jobs cancelled **before starting** because the head was superseded
+or a user cancelled the run; record those cancellations separately. Retain
+completed first attempts even when their PR head is superseded later.
+An effective **S2** is a cancelled `macos-15` job with zero steps, `runner_id=0`
+and the annotation **“The job was not acquired by Runner of type hosted even
+after multiple attempts”**.
+Queue time is `started_at - created_at` for acquired jobs only; S2 is not a
+zero-duration queue sample.
+
+After 30 days, evaluate with at least **30 PR heads** and **20 acquired L2 jobs**;
+extend observation if either minimum is unmet. Any of these thresholds calls
+for maintainer review of moving macOS L2 to daily/release coverage while keeping
+the PR's single L1 macOS unit:
+
+- First-attempt effective-S2 head rate **greater than 1%**, with **at least two
+  distinct heads** affected. The historical same-denominator comparison is
+  **5/41 = 12.20%**. At N=30 the actual trigger is **2/30 = 6.67%**: a
+  small-sample anti-jitter rule, not evidence of 99% reliability.
+- Acquired-job queue **p90 greater than ten minutes for two consecutive weeks**,
+  with at least **ten acquired L2 samples per week**.
+- **At least two distinct heads** have effective S2 both initially and after
+  their single authorized manual rerun during the window. Record these incidents
+  even before the sample minimum is met; do not rerun them again.
+
+Keep run IDs, annotation evidence, denominators and queue samples with the
+maintainer's decision. Cancellation never becomes a successful check.
 
 ### Client Acceptance Versions
 
@@ -640,15 +757,17 @@ Neither blocking matrix resolves `latest`.
 
 | Path | Four CLI clients | Cursor | WorkBuddy |
 | --- | --- | --- | --- |
-| Selected PR | Accepted: three OSes, Node 24, full; baseline: Ubuntu, Node 24, probe | Accepted Ubuntu/Node 24 Linux/Xvfb probe | Accepted Linux DEB and Windows user installer, Node 24, bundled probe |
+| Selected PR | Accepted: three OSes, Node 24, probe; baseline: Ubuntu, Node 24, probe | Accepted Ubuntu/Node 24 Linux/Xvfb probe | Accepted Linux DEB and Windows user installer, Node 24, bundled probe |
 | Release | Accepted as PR; baseline additionally on Ubuntu at each client's minimum Node | Same Linux/Xvfb probe, plus isolated manual macOS/Windows checklist before publish | Accepted Linux/Windows probes; baseline Linux/Node 20 probe |
 | Daily radar | Latest Ubuntu/Windows probes; Ubuntu Repo Memory worker | Not run | Not run |
 | Weekly radar | Daily probes plus Windows Repo Memory worker | Latest Ubuntu/Node 24 full native suite | Latest Linux/Windows runtime probes and macOS static signed-package check |
 
 Effective minimum Node is 20 for Codex/OpenCode/CodeBuddy, 22 for Claude.
-`npm-matrix <client> --mode pr|release|radar` plans those channels. Deduplication
-requires identical version and source/integrity, OS, Node and profile; equal
-baseline/accepted versions never erase minimum-Node or full-versus-probe checks.
+`npm-matrix <client> --mode pr|release|radar` plans those channels;
+`--os-scope non-macos|macos|all` separates reusable and serial units. Deduplication
+requires identical version, npm package, registry, integrity, shasum, OS, Node
+and profile. Matching baseline/accepted Ubuntu Node 24 probes merge into
+`baseline+accepted`; the distinct Node 20/22 release baseline always remains.
 The native `.tgz` artifact remains identical across every consuming cell.
 Cursor's `accepted MANIFEST --mode pr|release` and WorkBuddy's `accepted --mode
 pr|release` plan their reduced blocking matrices. Explicit
@@ -802,9 +921,32 @@ client versions, each WorkBuddy cell's verified versions, hashes and attempt and
 the coverage report, each attempt's status and unsuccessful jobs, and the
 previous release range.
 Each release acceptance has its own concurrency group and is never cancelled by
-another run. Upgrade suites use fixed earlier versions, including Windows L1
-from `0.1.24` to the candidate; they do not automatically select the previous
-formal release.
+another run. `release-upgrade` reads the exact `previousRelease.version` from
+the candidate record and runs a real upgrade to this same tarball: client-free
+on Ubuntu/macOS/Windows, plus Ubuntu configuration migration for each of Codex,
+Claude, OpenCode and CodeBuddy. The scoped loopback registry serves candidate
+metadata from the tarball, not from the old installation. This upgrade uses
+`update --latest` without `--force`, exercising public version comparison;
+only the same-version active-transition fixture needs `--force`. Backend replacement
+uses `instanceId`, and saved account/configuration/personal memory, cleared
+transition state and cleanup are mandatory. `release-upgrade-result` verifies
+all seven expected JSON reports and requires matrix success. Missing or invalid
+previous-release identity fails; an initial release has no predecessor only
+when both tag and npm history explicitly establish that fact. L1 retains its
+separate Windows platform regression from `0.1.24`.
+
+Release acceptance also requires the Windows/Ubuntu
+[active-transition result](#targeted-active-client-transitions). Its candidate
+reinstall checks product-owned shutdown while the dynamic previous-release
+matrix verifies migration from the previous formal version. Both use
+`installed-transition-support.mjs` for saved-state and replacement assertions.
+
+Offline `legacy-upgrade-migration.test.mjs` fixtures preserve the `0.1.17` and
+`0.1.18` completion records, CRLF/private configuration, immutable Hook generations,
+Codex/Claude/OpenCode/CodeBuddy registration upgrades and personal memory. Cursor
+was absent from those releases, so that fixture checks first-install preservation
+of existing user Hooks. Full client diagnostics retain candidate-side reinstall,
+download rejection and postinstall recovery, without fixed historical upgrades.
 
 Publishing stays manual and must use the accepted file:
 
@@ -1197,22 +1339,23 @@ and the existing native matrices consume the same artifact. The local
 behavior; `make test` alone does not validate an installed tarball.
 
 Native jobs use isolated homes and the shared candidate. Codex 0.147.0 remains
-the baseline. PR accepted runs use the three-OS full suites described below;
+the baseline. PR accepted runs use three-OS probes; the default local full
+profile retains the broader diagnostic suites described below;
 PR baseline runs one Ubuntu/Node 24 probe. Release adds Ubuntu/Node 20 baseline.
 The independent radar probes latest Ubuntu/Windows; promotion and release-day
 observation add macOS. Requested and actual versions must match without fallback.
-The `Codex functional result` summary requires the package and entire matrix to
-succeed; failed, cancelled, or skipped dependencies fail it. Provider-only manual
-runs use a different result name and cannot supply this functional result. This
+The reusable Codex result and serial macOS result require all expected probe
+reports and successful jobs; failed, cancelled or skipped selected dependencies
+block acceptance. Provider-only manual runs cannot supply native acceptance. This
 workflow does not configure repository branch protection.
 The lifecycle check exercises
 specific rejected-input diagnostics, real-terminal cancellation and masked credential input,
 failed setup and recovery, repeated setup, native plugin registration, Hook
 trust, stop/start, and uninstall/reinstall. A scoped local npm registry serves
 the candidate to the real public `update --latest` command: an initial artifact
-download failure must preserve the installed 0.1.17 package and running Backend,
-then a terminal-driven retry must activate the candidate. The installed candidate
-also runs its own forced update through the scoped registry. Successful updates
+download failure must preserve the installed candidate and running Backend.
+The candidate also runs its own forced update through the scoped registry;
+previous-formal-release upgrades are verified by the release matrix above. Successful updates
 must retire the old Backend process and establish a new instance with a matching
 health response. Terminal credential checks cover both raw output and visible
 text after ANSI controls are removed. Unicode and spaces in
@@ -1325,14 +1468,14 @@ To reproduce on macOS or Linux inside an isolated development environment:
 
 ```bash
 memorax_dev make npm-package-check
-scripts/ci/codex/codex-install-check.sh dist/npm/tarballs 0.147.0 0.1.17
+scripts/ci/codex/codex-install-check.sh dist/npm/tarballs 0.147.0
 ```
 
 On Windows, download the workflow's `memorax-code-package-attempt<N>` artifact into `dist/npm/tarballs`,
 then use a disposable PowerShell 7 session with Node.js and npm on PATH:
 
 ```powershell
-./scripts/ci/codex/codex-install-check.ps1 -TarballDirectory dist/npm/tarballs -CodexVersion 0.147.0 -PreviousVersion 0.1.17
+./scripts/ci/codex/codex-install-check.ps1 -TarballDirectory dist/npm/tarballs -CodexVersion 0.147.0
 ```
 
 The Windows wrapper removes its temporary npm directory from the user PATH in
@@ -1391,22 +1534,22 @@ building or invoking npm's dry-run.
 
 ### OpenCode Functional CI
 
-The same workflow has an independent OpenCode matrix and an `OpenCode functional
-result` check. It consumes the package job's exact tarball, without rebuilding
+The same workflow calls the shared Linux/Windows OpenCode probe matrix and
+includes OpenCode in the serial macOS result. It consumes the package job's exact tarball, without rebuilding
 per client or operating system. OpenCode 1.18.18 is the reproducible baseline.
-Accepted PR/release cells use full suites on three OSes with Node 24; baseline
+Accepted PR/release cells use probes on three OSes with Node 24; baseline
 uses Ubuntu/Node 24 probe, plus Ubuntu/Node 20 in release. Latest runs only in
 the radar and non-blocking release observation. First-turn command completion
 and Backend readiness remain mandatory in both profiles. Failed, cancelled or
 skipped required jobs fail this result. Provider-only runs neither matrix.
 
-OpenCode follows the same acceptance goals as [Codex](#codex-functional-ci),
+OpenCode's full diagnostic profile follows the same goals as [Codex](#codex-functional-ci),
 using its own plugin, native SDK messages, tools, and permission protocol:
 
 | Shared acceptance goal | OpenCode evidence |
 | --- | --- |
 | Lifecycle and protected configuration | Real npm installation, terminal setup and cancellation, repeated setup, stop/start, uninstall/reinstall; preserve account, client choices, provider settings, and synthetic personal memory |
-| Upgrade and recovery | Published 0.1.18 to candidate through the public updater; controlled download and postinstall failures, Backend replacement, recovery and retry |
+| Upgrade and recovery | Candidate forced reinstall through the public updater; controlled download and postinstall failures, Backend replacement, recovery and retry; previous formal release covered by the release-upgrade matrix |
 | Setup interruption | After config publication, before Backend start, after Backend start, and cancellation at the replacement-key prompt; saved-account retry and Search |
 | Native memory flow | Real sessions and continuation, complete selected Unicode content, redaction, workspace isolation, installed CLI and scripted Skill Search/Add |
 | Permissions and interruption | Native approval requests, actual file effects, denied and interrupted turns, and pending requests; interrupted turns must not trigger automatic Add |
@@ -1477,14 +1620,14 @@ package and run the baseline. To reuse an already validated package or select
 another exact client version:
 
 ```bash
-bash scripts/ci/opencode/opencode-install-check.sh dist/npm/tarballs 1.18.18 0.1.18
+bash scripts/ci/opencode/opencode-install-check.sh dist/npm/tarballs 1.18.18
 ```
 
 On native Windows, download the `memorax-code-package-attempt<N>` artifact and use a disposable
 PowerShell 7 session with Node.js, npm, and Git for Windows available:
 
 ```powershell
-./scripts/ci/opencode/opencode-install-check.ps1 -TarballDirectory dist/npm/tarballs -OpenCodeVersion 1.18.18 -PreviousVersion 0.1.18
+./scripts/ci/opencode/opencode-install-check.ps1 -TarballDirectory dist/npm/tarballs -OpenCodeVersion 1.18.18
 ```
 
 The Windows wrapper reuses the same exact-prefix user PATH cleanup guard as
@@ -1495,13 +1638,13 @@ injects a prebuilt Repo Memory bundle.
 
 ### Claude Native Smoke CI
 
-The same workflow adds an independent Claude Code matrix and a `Claude native
-smoke result` check. It covers the shared installation, upgrade recovery, setup
-interruption, native memory, scripted Skill, permission, and Repo Memory global
-configuration categories. Client-specific evidence and exclusions below still
+The same workflow calls the shared Claude Linux/Windows probe matrix and
+includes Claude in serial macOS L2. The default local full profile retains
+installation, upgrade recovery, setup interruption, native memory, scripted
+Skill, permission and Repo Memory global configuration categories. Client-specific evidence and exclusions below still
 differ from the Codex and OpenCode suites. It consumes the package job's exact
 validated tarball and installs the official Claude Code CLI. Version 2.1.277 is
-the baseline. Accepted PR/release cells use three-OS Node 24 full suites;
+the baseline. Accepted PR/release cells use three-OS Node 24 probes;
 baseline uses Ubuntu/Node 24 probe and release adds Ubuntu/Node 22, Claude's
 effective minimum. Latest probes belong to the separate radar/observation.
 Equal versions never erase the different Node or profile checks.
@@ -1522,9 +1665,8 @@ plugin registration is not Codex Hook trust, and comparing the stable shell does
 not claim that every cached runtime file was replaced.
 
 A scoped local npm registry serves the candidate to the public updater. The
-suite upgrades published MemoraX Code 0.1.18 to the candidate, first rejecting the
-artifact download and then retrying through a real terminal. It also exercises
-the candidate's forced reinstall and a controlled npm postinstall failure after
+full suite rejects an artifact download without disturbing the running candidate.
+It exercises the candidate's forced reinstall and a controlled npm postinstall failure after
 Backend retirement, followed by recovery. Successful replacement requires the
 old Backend process to exit and a new instance to match its health response.
 Saved account fields, explicit client and feature choices, synthetic personal
@@ -1626,17 +1768,17 @@ and run the baseline. To reuse a validated artifact or select another exact
 Claude version:
 
 ```bash
-bash scripts/ci/claude/claude-install-check.sh dist/npm/tarballs 2.1.277 0.1.18
+bash scripts/ci/claude/claude-install-check.sh dist/npm/tarballs 2.1.277
 ```
 
 On native Windows, download the `memorax-code-package-attempt<N>` artifact and use a disposable
 PowerShell 7 session with Node.js 22 or later, npm, and Git for Windows:
 
 ```powershell
-./scripts/ci/claude/claude-install-check.ps1 -TarballDirectory dist/npm/tarballs -ClaudeVersion 2.1.277 -PreviousVersion 0.1.18
+./scripts/ci/claude/claude-install-check.ps1 -TarballDirectory dist/npm/tarballs -ClaudeVersion 2.1.277
 ```
 
-Local `node scripts/ci/claude/claude-e2e.mjs [TARBALL_DIR] [CLAUDE_VERSION] [PREVIOUS_VERSION]`
+Local `node scripts/ci/claude/claude-e2e.mjs [TARBALL_DIR] [CLAUDE_VERSION]`
 delegates to the platform wrappers. It does not build or validate the package
 itself; use the Make target when the artifact has not already passed
 `npm-package-check`.
@@ -1644,10 +1786,10 @@ itself; use the Make target when the artifact has not already passed
 ### CodeBuddy Functional CI
 
 The CodeBuddy Code matrix uses the same workflow and validated MemoraX Code
-tarball, with a separate `CodeBuddy functional result` check.
+tarball, through the reusable Linux/Windows workflow and serial macOS result.
 It installs the official `@tencent-ai/codebuddy-code` npm package. Version
-2.159.0 is the baseline. Accepted PR/release cells use three-OS Node 24 full
-suites; baseline uses Ubuntu/Node 24 probe and release adds Ubuntu/Node 20.
+2.159.0 is the baseline. Accepted PR/release cells use three-OS Node 24
+probes; baseline uses Ubuntu/Node 24 probe and release adds Ubuntu/Node 20.
 Latest probes belong to the radar/observation. Requested and installed versions
 must match, and equal versions do not erase Node/profile-specific checks.
 
@@ -1664,7 +1806,7 @@ receiver:
 | Functional scenario | Evidence |
 | --- | --- |
 | Installation and lifecycle | Empty or multiline stdin rejection, real-PTY cancellation and hidden credentials, fresh and repeated setup, port-conflict recovery, stop/start, uninstall/reinstall, and retained account, model settings, and synthetic memory |
-| Upgrade and failure recovery | Published `0.1.18` to candidate upgrade, failed artifact download retaining the old Backend, forced reinstall, injected postinstall exit `23`, and recovery/retry through public commands |
+| Upgrade and failure recovery | Candidate forced reinstall, failed artifact download retaining the running Backend, injected postinstall exit `23`, and recovery/retry through public commands; previous formal release covered by the release-upgrade matrix |
 | Setup interruption | Interruption after configuration publication, before and after Backend start, and at the saved-account API-key prompt; retry without re-entering the account, followed by a native turn and saved-account Search |
 | Cold first turn | Native session, Hook reminder in model context, and complete three-part Unicode prompt and answer in automatic Add |
 | Same-session resume and tool | The real client resumes the exact session, executes Bash, and correlates native tool IDs, arguments, results, session environment, and completed content |
@@ -1674,7 +1816,7 @@ receiver:
 | Permission control | Native preallow, approval, denial, cancellation, interruption while waiting, and interruption of an in-flight tool, with actual file effects and same-session recovery |
 | Repo Memory global configuration | A real foreground Hook starts the installed native worker in an isolated Git repository; foreground and worker requests use the globally configured synthetic model and local endpoint |
 
-The native Memory suite requires six completed turns, thirteen model requests,
+The full native Memory suite requires six completed turns, thirteen model requests,
 and eleven Memory requests: six automatic Add, two explicit Add, and three
 explicit Search. Independent native JSONL selection, trace correlation,
 workspace identity, idempotency, and native timestamps when present are checked.
@@ -1775,17 +1917,17 @@ On macOS or Linux, `memorax_dev make test-codebuddy-e2e` validates the package
 and runs the baseline. To reuse a validated artifact:
 
 ```bash
-bash scripts/ci/codebuddy-workbuddy/codebuddy-install-check.sh dist/npm/tarballs 2.159.0 0.1.18
+bash scripts/ci/codebuddy-workbuddy/codebuddy-install-check.sh dist/npm/tarballs 2.159.0
 ```
 
 On native Windows, use a disposable PowerShell 7 session with Node.js 20 or
 later, npm, and Git for Windows:
 
 ```powershell
-./scripts/ci/codebuddy-workbuddy/codebuddy-install-check.ps1 -TarballDirectory dist/npm/tarballs -CodeBuddyVersion 2.159.0 -PreviousVersion 0.1.18
+./scripts/ci/codebuddy-workbuddy/codebuddy-install-check.ps1 -TarballDirectory dist/npm/tarballs -CodeBuddyVersion 2.159.0
 ```
 
-`node scripts/ci/codebuddy-workbuddy/codebuddy-e2e.mjs [TARBALL_DIR] [CODEBUDDY_VERSION] [PREVIOUS_VERSION]`
+`node scripts/ci/codebuddy-workbuddy/codebuddy-e2e.mjs [TARBALL_DIR] [CODEBUDDY_VERSION]`
 delegates to the platform wrappers. It does not itself build or validate the
 package; use the Make target when the artifact has not passed
 `npm-package-check`.
@@ -1916,7 +2058,7 @@ Memory worker suites with its tarball directory, the actual bundled
 
 ```bash
 memorax_dev node scripts/ci/codebuddy-workbuddy/workbuddy-e2e.mjs dist/npm/tarballs \
-  "$WORKBUDDY_BUNDLED_COMMAND" "$WORKBUDDY_RUNTIME_VERSION" 0.1.18
+  "$WORKBUDDY_BUNDLED_COMMAND" "$WORKBUDDY_RUNTIME_VERSION"
 ```
 
 The runner reuses the CodeBuddy installation wrappers with an explicit
@@ -1926,7 +2068,7 @@ for Windows. The supplied bundle is read-only; only MemoraX Code and test-only
 package is installed for WorkBuddy. The wrapper validates the bundled path
 before installation, and the suites verify the exact runtime version and
 WorkBuddy plugin metadata. CodeBuddy's existing invocation and full suite remain
-unchanged. When the verified WorkBuddy bundle contains `dist/codebuddy-lite-wb.mjs`,
+available. When the verified WorkBuddy bundle contains `dist/codebuddy-lite-wb.mjs`,
 the isolated test environment sets `CODEBUDDY_FORCE_LITE_WB_BUNDLE=1`, matching
 the official desktop host. Recent bundles omit the generic headless/TUI entrypoints;
 the public `bin/codebuddy` launcher must select the shipped lite runtime. Older
@@ -1938,7 +2080,7 @@ bundled runtime; CodeBuddy results are not substitutes.
 
 The shared lifecycle cases cover rejected stdin, real-terminal cancellation and
 hidden credentials, fresh/repeated setup, port-conflict recovery, stop/start,
-uninstall/reinstall, configuration retention, previous-version upgrade, rejected
+uninstall/reinstall, configuration retention, candidate replacement, rejected
 artifact download, forced reinstall, postinstall failure, and recovery/retry.
 Four setup-interruption cases cover configuration publication, before/after
 Backend start, and saved-account key cancellation. Recovery verifies the saved
@@ -2079,10 +2221,9 @@ source, signature, hash, Chromium sandbox or native SQLite authority checks.
 
 Full desktop diagnostic cells first run `scripts/ci/cursor/cursor-lifecycle-check.mjs TARBALL REPORT_DIR` in
 an isolated npm prefix and client/Backend home. It covers fresh/repeated setup,
-uninstall/reinstall, saved account/configuration retention, real upgrade from
-published MemoraX Code **0.1.18**, rejected download, replacement failure and retry.
-That baseline predates Cursor support: its Backend must be ready before upgrade,
-and the candidate must install the complete Cursor integration. Four real-PTY
+uninstall/reinstall, saved account/configuration retention, candidate forced
+replacement, rejected download, replacement failure and retry. The offline
+legacy fixture owns the pre-Cursor registration boundary. Four real-PTY
 setup interruptions cover `after-config-write`, `before-backend-start`,
 `after-backend-start` and `saved-account-key-cancel`. A test-only child gate and
 the existing Backend lock control these boundaries; recovery requires no account
