@@ -11,8 +11,8 @@ if [[ -n "${MEMORAX_ACCEPTANCE_REPORT_PATH:-}" ]]; then
   exec node "$(dirname "${BASH_SOURCE[0]}")/../shared/native-install-runner.mjs" opencode "$@"
 fi
 
-if [[ $# -lt 2 || $# -gt 3 || ! "$(uname -s)" =~ ^(Darwin|Linux)$ ]]; then
-  echo "Usage (macOS/Linux): bash scripts/ci/opencode/opencode-install-check.sh TARBALL_DIR OPENCODE_VERSION [PREVIOUS_VERSION]" >&2
+if [[ $# -ne 2 || ! "$(uname -s)" =~ ^(Darwin|Linux)$ ]]; then
+  echo "Usage (macOS/Linux): bash scripts/ci/opencode/opencode-install-check.sh TARBALL_DIR OPENCODE_VERSION" >&2
   exit 1
 fi
 
@@ -24,11 +24,10 @@ github_actions="${GITHUB_ACTIONS:-false}"
 evidence_tool="$repo_root/scripts/ci/shared/ci-evidence.mjs"
 tarball_dir="$(cd "$1" && pwd)"
 opencode_version="$2"
-previous_version="${3:-0.1.18}"
 npm_command="$(command -v npm)"
-for version in "$opencode_version" "$previous_version"; do
+for version in "$opencode_version"; do
   [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
-    echo 'Client and previous package versions must be exact stable versions.' >&2
+    echo 'Client versions must be exact stable versions.' >&2
     exit 1
   }
 done
@@ -118,7 +117,7 @@ package_root="$test_root/npm/lib/node_modules/@memorax/memorax-code"
 opencode="$test_root/npm/bin/opencode"
 ledger phase suites
 run_suite opencode-install-smoke isolated_suite node "$repo_root/scripts/ci/opencode/opencode-install-smoke.mjs" \
-  "$package_root" "$opencode" "$tarball" "$npm_command" "$previous_version" \
+  "$package_root" "$opencode" "$tarball" "$npm_command" \
   "$test_root/terminal/node_modules/node-pty" "$repo_root/scripts/ci/opencode/opencode-setup-pty.mjs" "$opencode_version"
 run_suite opencode-native-check isolated_suite node "$repo_root/scripts/ci/opencode/opencode-native-check.mjs" "$package_root" "$opencode"
 run_suite opencode-permissions-check isolated_suite node "$repo_root/scripts/ci/opencode/opencode-permissions-check.mjs" "$package_root" "$opencode"

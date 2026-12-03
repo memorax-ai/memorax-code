@@ -1,7 +1,6 @@
 param(
   [Parameter(Mandatory = $true)][string]$TarballDirectory,
   [Parameter(Mandatory = $true)][ValidatePattern('^\d+\.\d+\.\d+$')][string]$CodexVersion,
-  [ValidatePattern('^\d+\.\d+\.\d+$')][string]$PreviousVersion = '0.1.17',
   [ValidateSet('full', 'probe')][string]$Profile = 'full',
   [switch]$IncludeRepoMemory,
   [string]$ReportPath = $env:MEMORAX_ACCEPTANCE_REPORT_PATH
@@ -9,7 +8,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 if ($Profile -eq 'probe' -or $ReportPath -or $IncludeRepoMemory) {
-  $arguments = @('codex', $TarballDirectory, $CodexVersion, $PreviousVersion)
+  $arguments = @('codex', $TarballDirectory, $CodexVersion)
   $arguments += @('--profile', $Profile)
   if ($IncludeRepoMemory) { $arguments += '--include-repo-memory' }
   if ($ReportPath) { $arguments += @('--report', $ReportPath) }
@@ -83,7 +82,7 @@ Write-CiLedger phase suites
 Write-CiLedger start codex-install-smoke
 & node (Join-Path $repoRoot 'scripts/ci/codex/codex-install-smoke.mjs') `
   (Join-Path $prefix 'node_modules/@memorax/memorax-code') (Join-Path $prefix 'codex.cmd') `
-  $tarball $npmCommand $PreviousVersion `
+  $tarball $npmCommand `
   (Join-Path $testRoot 'terminal/node_modules/node-pty') (Join-Path $repoRoot 'scripts/ci/codex/codex-setup-pty.mjs') $CodexVersion
 $suiteExit = $LASTEXITCODE
 Write-CiLedger end codex-install-smoke $suiteExit

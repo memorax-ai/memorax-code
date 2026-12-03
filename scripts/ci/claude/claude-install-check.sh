@@ -11,8 +11,8 @@ if [[ -n "${MEMORAX_ACCEPTANCE_REPORT_PATH:-}" ]]; then
   exec node "$(dirname "${BASH_SOURCE[0]}")/../shared/native-install-runner.mjs" claude "$@"
 fi
 
-if [[ $# -lt 2 || $# -gt 3 || ! "$(uname -s)" =~ ^(Darwin|Linux)$ ]]; then
-  echo 'Usage (macOS/Linux): bash scripts/ci/claude/claude-install-check.sh TARBALL_DIR CLAUDE_VERSION [PREVIOUS_VERSION]' >&2
+if [[ $# -ne 2 || ! "$(uname -s)" =~ ^(Darwin|Linux)$ ]]; then
+  echo 'Usage (macOS/Linux): bash scripts/ci/claude/claude-install-check.sh TARBALL_DIR CLAUDE_VERSION' >&2
   exit 1
 fi
 
@@ -23,11 +23,10 @@ github_actions="${GITHUB_ACTIONS:-false}"
 evidence_tool="$repo_root/scripts/ci/shared/ci-evidence.mjs"
 tarball_dir="$(cd "$1" && pwd)"
 claude_version="$2"
-previous_version="${3:-0.1.18}"
 npm_command="$(command -v npm)"
-for version in "$claude_version" "$previous_version"; do
+for version in "$claude_version"; do
   [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
-    echo 'Client and previous package versions must be exact stable versions.' >&2
+    echo 'Client versions must be exact stable versions.' >&2
     exit 1
   }
 done
@@ -137,7 +136,7 @@ printf 'Claude Code requested: %s; installed: %s\n' "$claude_version" "$claude_v
 ledger phase suites
 run_suite claude-install-smoke isolated_suite node "$repo_root/scripts/ci/claude/claude-install-smoke.mjs" \
   "$test_root/npm/lib/node_modules/@memorax/memorax-code" \
-  "$test_root/npm/bin/claude" "$tarball" "$npm_command" "$previous_version" \
+  "$test_root/npm/bin/claude" "$tarball" "$npm_command" \
   "$test_root/terminal/node_modules/node-pty" "$repo_root/scripts/ci/claude/claude-setup-pty.mjs" "$claude_version"
 run_suite claude-install-interruption-check isolated_suite node "$repo_root/scripts/ci/claude/claude-install-interruption-check.mjs" \
   "$test_root/npm/lib/node_modules/@memorax/memorax-code" \

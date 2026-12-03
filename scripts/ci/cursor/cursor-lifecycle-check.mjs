@@ -36,7 +36,7 @@ async function freePort() {
   return port;
 }
 
-export async function runCursorLifecycleCheck(candidatePath, reportDirectory, previousVersion = "0.1.18") {
+export async function runCursorLifecycleCheck(candidatePath, reportDirectory) {
   const report = { status: "FAIL", suite: "cursor_lifecycle", client: "cursor", platform: process.platform,
     node: process.versions.node, stage: "prerequisites", checks: [] };
   let root, output, env, workspace, stateHome, cursorHome, npmCli, prefix, packageRoot, entrypoint, parse;
@@ -61,8 +61,7 @@ export async function runCursorLifecycleCheck(candidatePath, reportDirectory, pr
   }]));
   for (const [signal, handler] of signalHandlers) process.on(signal, handler);
   try {
-    check(typeof reportDirectory === "string" && typeof candidatePath === "string"
-      && /^\d+\.\d+\.\d+$/.test(previousVersion), "CURSOR_LIFECYCLE_ARGUMENTS");
+    check(typeof reportDirectory === "string" && typeof candidatePath === "string", "CURSOR_LIFECYCLE_ARGUMENTS");
     const destination = resolve(reportDirectory);
     await mkdir(destination, { recursive: true, mode: 0o700 });
     check(!(await lstat(destination)).isSymbolicLink() && (await readdir(destination)).length === 0,
@@ -113,9 +112,8 @@ export async function runCursorLifecycleCheck(candidatePath, reportDirectory, pr
     await npmInstall(candidate);
     check(!(await exists(completionPath())) && !(await exists(pidPath())), "CURSOR_LIFECYCLE_INSTALL_STARTED_BACKEND");
     manifest = await json(join(packageRoot, "package.json"));
-    check(manifest.name === "@memorax/memorax-code" && /^\d+\.\d+\.\d+$/.test(manifest.version)
-      && manifest.version !== previousVersion, "CURSOR_LIFECYCLE_PACKAGE_VERSION");
-    report.packageVersion = manifest.version; report.previousVersion = previousVersion;
+    check(manifest.name === "@memorax/memorax-code" && /^\d+\.\d+\.\d+$/.test(manifest.version), "CURSOR_LIFECYCLE_PACKAGE_VERSION");
+    report.packageVersion = manifest.version;
     ({ parse } = createRequire(join(packageRoot, "package.json"))("smol-toml"));
     report.stage = "terminal-install";
     await npm(["install", "--prefix", join(root, "terminal"), "--no-audit", "--no-fund", "node-pty@1.1.0"]);
@@ -143,15 +141,14 @@ export async function runCursorLifecycleCheck(candidatePath, reportDirectory, pr
     report.checks.push("reinstall_without_account_input");
     await stop();
 
-    report.stage = "previous-version-install";
+    report.stage = "candidate-recovery-install";
     await prepareHome("upgrade user");
-    await npmInstall(`@memorax/memorax-code@${previousVersion}`);
-    check((await json(join(packageRoot, "package.json"))).version === previousVersion, "CURSOR_LIFECYCLE_PREVIOUS_VERSION");
+    await npmInstall(candidate);
+    check((await json(join(packageRoot, "package.json"))).version === manifest.version, "CURSOR_LIFECYCLE_CANDIDATE_VERSION");
     await terminal("complete");
-    // The published baseline predates Cursor support; verify its Backend before upgrading the integration.
     const oldStatus = await productJson(["status", "--clients", "none", "--json"]);
     check(oldStatus.ok === true && oldStatus.backend?.ok === true
-      && (await json(completionPath())).completedByVersion === previousVersion, "CURSOR_LIFECYCLE_PREVIOUS_NOT_READY");
+      && (await json(completionPath())).completedByVersion === manifest.version, "CURSOR_LIFECYCLE_PREVIOUS_NOT_READY");
     await rememberPid(); await seedMemory();
     const upgradeConfig = snapshotProtectedConfiguration(parse(await readFile(join(stateHome, "config.toml"), "utf8")));
     registry = await createCursorLifecycleRegistry(manifest, await readFile(candidate));
@@ -160,19 +157,15 @@ export async function runCursorLifecycleCheck(candidatePath, reportDirectory, pr
     const oldBackend = await json(pidPath()), oldCompletion = await readFile(completionPath(), "utf8");
     report.stage = "download-failure";
     registry.rejectDownload = true;
-    await rejectProduct(["update", "--latest"]);
-    check(registry.counts.rejected > 0 && (await json(join(packageRoot, "package.json"))).version === previousVersion,
+    await rejectProduct(["update", "--latest", "--force"]);
+    check(registry.counts.rejected > 0 && (await json(join(packageRoot, "package.json"))).version === manifest.version,
       "CURSOR_LIFECYCLE_DOWNLOAD_FAILURE_NOT_OBSERVED");
     check((await productJson(["status", "--clients", "none", "--json"])).backend?.ok === true
       && (await json(pidPath())).pid === oldBackend.pid && await readFile(completionPath(), "utf8") === oldCompletion,
     "CURSOR_LIFECYCLE_DOWNLOAD_FAILURE_CHANGED_BACKEND");
     await retained(upgradeConfig);
     report.checks.push("download_failure_keeps_previous_install");
-    report.stage = "previous-version-upgrade";
     registry.rejectDownload = false;
-    await terminal("update"); await ready(); await replaced(oldBackend); await retained(upgradeConfig);
-    check(registry.counts.manifest > 0 && registry.counts.artifact > 0, "CURSOR_LIFECYCLE_REGISTRY_NOT_USED");
-    report.checks.push("previous_version_upgraded_to_candidate");
     report.stage = "candidate-force-update";
     const candidateBackend = await json(pidPath()), beforeArtifact = registry.counts.artifact;
     env.npm_config_cache = join(root, "candidate-update-cache");

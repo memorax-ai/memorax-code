@@ -1,7 +1,6 @@
 param(
   [Parameter(Mandatory = $true)][string]$TarballDirectory,
   [Parameter(Mandatory = $true)][ValidatePattern('^\d+\.\d+\.\d+$')][string]$OpenCodeVersion,
-  [ValidatePattern('^\d+\.\d+\.\d+$')][string]$PreviousVersion = '0.1.18',
   [ValidateSet('full', 'probe')][string]$Profile = 'full',
   [switch]$IncludeRepoMemory,
   [string]$ReportPath = $env:MEMORAX_ACCEPTANCE_REPORT_PATH
@@ -9,7 +8,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 if ($Profile -eq 'probe' -or $ReportPath -or $IncludeRepoMemory) {
-  $arguments = @('opencode', $TarballDirectory, $OpenCodeVersion, $PreviousVersion)
+  $arguments = @('opencode', $TarballDirectory, $OpenCodeVersion)
   $arguments += @('--profile', $Profile)
   if ($IncludeRepoMemory) { $arguments += '--include-repo-memory' }
   if ($ReportPath) { $arguments += @('--report', $ReportPath) }
@@ -91,7 +90,7 @@ Invoke-WithCodexTestUserPath -Prefix $prefix -Action {
   Write-CiLedger phase suites
   Write-CiLedger start opencode-install-smoke
   & node (Join-Path $repoRoot 'scripts/ci/opencode/opencode-install-smoke.mjs') `
-    $packageRoot $openCode $tarball $npmCommand $PreviousVersion `
+    $packageRoot $openCode $tarball $npmCommand `
     (Join-Path $testRoot 'terminal/node_modules/node-pty') (Join-Path $repoRoot 'scripts/ci/opencode/opencode-setup-pty.mjs') $OpenCodeVersion
   $suiteExit = $LASTEXITCODE
   Write-CiLedger end opencode-install-smoke $suiteExit

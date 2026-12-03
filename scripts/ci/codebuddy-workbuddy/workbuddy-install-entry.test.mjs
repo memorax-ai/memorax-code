@@ -78,7 +78,7 @@ test("WorkBuddy entry delegates resolved paths and selected client to the POSIX 
     const result = await run(process.execPath, [entry, "tarballs", "bundle/codebuddy", runtimeVersion]);
     assert.equal(result.code, 0);
     assert.deepEqual(await calls(), [{ command: "bash", args: [wrapper, join(root, "tarballs"), runtimeVersion,
-      "0.1.18", "workbuddy", join(root, "bundle/codebuddy"), "--profile", "full"] }]);
+      "workbuddy", join(root, "bundle/codebuddy"), "--profile", "full"] }]);
   });
 });
 
@@ -91,24 +91,23 @@ test("WorkBuddy entry delegates to the Windows PowerShell wrapper and preserves 
     await mkdir(fixtureScripts, { recursive: true });
     await copyFile(entry, fixtureEntry);
     await writeFile(fixtureWrapper, `param(
-  [string]$TarballDirectory, [string]$CodeBuddyVersion, [string]$PreviousVersion,
+  [string]$TarballDirectory, [string]$CodeBuddyVersion,
   [string]$Client, [string]$WorkBuddyCommand
 )
 [ordered]@{ wrapper = $PSCommandPath; cwd = (Get-Location).Path; edition = $PSVersionTable.PSEdition;
-  tarballs = $TarballDirectory; runtime = $CodeBuddyVersion; previous = $PreviousVersion;
+  tarballs = $TarballDirectory; runtime = $CodeBuddyVersion;
   client = $Client; command = $WorkBuddyCommand; extra = @($args) } | ConvertTo-Json -Compress
 exit ([int]$env:MEMORAX_TEST_WRAPPER_EXIT)
 `);
     const relativeCommand = join("bundle with spaces", ...bundlePaths.Windows);
-    for (const [previous, exitCode] of [[undefined, 0], ["0.1.17", 23]]) {
+    for (const exitCode of [0, 23]) {
       const args = [fixtureEntry, "tarballs with spaces", relativeCommand, runtimeVersion];
-      if (previous) args.push(previous);
       const result = await run(process.execPath, args,
         { PATH: process.env.PATH, MEMORAX_TEST_WRAPPER_EXIT: String(exitCode) });
       assert.equal(result.code, exitCode, result.stderr);
       assert.deepEqual(JSON.parse(result.stdout), {
         wrapper: fixtureWrapper, cwd: fixtureRepo, edition: "Core", tarballs: join(root, "tarballs with spaces"),
-        runtime: runtimeVersion, previous: previous ?? "0.1.18", client: "workbuddy",
+        runtime: runtimeVersion, client: "workbuddy",
         command: join(root, relativeCommand), extra: [],
       });
     }
@@ -123,7 +122,7 @@ test("the POSIX wrapper rejects invalid client or bundle before npm mutation", p
     const standalone = join(root, "standalone-codebuddy");
     await writeFile(standalone, "// Never executed.\n");
     for (const [client, path] of [["claude", command], ["codebuddy", command], ["workbuddy", standalone]]) {
-      const result = await run("/bin/bash", [wrapper, root, runtimeVersion, "0.1.18", client, path]);
+      const result = await run("/bin/bash", [wrapper, root, runtimeVersion, client, path]);
       assert.equal(result.code, 1);
       assert.deepEqual(await calls(), []);
     }
@@ -139,7 +138,7 @@ for (const client of ["codebuddy", "workbuddy"]) {
       const tarball = join(root, "memorax-memorax-code-0.1.19.tgz");
       await writeFile(tarball, "Synthetic artifact; never installed.\n");
       const args = [wrapper, root, runtimeVersion];
-      if (client === "workbuddy") args.push("0.1.18", client, command);
+      if (client === "workbuddy") args.push(client, command);
       const result = await run("/bin/bash", args);
       assert.equal(result.code, 0, result.stderr);
       const observed = await calls();
@@ -177,7 +176,7 @@ for (const failedSuite of ["codebuddy-background-check.mjs", "codebuddy-permissi
       await spy("node");
       const command = await bundle(true);
       await writeFile(join(root, "memorax-memorax-code-0.1.19.tgz"), "Synthetic artifact; never installed.\n");
-      const result = await run("/bin/bash", [wrapper, root, runtimeVersion, "0.1.18", "workbuddy", command]);
+      const result = await run("/bin/bash", [wrapper, root, runtimeVersion, "workbuddy", command]);
       assert.equal(result.code, 23);
       const checks = (await calls()).filter((call) => call.command.endsWith(".mjs"));
       assert.equal(checks.at(-2).command, failedSuite);

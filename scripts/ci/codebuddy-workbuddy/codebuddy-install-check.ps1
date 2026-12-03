@@ -1,7 +1,6 @@
 param(
   [Parameter(Mandatory = $true)][string]$TarballDirectory,
   [Parameter(Mandatory = $true)][ValidatePattern('^\d+\.\d+\.\d+$')][string]$CodeBuddyVersion,
-  [ValidatePattern('^\d+\.\d+\.\d+$')][string]$PreviousVersion = '0.1.18',
   [ValidateSet('codebuddy', 'workbuddy')][string]$Client = 'codebuddy',
   [string]$WorkBuddyCommand,
   [ValidateSet('full', 'probe')][string]$Profile = 'full',
@@ -11,7 +10,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 if ($Profile -eq 'probe' -or $ReportPath -or $IncludeRepoMemory) {
-  $arguments = @('codebuddy', $TarballDirectory, $CodeBuddyVersion, $PreviousVersion)
+  $arguments = @('codebuddy', $TarballDirectory, $CodeBuddyVersion)
   if ($Client -eq 'workbuddy') { $arguments += @('workbuddy', $WorkBuddyCommand) }
   $arguments += @('--profile', $Profile)
   if ($IncludeRepoMemory) { $arguments += '--include-repo-memory' }
@@ -124,7 +123,7 @@ Invoke-WithCodexTestUserPath -Prefix $prefix -Action {
     Write-CiLedger start codebuddy-lifecycle-check
     & node (Join-Path $repoRoot 'scripts/ci/codebuddy-workbuddy/codebuddy-lifecycle-check.mjs') `
       (Join-Path $prefix 'node_modules/@memorax/memorax-code') $nativeCommand `
-      $tarball $npmCommand $PreviousVersion (Join-Path $testRoot 'terminal/node_modules/node-pty') `
+      $tarball $npmCommand (Join-Path $testRoot 'terminal/node_modules/node-pty') `
       (Join-Path $repoRoot 'scripts/ci/codebuddy-workbuddy/codebuddy-setup-pty.mjs') $CodeBuddyVersion $Client
     $suiteExit = $LASTEXITCODE
     Write-CiLedger end codebuddy-lifecycle-check $suiteExit

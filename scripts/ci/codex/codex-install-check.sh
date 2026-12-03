@@ -11,8 +11,8 @@ if [[ -n "${MEMORAX_ACCEPTANCE_REPORT_PATH:-}" ]]; then
   exec node "$(dirname "${BASH_SOURCE[0]}")/../shared/native-install-runner.mjs" codex "$@"
 fi
 
-if [[ $# -lt 2 || $# -gt 3 || ! "$(uname -s)" =~ ^(Darwin|Linux)$ ]]; then
-  echo "Usage (macOS/Linux): scripts/ci/codex/codex-install-check.sh TARBALL_DIR CODEX_VERSION [PREVIOUS_VERSION]" >&2
+if [[ $# -ne 2 || ! "$(uname -s)" =~ ^(Darwin|Linux)$ ]]; then
+  echo "Usage (macOS/Linux): scripts/ci/codex/codex-install-check.sh TARBALL_DIR CODEX_VERSION" >&2
   exit 1
 fi
 
@@ -24,12 +24,7 @@ github_actions="${GITHUB_ACTIONS:-false}"
 evidence_tool="$repo_root/scripts/ci/shared/ci-evidence.mjs"
 tarball_dir="$(cd "$1" && pwd)"
 codex_version="$2"
-previous_version="${3:-0.1.17}"
 npm_command="$(command -v npm)"
-[[ "$previous_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
-  echo "PREVIOUS_VERSION must be an exact stable version." >&2
-  exit 1
-}
 [[ "$codex_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
   echo "CODEX_VERSION must be an exact stable version." >&2
   exit 1
@@ -94,7 +89,7 @@ isolated "$test_root/npm/bin/codex" --version
 ledger phase suites
 run_suite codex-install-smoke isolated_suite node "$repo_root/scripts/ci/codex/codex-install-smoke.mjs" \
   "$test_root/npm/lib/node_modules/@memorax/memorax-code" \
-  "$test_root/npm/bin/codex" "$tarball" "$npm_command" "$previous_version" \
+  "$test_root/npm/bin/codex" "$tarball" "$npm_command" \
   "$test_root/terminal/node_modules/node-pty" "$repo_root/scripts/ci/codex/codex-setup-pty.mjs" "$codex_version"
 run_suite codex-native-check isolated_suite node "$repo_root/scripts/ci/codex/codex-native-check.mjs" \
   "$test_root/npm/lib/node_modules/@memorax/memorax-code" "$test_root/npm/bin/codex"

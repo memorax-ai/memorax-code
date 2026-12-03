@@ -11,8 +11,8 @@ if [[ -n "${MEMORAX_ACCEPTANCE_REPORT_PATH:-}" ]]; then
   exec node "$(dirname "${BASH_SOURCE[0]}")/../shared/native-install-runner.mjs" codebuddy "$@"
 fi
 
-if [[ ( $# -ne 2 && $# -ne 3 && $# -ne 5 ) || ! "$(uname -s)" =~ ^(Darwin|Linux)$ ]]; then
-  echo 'Usage (macOS/Linux): bash scripts/ci/codebuddy-workbuddy/codebuddy-install-check.sh TARBALL_DIR RUNTIME_VERSION [PREVIOUS_VERSION [workbuddy BUNDLED_COMMAND]]' >&2
+if [[ ( $# -ne 2 && $# -ne 4 ) || ! "$(uname -s)" =~ ^(Darwin|Linux)$ ]]; then
+  echo 'Usage (macOS/Linux): bash scripts/ci/codebuddy-workbuddy/codebuddy-install-check.sh TARBALL_DIR RUNTIME_VERSION [workbuddy BUNDLED_COMMAND]' >&2
   exit 1
 fi
 
@@ -24,10 +24,9 @@ github_actions="${GITHUB_ACTIONS:-false}"
 evidence_tool="$repo_root/scripts/ci/shared/ci-evidence.mjs"
 tarball_dir="$(cd "$1" && pwd)"
 codebuddy_version="$2"
-previous_version="${3:-0.1.18}"
-client="${4:-codebuddy}"
-native_command="${5:-}"
-if [[ "$client" != codebuddy && "$client" != workbuddy ]] || [[ $# -eq 5 && "$client" != workbuddy ]]; then
+client="${3:-codebuddy}"
+native_command="${4:-}"
+if [[ "$client" != codebuddy && "$client" != workbuddy ]] || [[ $# -eq 4 && "$client" != workbuddy ]]; then
   echo 'Only the explicit WorkBuddy mode accepts a bundled command.' >&2
   exit 1
 fi
@@ -36,9 +35,9 @@ if [[ "$client" == workbuddy ]]; then
   node "$repo_root/scripts/ci/codebuddy-workbuddy/workbuddy-bundled-command-check.mjs" "$native_command"
 fi
 npm_command="$(command -v npm)"
-for version in "$codebuddy_version" "$previous_version"; do
+for version in "$codebuddy_version"; do
   [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
-    echo 'Client and previous package versions must be exact stable versions.' >&2
+    echo 'Client versions must be exact stable versions.' >&2
     exit 1
   }
 done
@@ -168,7 +167,7 @@ printf '%s runtime requested: %s; installed: %s\n' "$client" "$codebuddy_version
 ledger phase suites
 run_suite codebuddy-lifecycle-check isolated_suite node "$repo_root/scripts/ci/codebuddy-workbuddy/codebuddy-lifecycle-check.mjs" \
   "$test_root/npm/lib/node_modules/@memorax/memorax-code" \
-  "$native_command" "$tarball" "$npm_command" "$previous_version" \
+  "$native_command" "$tarball" "$npm_command" \
   "$test_root/terminal/node_modules/node-pty" "$repo_root/scripts/ci/codebuddy-workbuddy/codebuddy-setup-pty.mjs" "$codebuddy_version" "$client"
 run_suite codebuddy-install-interruption-check isolated_suite node "$repo_root/scripts/ci/codebuddy-workbuddy/codebuddy-install-interruption-check.mjs" \
   "$test_root/npm/lib/node_modules/@memorax/memorax-code" \

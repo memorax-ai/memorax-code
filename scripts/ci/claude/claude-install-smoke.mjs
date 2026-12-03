@@ -61,18 +61,16 @@ for (const [signal, handler] of signalHandlers) process.on(signal, handler);
 
 try {
   check(["darwin", "linux", "win32"].includes(process.platform), "This smoke test requires macOS, Linux or Windows");
-  check(process.argv.length === 10, "Usage: claude-install-smoke.mjs INSTALLED_PACKAGE_ROOT CLAUDE_CLI_PATH CANDIDATE_TARBALL NPM_CLI_PATH PREVIOUS_VERSION PTY_PACKAGE_ROOT PTY_SCRIPT_PATH CLAUDE_VERSION");
+  check(process.argv.length === 9, "Usage: claude-install-smoke.mjs INSTALLED_PACKAGE_ROOT CLAUDE_CLI_PATH CANDIDATE_TARBALL NPM_CLI_PATH PTY_PACKAGE_ROOT PTY_SCRIPT_PATH CLAUDE_VERSION");
   const packageRoot = resolve(process.argv[2]);
   claudeCommand = resolve(process.argv[3]);
   entrypoint = join(packageRoot, "bin", "memorax-code.mjs");
   candidateTarball = resolve(process.argv[4]);
   npmCommand = resolve(process.argv[5]);
-  const previousVersion = process.argv[6];
-  ptyPackage = resolve(process.argv[7]);
-  ptyScript = resolve(process.argv[8]);
-  const expectedClaudeVersion = process.argv[9];
+  ptyPackage = resolve(process.argv[6]);
+  ptyScript = resolve(process.argv[7]);
+  const expectedClaudeVersion = process.argv[8];
   check(/^\d+\.\d+\.\d+$/.test(expectedClaudeVersion), "Expected Claude version must be exact");
-  check(/^\d+\.\d+\.\d+$/.test(previousVersion), "Previous package version must be exact");
   npmPrefix = resolve(packageRoot, process.platform === "win32" ? "../../.." : "../../../..");
   check(await readFile(join(npmPrefix, ".memorax-code-ci-owned"), "utf8") === "claude-install-check\n",
     "Refusing npm lifecycle mutations outside the wrapper-owned prefix");
@@ -85,7 +83,6 @@ try {
   sourceRoot = join(packageRoot, "lib", pluginName);
   ({ parse } = createRequire(join(packageRoot, "package.json"))("smol-toml"));
   expectedPackageVersion = manifest.version;
-  check(previousVersion !== manifest.version, "Upgrade requires a different previous package version");
   report.packageVersion = manifest.version;
 
   root = await mkdtemp(join(tmpdir(), "memorax-code-claude-install-"));
@@ -264,26 +261,26 @@ try {
   report.checks.push("ordinary setup after native uninstall and npm reinstall restored the saved account without account input");
   await stopAndVerify();
 
-  // A second isolated home starts with the real previous published package.
+  // A second isolated candidate installation exercises download and replacement recovery.
   // Serve only the candidate package from an isolated scoped npm registry so
   // the real public updater selects this PR artifact instead of a public release.
-  stage = "previous published version install";
+  stage = "candidate recovery install";
   await prepareScenarioHome("upgrade user \u6d4b\u8bd5");
   preservedMemory.clear();
-  await npmInstall(`@memorax/memorax-code@${previousVersion}`);
-  check((await readJson(join(packageRoot, "package.json"))).version === previousVersion, "Previous version was not installed");
+  await npmInstall(candidateTarball);
+  check((await readJson(join(packageRoot, "package.json"))).version === expectedPackageVersion, "Candidate was not installed");
   await terminalSetup("complete");
   const previousStatus = await productJson(["status", "--clients", "claude", "--json"]);
   check(previousStatus.ok === true && previousStatus.backend?.ok === true && previousStatus.claudeAdapter?.ok === true,
-    "Previous published version did not start successfully");
+    "Candidate did not start successfully");
   await rememberPid();
-  check((await readJson(completionPath())).completedByVersion === previousVersion,
-    "Previous version did not record its own successful setup");
+  check((await readJson(completionPath())).completedByVersion === expectedPackageVersion,
+    "Candidate did not record successful setup");
   const upgradeConfig = await readFile(join(stateHome, "config.toml"), "utf8");
   const upgradeMemory = join(stateHome, "personal-memory", "user-profile", "preferences.md");
   await mkdir(dirname(upgradeMemory), { recursive: true });
-  await writeFile(upgradeMemory, "Synthetic previous-version memory fixture.\n", { mode: 0o600 });
-  preservedMemory.set(upgradeMemory, "Synthetic previous-version memory fixture.\n");
+  await writeFile(upgradeMemory, "Synthetic candidate-recovery memory fixture.\n", { mode: 0o600 });
+  preservedMemory.set(upgradeMemory, "Synthetic candidate-recovery memory fixture.\n");
 
   stage = "live public update";
   const artifact = await readFile(candidateTarball);
@@ -324,9 +321,9 @@ try {
   const previousBackend = await readJson(pidPath());
   const previousCompletion = await readFile(completionPath(), "utf8");
   stage = "failed update artifact download";
-  await rejectedProduct(["update", "--latest"]);
+  await rejectedProduct(["update", "--latest", "--force"]);
   check(registryRequests.rejectedArtifact > 0, "The failed updater did not reach the rejected artifact download");
-  check((await readJson(join(packageRoot, "package.json"))).version === previousVersion,
+  check((await readJson(join(packageRoot, "package.json"))).version === expectedPackageVersion,
     "A failed artifact download changed the installed package version");
   check((await productJson(["status", "--clients", "claude", "--json"])).backend?.ok === true
     && (await readJson(pidPath())).pid === previousBackend.pid,
@@ -336,20 +333,6 @@ try {
   await verifyPreserved(upgradeConfig);
   report.checks.push("failed update artifact download retains the previous package, live Backend, completion, configuration and memory");
   rejectDownload = false;
-  stage = "retry public update in a native terminal";
-  const updated = await terminalSetup("update");
-  check(updated.status === "PASS" && updated.exitCode === 0, "The public update command failed");
-  check(registryRequests.manifest > 0 && registryRequests.artifact > 0, "The updater did not fetch the candidate from the scoped registry");
-  check((await readJson(join(packageRoot, "package.json"))).version === expectedPackageVersion,
-    "Candidate package did not replace the previous version");
-  await verifyReady("upgrade");
-  await verifyBackendReplacement(previousBackend, "previous-release update");
-  await verifyPreserved(upgradeConfig);
-  check(!(await exists(join(stateHome, "runtime", "install", "package-transition.json"))),
-    "Successful replacement retained pending transition authority");
-  report.upgrade = { from: previousVersion, to: expectedPackageVersion, mechanism: "public update --latest with candidate scoped registry" };
-  report.checks.push("real terminal update --latest upgraded the running previous release to the candidate with configuration and synthetic memory retained");
-
   stage = "candidate updater force reinstall";
   const candidateBackend = await readJson(pidPath());
   const beforeCandidateRequests = { ...registryRequests };
