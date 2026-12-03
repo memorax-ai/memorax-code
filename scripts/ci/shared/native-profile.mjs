@@ -69,6 +69,29 @@ export function assertReferenceContent(output, expected) {
 }
 export function nativeToolJson(output) {
   const text = String(output), start = text.indexOf("{"), end = text.lastIndexOf("}");
-  if (start < 0 || end <= start) throw new Error("NATIVE_SKILL_RESULT_JSON_MISSING");
-  return JSON.parse(text.slice(start, end + 1));
+  if (start < 0 || end <= start) {
+    throw Object.assign(new Error("NATIVE_SKILL_RESULT_JSON_MISSING"), { nativeCode: "NATIVE_SKILL_RESULT_JSON_MISSING" });
+  }
+  try { return JSON.parse(text.slice(start, end + 1)); } catch {}
+  for (let index = start; index >= 0 && index < text.length; index = text.indexOf("{", index + 1)) {
+    let depth = 0, inString = false, escaped = false;
+    for (let cursor = index; cursor < text.length; cursor += 1) {
+      const ch = text[cursor];
+      if (inString) {
+        if (escaped) escaped = false;
+        else if (ch === "\\") escaped = true;
+        else if (ch === '"') inString = false;
+      } else if (ch === '"') {
+        inString = true;
+      } else if (ch === "{") {
+        depth += 1;
+      } else if (ch === "}") {
+        depth -= 1;
+        if (depth === 0) {
+          try { return JSON.parse(text.slice(index, cursor + 1)); } catch { break; }
+        }
+      }
+    }
+  }
+  throw Object.assign(new Error("NATIVE_SKILL_RESULT_JSON_INVALID"), { nativeCode: "NATIVE_SKILL_RESULT_JSON_INVALID" });
 }

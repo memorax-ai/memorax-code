@@ -326,7 +326,7 @@ async function subscribeEvents(server) {
     wait: (predicate, after = 0) => waitFor(() => {
       check(!failure, failure);
       return events.slice(after).find(predicate);
-    }, "NATIVE_PERMISSION_EVENT_TIMEOUT", 45_000),
+    }, "NATIVE_PERMISSION_EVENT_TIMEOUT", process.platform === "win32" ? 150_000 : 60_000),
     async close() { controller.abort(); await finished; },
   };
 }

@@ -289,7 +289,7 @@ export async function createNativeHarness({ packageRoot, openCodeCommand, label 
       if (!diagnostics.listeningSeen) return false;
       return fetch(`${url}/global/health`, { headers, signal: AbortSignal.timeout(1000) })
         .then((response) => response.ok, () => false);
-    }, "NATIVE_OPENCODE_SERVER_START_TIMEOUT", 30_000);
+    }, "NATIVE_OPENCODE_SERVER_START_TIMEOUT", options.startTimeoutMs ?? (process.platform === "win32" ? 60_000 : 30_000));
     return server;
   }
   async function sdkRequest(path, options = {}) {
@@ -303,7 +303,7 @@ export async function createNativeHarness({ packageRoot, openCodeCommand, label 
       const response = await fetch(url, { method: options.method ?? "GET",
         headers: { ...server.headers, ...(options.body === undefined ? {} : { "content-type": "application/json" }), ...options.headers },
         ...(options.body === undefined ? {} : { body: JSON.stringify(options.body) }),
-        signal: options.signal ?? AbortSignal.timeout(options.timeoutMs ?? 60_000) });
+        signal: options.signal ?? AbortSignal.timeout(options.timeoutMs ?? (process.platform === "win32" ? 150_000 : 60_000)) });
       if (options.raw) return response;
       check(response.ok, `NATIVE_SDK_HTTP_${response.status}`);
       operation = "SDK_RESPONSE_READ";

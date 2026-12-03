@@ -53,8 +53,9 @@ test("native Skill verification requires content and JSON, not third-party line 
   assertReferenceContent("# Skill\nSearch and Add", "# Skill\nSearch and Add");
   assert.throws(() => assertReferenceContent("# Skill", "# Skill\nSearch and Add"));
   assert.throws(() => assertReferenceContent("    1\t# Skill\n    2\t --memory 'Indented line.' \\", "# Skill\n  --memory 'Indented line.' \\"));
-  assert.deepEqual(nativeToolJson('tool wrapper\n{"ok":true}\nfinished'), { ok: true });
-  assert.throws(() => nativeToolJson("not JSON"));
+  assert.deepEqual(nativeToolJson('tool wrapper\n{"ok":true,"nested":{"v":"}"}}\n<reminder>{ignored}</reminder>'), { ok: true, nested: { v: "}" } });
+  assert.throws(() => nativeToolJson("not JSON"), { nativeCode: "NATIVE_SKILL_RESULT_JSON_MISSING" });
+  assert.throws(() => nativeToolJson("{broken json}"), { nativeCode: "NATIVE_SKILL_RESULT_JSON_INVALID" });
 });
 test("unified native reports preserve frozen provenance and never count unconfirmed cleanup as passed", () => {
   const env = { CANDIDATE_SHA: "a".repeat(40), PACKAGE_SHA256: "b".repeat(64), PACKAGE_ARTIFACT_NAME: "candidate", GITHUB_RUN_ID: "123",

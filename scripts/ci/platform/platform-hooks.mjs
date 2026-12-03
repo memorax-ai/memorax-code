@@ -59,7 +59,8 @@ export async function checkHooks(context) {
       assert.equal(selected?.generationSource, "durable", "DEPLOYED_HOOK_GENERATION_MISSING");
       await invokeHook(context, hook, input, env, false, clientShell(client));
       const registry = await readJson(join(context.env.MEMORAX_CODE_HOME, "adapters", client === "claude" ? "claude-code" : client, "session-registry.json"));
-      assert.equal(registry.sessions[session].workspace, await realpath(context.workspace));
+      requireCheck(typeof registry.sessions[session]?.workspace === "string", "HOOK_SESSION_WORKSPACE_MISSING");
+      assert.equal(await realpath(registry.sessions[session].workspace), await realpath(context.workspace));
     });
   }
   const codebuddy = await installedModule(context, "memorax-code-codebuddy-adapter/src/config.mjs");

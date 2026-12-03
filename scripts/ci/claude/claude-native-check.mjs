@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { configureNativeProfile, writeSuiteReceipt, assertReferenceContent } from "../shared/native-profile.mjs";
+import { configureNativeProfile, writeSuiteReceipt, assertReferenceContent, nativeToolJson } from "../shared/native-profile.mjs";
 const { profile, includeRepoMemory } = configureNativeProfile();
 import { createHash } from "node:crypto";
 import { mkdir, readFile, readdir, realpath } from "node:fs/promises";
@@ -147,7 +147,8 @@ try {
             description: `Run the installed Coding Memory ${operation} command`, timeout: 15000 }, `memory-${operation}`)] };
         },
         (body) => {
-          const result = JSON.parse(toolResult(body, `memory-${operation}`).trim());
+          const rawResult = toolResult(body, `memory-${operation}`);
+          const result = profile === "probe" ? nativeToolJson(rawResult) : JSON.parse(rawResult.trim());
           if (operation === "search") assertSearchResult(result, { query, memory: searchResult });
           else check(result.ok === true && result.action === "memory.add" && result.receipt?.accepted === true,
             "NATIVE_SKILL_ADD_RESULT_MISMATCH");

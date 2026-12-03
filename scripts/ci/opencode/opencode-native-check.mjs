@@ -296,7 +296,11 @@ async function turn({ prompt, answer, sessionId, cwd = harness.workspace, expect
     step += 1;
     return result;
   });
-  const output = await harness.runOpenCode(prompt, { sessionId, cwd });
+  // Cold first turn installs OpenCode runtime/plugin npm dependencies into a fresh OPENCODE_CONFIG_DIR.
+  const timeoutMs = !sessionId && expectedTurns.length === 0
+    ? (process.platform === "win32" ? 240_000 : 180_000)
+    : 90_000;
+  const output = await harness.runOpenCode(prompt, { sessionId, cwd, timeoutMs });
   check(output.sessionId && (!sessionId || output.sessionId === sessionId), "NATIVE_RESUME_IDENTITY_MISMATCH");
   check(!output.events.some((event) => event.type === "error"), "NATIVE_TURN_REPORTED_ERROR");
   assertCompleteText(output.text, answer, "NATIVE_FINAL_OUTPUT_INCOMPLETE");
