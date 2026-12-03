@@ -307,32 +307,6 @@ export function collectCursorAppStopDiagnostics({ stdout, exitCode, signal, time
     cursorAdapter: { present: record(result?.cursorAdapter), ok: cursorAdapter.ok === true } });
 }
 
-export function projectCursorAppWindowsStopDiagnostics(value) {
-  const exitCode = (code) => Number.isInteger(code) && code >= 0 && code <= 0xffff_ffff ? code : null;
-  return {
-    taskkillExitCode: exitCode(value?.taskkillExitCode), childExitCode: exitCode(value?.childExitCode),
-    childSignal: value?.childSignal == null ? "none" : enumValue(value.childSignal,
-      ["none", "SIGABRT", "SIGBUS", "SIGILL", "SIGKILL", "SIGSEGV", "SIGTERM", "SIGTRAP", "other"], "none"),
-    timedOut: value?.timedOut === true, outputOverflow: value?.outputOverflow === true,
-    markers: { processNotFound: value?.markers?.processNotFound === true, accessDenied: value?.markers?.accessDenied === true },
-  };
-}
-
-export function collectCursorAppWindowsStopDiagnostics({ error, child } = {}) {
-  let stderr = "";
-  if (typeof error?.stderr === "string" && error.stderr.length <= 64 * 1024 && Buffer.byteLength(error.stderr) <= 64 * 1024) {
-    stderr = error.stderr;
-  } else if (Buffer.isBuffer(error?.stderr) && error.stderr.length <= 64 * 1024) stderr = error.stderr.toString("utf8");
-  return projectCursorAppWindowsStopDiagnostics({ taskkillExitCode: error?.code,
-    childExitCode: child?.exitCode, childSignal: child?.signalCode,
-    timedOut: error?.code === "ETIMEDOUT" || (error?.killed === true && error?.code !== "ERR_CHILD_PROCESS_STDIO_MAXBUFFER"),
-    outputOverflow: error?.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER",
-    markers: {
-      processNotFound: /(?:^|\r?\n)ERROR: The process "[0-9]{1,10}" not found\.(?:\r?\n|$)/.test(stderr),
-      accessDenied: /(?:^|\r?\n)(?:ERROR|Reason): Access is denied\.(?:\r?\n|$)/.test(stderr),
-    } });
-}
-
 export function projectCursorAppDiagnostics(value) {
   const store = record(value?.turnStore) ? value.turnStore : {}, trace = record(value?.trace) ? value.trace : {};
   return {

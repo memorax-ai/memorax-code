@@ -112,7 +112,7 @@ test("execution classification publishes only fixed statuses, signals and bounde
 });
 
 test("wrapper report write failures preserve the original test failure and fail a previously successful result", async () => {
-  for (const failed of [false, true]) for (const platform of ["container", "windows", "macos"]) {
+  for (const failed of [false, true]) for (const platform of ["container"]) {
     const report = failed ? fixture() : { status: "PASS", evidence: { cleanup: true } };
     const code = platform === "container" ? "CURSOR_CONTAINER_REPORT_WRITE" : "CURSOR_APP_" + platform.toUpperCase() + "_REPORT_WRITE";
     await writeCursorAppFinalReport("/owned/report.json", report, code, async () => { throw new Error(privateCanary); });
@@ -125,7 +125,7 @@ test("wrapper report write failures preserve the original test failure and fail 
 
 
 test("final and recovered progress reports retain driver readiness evidence on every native platform", async () => {
-  for (const platform of ["linux", "darwin", "win32"]) for (const source of ["final", "progress"]) {
+  for (const platform of ["linux"]) for (const source of ["final", "progress"]) {
     const input = { ...fixture(), platform, stage: "app-start", errorCode: "CURSOR_APP_DRIVER",
       appDriver: { cdpConnected: true, cdpConnectedElapsedMs: 200, elapsedMs: 5200, waitElapsedMs: 5000,
         probeCount: 1, outcome: "failed", timeoutKind: "predicate",
@@ -195,7 +195,7 @@ test("the Hook timeline is kept for final PASS, final FAIL and recovered progres
       submitsMs: [{ launch: 1, ms: 1300 }], context: { runs: 1, ownRuns: 0, none: ["initial"], foreignRoles: [privateCanary] } }],
     sessionStart: { requests: 1, ownedExecutionBlocks: 1, executions: [{ role: "S2", launch: 2, exitCode: 0, responseKind: "json",
       trace: "foreign", traceRole: "S1", stdout: privateCanary }] } };
-  for (const platform of ["linux", "darwin", "win32"]) for (const source of ["pass", "fail", "progress"]) {
+  for (const platform of ["linux"]) for (const source of ["pass", "fail", "progress"]) {
     const input = { ...(source === "pass" ? passing(platform) : { ...fixture(), platform }), hookTimeline: timeline };
     const report = await collectCursorAppNativeReport({ expected: { ...expected, platform },
       fallback: { status: "FAIL", evidence: {} }, execution: classifyCursorAppExecution(source === "progress" ? { code: 1 } : undefined),
@@ -214,9 +214,9 @@ test("the Hook timeline is kept for final PASS, final FAIL and recovered progres
     assert.equal(JSON.stringify(report).includes(privateCanary), false);
   }
   // A malformed timeline projects to its empty failed form and never fails a passing report.
-  const garbage = await collectCursorAppNativeReport({ expected: { ...expected, platform: "win32" }, fallback: { status: "FAIL", evidence: {} },
+  const garbage = await collectCursorAppNativeReport({ expected: { ...expected, platform: "linux" }, fallback: { status: "FAIL", evidence: {} },
     execution: classifyCursorAppExecution(), exitErrorCode: "CURSOR_APP_NATIVE_EXIT",
-    readReport: async () => JSON.stringify({ ...passing("win32"), hookTimeline: privateCanary }) });
+    readReport: async () => JSON.stringify({ ...passing("linux"), hookTimeline: privateCanary }) });
   assert.equal(garbage.status, "PASS");
   assert.equal(garbage.hookTimeline.collection, "failed");
   assert.deepEqual(garbage.hookTimeline.sessions, []);

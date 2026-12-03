@@ -3,7 +3,7 @@ import { EventEmitter, once } from "node:events";
 import { appendFile, mkdir, mkdtemp, readFile, realpath, rm } from "node:fs/promises";
 import { createServer, request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
-import { basename, dirname, join, win32 } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
 import test from "node:test";
 import { createContext, isContext, runInNewContext } from "node:vm";
@@ -18,7 +18,7 @@ const privateCanary = "private-content-path-token-canary";
 function check(value, code) { if (!value) throw Object.assign(new Error(code), { code }); }
 function nativeContext(context) {
   return { check, Buffer, basename, dirname, join, once, createCursorAppDriverDiagnostics, collectCursorAppSkillHookContext, projectCursorAppHookTiming, collectCursorAppSubmissionDiagnostics,
-    process: { platform: "darwin" }, appLaunch: 0, readyHookSessions: new Map(), activeHookTiming: undefined, appStartedAt: 0, userData: undefined,
+    process: { platform: "linux" }, appLaunch: 0, readyHookSessions: new Map(), activeHookTiming: undefined, appStartedAt: 0, userData: undefined,
     bounded: promise => promise, collectCursorAppSessionHookDiagnostics, projectCursorAppHookReadinessFailure,
     safeCode: error => /^CURSOR_(?:APP|AGENT|MOCK)_[A-Z0-9_]+$/.test(error?.code) ? error.code : "CURSOR_APP_CHECK_FAILED",
     hookConfigObserver: { snapshot: () => [] }, recordHookConfig() {}, checkpointReport() {}, beginHookTiming() {}, markHookSubmit() {}, markTimeline() {}, async observeHookTiming() {}, finishHookTiming() {}, async waitForHookReady() {}, async recordSubmissionFailure() {}, ...context };
@@ -148,16 +148,14 @@ test("failure collection reads existing diagnostics without replacing the origin
   }
 });
 
-test("App launch preserves the sandbox and isolated arguments with a longer Windows driver deadline", async () => {
-  for (const platform of ["linux", "darwin", "win32"]) {
+test("Linux App launch preserves the sandbox and isolated arguments", async () => {
+  for (const platform of ["linux"]) {
     const child = childProcess(), waits = [], argumentsSeen = [], readiness = [];
     const readyHookSessions = new Map([["old-session", 12]]);
     const page = { url: () => "file:///workbench.html", evaluate: async () => true, setDefaultTimeout() {} };
     const start = nativeFunction("startApp", {
       process: { platform }, readyHookSessions,
       async waitForHookReady(phase) { readiness.push(phase); },
-      macos: platform === "darwin" ? { createDevToolsEndpointReader: () => ({ push() {}, get: () => "ws://127.0.0.1:12346" }) } : undefined,
-      windows: platform === "win32" ? {} : undefined,
       appPath: "/owned/app", userData: "/owned/app-data", root: "/owned", workspace: "/owned/workspace",
       agent: { url: "http://127.0.0.1:12345" }, debugPort: 12346, env: {}, report: {}, AbortSignal,
       fetch: async () => ({ ok: true }), bounded: (promise) => promise,
@@ -173,13 +171,13 @@ test("App launch preserves the sandbox and isolated arguments with a longer Wind
     await start();
     assert.deepEqual(readiness, ["config"]);
     assert.equal(readyHookSessions.size, 0);
-    assert.equal(argumentsSeen.includes("--force-disable-user-env"), platform !== "linux");
+    assert.equal(argumentsSeen.includes("--force-disable-user-env"), false);
     assert.ok(argumentsSeen.includes("--use-inmemory-secretstorage"));
     assert.ok(argumentsSeen.includes("--test-backend-url=http://127.0.0.1:12345"));
     assert.ok(argumentsSeen.includes("--remote-debugging-address=127.0.0.1"));
     assert.equal(argumentsSeen.some((arg) => ["--no-sandbox", "--disable-setuid-sandbox", "--disable-gpu-sandbox"].includes(arg)), false);
     assert.equal(argumentsSeen.at(-1), "/owned/workspace");
-    assert.deepEqual(waits.at(-1), ["CURSOR_APP_DRIVER", platform === "win32" ? 90000 : 30000]);
+    assert.deepEqual(waits.at(-1), ["CURSOR_APP_DRIVER", 30000]);
     child.stdout.end(); child.stderr.end();
   }
 });
@@ -356,10 +354,10 @@ test("interruption and recovery require terminal traces, discarded metadata and 
 });
 
 test("Skill tools require the exact manually attached body and full installed file before the reference", () => {
-  for (const [platform, skillRoot, paths] of [["linux", "/owned/skill", { join }], ["win32", "D:\\owned\\skill", win32]]) {
+  for (const [platform, skillRoot, paths] of [["linux", "/owned/skill", { join }]]) {
     const installed = paths.join(skillRoot, "SKILL.md"), content = "# Installed Skill\n";
     const skillText = "---\r\nname: memorax-code\r\n---\r\n\r\n" + content;
-    const match = { fullPath: platform === "win32" ? installed.replace("D:", "d:") : installed, content, manuallyAttached: true };
+    const match = { fullPath: installed, content, manuallyAttached: true };
     const run = { conversationId: "session", prompt: "/memorax-code prompt", requestContextCloseCount: 1, turnRefs: [],
       requestContext: { hooksAdditionalContext: "MEMORAX_CODE_MEMORY_CLI_TRACE_CLIENT=cursor and MEMORAX_CODE_MEMORY_CLI_TRACE_SESSION_ID=session" } };
     const tools = nativeFunction("toolSteps", { process: { platform }, join: paths.join, skillRoot, skillText,
@@ -421,15 +419,15 @@ test("Skill Hook failure preserves the first context snapshot across transport r
   assert.equal(JSON.stringify(snapshot).includes(privateCanary), false);
 });
 
-test("Skill shell steps bind the isolated endpoint, state and session with macOS network permission", () => {
-  for (const platform of ["linux", "darwin", "win32"]) for (const operation of ["search", "add"]) {
+test("Skill shell steps bind the isolated endpoint, state and session", () => {
+  for (const platform of ["linux"]) for (const operation of ["search", "add"]) {
     const run = { conversationId: "session", prompt: "prompt", requestContextCloseCount: 1 };
     const env = { MEMORAX_CODE_HOME: "/owned/state", MEMORAX_CODE_MEMORAX_ENDPOINT: "http://127.0.0.1:12345" };
     const tools = nativeFunction("toolSteps", { process: { platform }, env, interruption: undefined,
       agent: { runs: [run] }, turns: [{ sessionId: "session", prompt: "prompt", operation }],
       skillRoot: "/owned/skill", skillText: "installed", workspace: "/owned/workspace",
       referenceTexts: new Map([[operation, "reference"]]), skillQuery: "query", skillMemory: "memory", skillReason: "reason",
-      assertCursorAppSkillReference: () => platform === "win32" ? "memorax-cli.cmd" : "memorax-cli",
+      assertCursorAppSkillReference: () => "memorax-cli",
       shellCommand: (args, environment) => JSON.stringify({ args, environment }),
     });
     const shell = tools(run, [{ kind: "read", path: join("/owned/skill", "SKILL.md"), content: "installed" },
@@ -437,77 +435,15 @@ test("Skill shell steps bind the isolated endpoint, state and session with macOS
     const command = JSON.parse(shell.command);
     assert.deepEqual(command.environment, { ...env, MEMORAX_CODE_MEMORY_CLI_TRACE_CLIENT: "cursor",
       MEMORAX_CODE_MEMORY_CLI_TRACE_SESSION_ID: "session" });
-    assert.deepEqual(command.args, [platform === "win32" ? "memorax-cli.cmd" : "memorax-cli", ...(operation === "search"
+    assert.deepEqual(command.args, ["memorax-cli", ...(operation === "search"
       ? ["search", "--query", "query", "--json"] : ["add", "--memory", "memory", "--type", "procedural", "--reason", "reason", "--json"])]);
-    assert.equal(shell.networkAccess, platform === "darwin" ? true : undefined);
+    assert.equal(shell.networkAccess, undefined);
     assert.equal(shell.workingDirectory, "/owned/workspace");
   }
 });
 
-test("cleanup captures macOS descendants before closing even when capture fails", async () => {
-  for (const failed of [false, true]) {
-    const calls = [], app = childProcess(), observedMacosProcesses = new Map();
-    const stop = nativeFunction("stopApp", { app, observedMacosProcesses, windows: undefined, page: {},
-      macos: { async captureMacosDescendants() { calls.push("capture"); check(!failed, "AUDIT_FAILED"); return new Map([[201, "first"], [202, "second"]]); } },
-      browser: { async close() { calls.push("close"); app.exitCode = 0; } }, bounded: (promise) => promise });
-    if (failed) await assert.rejects(stop(), { code: "AUDIT_FAILED" }); else await stop();
-    assert.deepEqual(calls, ["capture", "close"]);
-    assert.deepEqual([...observedMacosProcesses], failed ? [] : [[201, "first"], [202, "second"]]);
-  }
-});
 
-test("Windows cleanup waits for native child exit and releases listeners before owned fallback", async () => {
-  for (const mode of ["quit-exit", "delayed-exit", "quit-no-exit", "no-page", "exited", "browser-error"]) {
-    const app = childProcess(), calls = [];
-    if (mode === "exited") app.exitCode = 0;
-    const exit = () => { app.exitCode = 0; app.emit("exit", 0); app.emit("close", 0); };
-    const stop = nativeFunction("stopApp", { app, macos: undefined, report: {}, env: {},
-      page: ["no-page", "browser-error"].includes(mode) ? undefined : { evaluate: (callback) => callback() },
-      window: { driver: { async executeCommand(command) {
-        assert.equal(command, "workbench.action.quit"); calls.push("quit");
-        assert.equal(app.listenerCount("exit"), 1);
-        if (mode === "quit-exit") { exit(); throw new Error(privateCanary); }
-      } } },
-      async bounded(promise, code, milliseconds) {
-        if (code === "CURSOR_APP_WINDOWS_QUIT_TIMEOUT") {
-          assert.equal(milliseconds, 5000);
-          let settled = false;
-          promise.then(() => { settled = true; });
-          for (let turn = 0; turn < 8; turn++) await Promise.resolve();
-          if (mode !== "quit-exit") assert.equal(settled, false);
-          if (mode === "delayed-exit") exit();
-          else check(mode !== "quit-no-exit", code);
-        }
-        return promise;
-      },
-      browser: { async close() { calls.push("browser"); assert.equal(app.listenerCount("exit"), 0); check(mode !== "browser-error", "BROWSER_FAILED"); } },
-      windows: { async stopWindowsApp(child) { assert.equal(child, app); calls.push("taskkill"); exit(); } },
-      delay: () => new Promise(() => {}),
-    });
-    if (mode === "browser-error") await assert.rejects(stop(), { code: "BROWSER_FAILED" }); else await stop();
-    assert.deepEqual(calls, [...(!["no-page", "exited", "browser-error"].includes(mode) ? ["quit"] : []), "browser",
-      ...(["quit-no-exit", "no-page", "browser-error"].includes(mode) ? ["taskkill"] : [])]);
-    assert.equal(app.listenerCount("exit"), 0);
-    const completed = [...calls];
-    await stop();
-    assert.deepEqual(calls, completed);
-  }
-});
 
-test("repeated Windows cleanup preserves the first stop snapshot and primary failure", async () => {
-  const app = childProcess(), report = { errorCode: "CURSOR_APP_ADD_TIMEOUT" };
-  const snapshots = [{ taskkillExitCode: 128, childExitCode: null }, { taskkillExitCode: 1, childExitCode: 0 }];
-  let stops = 0;
-  const stop = nativeFunction("stopApp", { app, report, macos: undefined, page: undefined, env: {},
-    browser: { async close() {} }, bounded: (promise) => promise,
-    windows: { async stopWindowsApp() { throw Object.assign(new Error("STOP_FAILED"), { code: "STOP_FAILED", windowsAppStop: snapshots[stops++] }); } },
-  });
-  await assert.rejects(stop(), { code: "STOP_FAILED" });
-  await assert.rejects(stop(), { code: "STOP_FAILED" });
-  assert.equal(report.windowsAppStop, snapshots[0]);
-  assert.equal(report.errorCode, "CURSOR_APP_ADD_TIMEOUT");
-  app.emit("close", 0);
-});
 
 test("Linux cleanup audits owned marker and package paths without claiming unrelated processes", async () => {
   const marker = "/owned/workspace/cancelled-marker";
@@ -516,7 +452,7 @@ test("Linux cleanup audits owned marker and package paths without claiming unrel
     [["/owned/app/cursor"], false, true], [["node", "/owned/package/backend.mjs"], true, true],
     [["node", "/owned/package/backend.mjs"], false, false], [["node", "/owned/state-other/tool"], true, false],
   ]) {
-    const audit = nativeFunction("ownedProcessesRemain", { process: { pid: 1 }, macos: undefined, windows: undefined,
+    const audit = nativeFunction("ownedProcessesRemain", { process: { pid: 1 },
       appPath: "/owned/app/cursor", packageRoot: "/owned/package", env: { MEMORAX_CODE_HOME: "/owned/state" }, interruption: { marker },
       readdir: async () => ["1", "2", "self"], readFile: async () => argv.join("\0") });
     assert.equal(await audit({ includeBackend }), expected);
@@ -533,24 +469,19 @@ test("failure capture retains the first rejected Shell rather than a retry", () 
   assert.deepEqual(report.shellResult, { rejectionKind: 2, approvalClicked: true, exitCode: 127 });
 });
 
-test("preflight rejects unsupported runtimes, Linux root and unowned Windows runners", () => {
-  const body = source.split("\ntry {\n")[1]?.split("  // macOS Unix sockets")[0];
-  for (const [platform, node, uid, code] of [["win32", "24.0.0"], ["linux", "24.0.0", 1000],
+test("preflight rejects desktop hosts, unsupported runtimes and Linux root", () => {
+  const body = source.split("\ntry {\n")[1]?.split("  root = await realpath")[0];
+  for (const [platform, node, uid, code] of [["win32", "24.0.0", undefined, "CURSOR_APP_ARGUMENTS"], ["linux", "24.0.0", 1000],
     ["linux", "24.0.0", 0, "CURSOR_APP_ISOLATION"], ["win32", "22.12.0", undefined, "CURSOR_APP_ARGUMENTS"]]) {
     const preflight = runInNewContext(`(() => {${body}})`, { check, checkpointReport() {}, expectedNodeMajor: node.split(".")[0],
       process: { platform, versions: { node }, argv: Array(8), getuid() { assert.notEqual(platform, "win32"); return uid; } } });
     if (code) assert.throws(preflight, { code }); else preflight();
   }
-  const guard = source.split('  } else if (process.platform === "win32") {\n')[1]?.split("    windows = await import(")[0];
-  for (const actions of ["true", undefined]) {
-    const run = runInNewContext(`(() => {${guard}})`, { check,
-      process: { env: { GITHUB_ACTIONS: actions, RUNNER_OS: "Windows" }, arch: "x64" } });
-    if (actions) run(); else assert.throws(run, { code: "CURSOR_APP_WINDOWS_RUNNER" });
-  }
+
 });
 
 test("readiness uses bounded independent gates on every platform and preserves failure before submission", async () => {
-  for (const platform of ["linux", "darwin", "win32"]) for (const phase of ["config", "session"]) for (const ready of [false, true]) {
+  for (const platform of ["linux"]) for (const phase of ["config", "session"]) for (const ready of [false, true]) {
     const calls = [], report = {};
     const gate = nativeFunction("waitForHookReady", { process: { platform }, report,
       beginHookTiming(value, id) { calls.push([value, id]); },
@@ -622,7 +553,7 @@ async function readinessChain(t, platform, events) {
       if (text.includes("workbench.action.chat.open")) requests.push([id ? "resume" : "create", clock - hookBase]);
     } };
   const scope = nativeScope(["startApp", "openSession", "waitFor", "waitForHookReady", "beginHookTiming", "observeHookTiming", "finishHookTiming"], {
-    process: { platform }, macos: undefined, windows: platform === "win32" ? {} : undefined, report, AbortSignal,
+    process: { platform }, report, AbortSignal,
     Date: { now: () => clock }, async delay(milliseconds) { clock += milliseconds; await flush(); },
     userData: home, env: {}, turns: [], agent: { url: "http://127.0.0.1:1", runs: [] }, appPath: "/owned/app", root: "/owned",
     workspace: "/owned/workspace", debugPort: 1, spawn: () => child, fetch: async () => ({ ok: true }),
@@ -634,7 +565,7 @@ async function readinessChain(t, platform, events) {
 }
 
 test("a new session is created only after this launch loads its Hooks and is submitted only after its own sessionStart", async (t) => {
-  for (const platform of ["linux", "darwin", "win32"]) {
+  for (const platform of ["linux"]) {
     // Configuration is reloading until 3s, and the session's own sessionStart is written at 6s without any submission.
     const chain = await readinessChain(t, platform, [[1000, "20261027T090000", hookInitialized(1000)],
       [1500, "20261027T090000", hookLine(1500, "Reloading hooks configuration...")], [3000, "20261027T090000", hookLoaded(3000)],
@@ -651,7 +582,7 @@ test("a new session is created only after this launch loads its Hooks and is sub
 });
 
 test("another session's or an earlier launch's sessionStart cannot satisfy a session wait, which fails before submission", async (t) => {
-  for (const platform of ["linux", "darwin", "win32"]) for (const own of [false, true]) {
+  for (const platform of ["linux"]) for (const own of [false, true]) {
     // An earlier launch ran this session's sessionStart; the current launch runs only another session's until 9s.
     const chain = await readinessChain(t, platform, [
       [-60000, "20261027T085900", hookInitialized(-60000) + hookLoaded(-59000) + hookSessionStart(-58000, hookSession)],
@@ -679,8 +610,8 @@ test("another session's or an earlier launch's sessionStart cannot satisfy a ses
   }
 });
 
-test("a resumed session waits only for its launch's Hooks configuration, and Windows turns stay unobserved", async (t) => {
-  for (const platform of ["linux", "darwin", "win32"]) {
+test("a resumed session waits only for its launch's Hooks configuration, and turn timing remains observed", async (t) => {
+  for (const platform of ["linux"]) {
     const chain = await readinessChain(t, platform, [[1000, "20261027T090000", hookInitialized(1000) + hookLoaded(1000)],
       [2000, "20261027T090000", hookSessionStart(2000, hookSession)],
       [20000, "20261027T090100", hookInitialized(20000) + hookLoaded(20000)]]);
@@ -699,8 +630,8 @@ test("a resumed session waits only for its launch's Hooks configuration, and Win
     // Repo Memory starts its turn timing through the same function.
     chain.scope.beginHookTiming("turn", hookSession, { runIndex: 0, resumedSession: true });
     await chain.scope.observeHookTiming();
-    assert.equal(chain.scope.activeHookTiming?.phase, platform === "win32" ? undefined : "turn", platform);
-    assert.equal(chain.reads.length, reads + (platform === "win32" ? 0 : 1), platform);
+    assert.equal(chain.scope.activeHookTiming?.phase, "turn", platform);
+    assert.equal(chain.reads.length, reads + 1, platform);
   }
 });
 
@@ -739,31 +670,6 @@ test("submission observation happens immediately before Enter and does not repla
   assert.deepEqual(calls, ["fill", "mark", "Enter"]);
 });
 
-test("Windows process audit records each bounded result and cleanup cannot replace the earlier failure", async () => {
-  const report = { stage: "workspace-switch", errorCode: "PRIMARY_FAILURE" }, calls = [];
-  const first = { attempts: 2, timeoutCount: 2, finalStatus: "timeout" };
-  const next = { attempts: 1, timeoutCount: 0, finalStatus: "clear" };
-  const audit = nativeFunction("assertProcessesStopped", { report, process: { pid: 9 }, appPath: "/owned/app", packageRoot: "/owned/package",
-    env: { MEMORAX_CODE_HOME: "/owned/state" }, interruption: undefined,
-    windows: { projectWindowsProcessAuditDiagnostics: value => ({ ...value }),
-      async waitForWindowsProcessesExit(options) {
-        calls.push(options);
-        if (calls.length === 1) throw Object.assign(new Error("QUERY_TIMEOUT"), { code: "QUERY_TIMEOUT", windowsProcessAudit: first });
-        return next;
-      } },
-    ownedProcessesRemain() { assert.fail("must not nest the old Windows retry loop"); },
-  });
-  await assert.rejects(audit({ includeBackend: false }), { code: "QUERY_TIMEOUT" });
-  await audit({ stage: "cleanup" });
-  assert.equal(calls.length, 2);
-  assert.equal(calls[0].includeBackend, false);
-  assert.equal(calls[1].includeBackend, true);
-  assert.equal(report.windowsProcessAudits.length, 2);
-  assert.equal(report.windowsProcessAudits[0].stage, "workspace-switch");
-  assert.equal(report.windowsProcessAudits[0].finalStatus, "timeout");
-  assert.equal(report.windowsProcessAudits[1].stage, "cleanup");
-  assert.equal(report.errorCode, "PRIMARY_FAILURE");
-});
 
 test("Repo Memory timing observes the first submission before reporting its original failure", async () => {
   const body = source.split("async function runRepoMemoryWorker() {")[1]?.split("\ntry {")[0];
@@ -931,26 +837,6 @@ test("restart identity follows ChildProcess lifetimes and accepts a recycled PID
   }
 });
 
-test("macOS observations retire only after a complete clear audit and can be captured for the next launch", async () => {
-  const observedMacosProcesses = new Map([[201, "first-launch"]]);
-  let remains = true, fails = false;
-  const audit = nativeFunction("assertProcessesStopped", { observedMacosProcesses, windows: undefined, macos: {},
-    async ownedProcessesRemain() { if (fails) throw Object.assign(new Error("unavailable"), { code: "AUDIT_FAILED" }); return remains; },
-    async delay() {},
-  });
-  await assert.rejects(audit(), { code: "CURSOR_APP_CLEANUP_DESCENDANTS" });
-  assert.equal(observedMacosProcesses.get(201), "first-launch");
-  fails = true;
-  await assert.rejects(audit(), { code: "AUDIT_FAILED" });
-  assert.equal(observedMacosProcesses.size, 1);
-  fails = false; remains = false;
-  await audit();
-  assert.equal(observedMacosProcesses.size, 0);
-  observedMacosProcesses.set(201, "second-launch");
-  remains = true;
-  await assert.rejects(audit(), { code: "CURSOR_APP_CLEANUP_DESCENDANTS" });
-  assert.equal(observedMacosProcesses.get(201), "second-launch");
-});
 
 test("progress persistence failures preserve the first native failure and private fields never reach the writer", () => {
   const report = { status: "FAIL", stage: "native-submit", errorCode: "CURSOR_APP_DRIVER", evidence: {} };
@@ -985,7 +871,7 @@ test("driver readiness reports absent pages, absent drivers, evaluation rejectio
       async delay(milliseconds) { assert.equal(milliseconds, 200); clock += mode === "ready" ? 200 : 90000; } });
     const original = Object.assign(new Error(privateCanary), { code: "SYNTHETIC_CDP_FAILURE" });
     const start = nativeFunction("startApp", {
-      process: { platform: "win32" }, macos: undefined, windows: {}, report, AbortSignal,
+      process: { platform: "linux" }, report, AbortSignal,
       createCursorAppDriverDiagnostics: options => createCursorAppDriverDiagnostics({ ...options, now: () => clock }),
       appPath: "/owned/app", userData: "/owned/app-data", root: "/owned", workspace: "/owned/workspace", env: {},
       agent: { url: "http://127.0.0.1:12345" }, debugPort: 12346, spawn: () => child,
@@ -1010,7 +896,7 @@ test("driver readiness reports absent pages, absent drivers, evaluation rejectio
     if (mode === "cdp-failed") {
       assert.equal(value.firstProbe, null); assert.equal(value.waitElapsedMs, null); assert.equal(value.probeCount, 0);
     } else {
-      assert.deepEqual(deadlines.at(-1), ["CURSOR_APP_DRIVER", 90000]);
+      assert.deepEqual(deadlines.at(-1), ["CURSOR_APP_DRIVER", 30000]);
       assert.equal(value.lastProbe.contextCount, 1);
       assert.equal(value.lastProbe.pageCount, mode === "page-absent" ? 0 : mode === "first-page-only" ? 2 : 1);
       assert.equal(value.lastProbe.workbenchCount, value.lastProbe.pageCount);
@@ -1046,7 +932,7 @@ function virtualClock({ lateMs = () => 0 } = {}) {
     } };
 }
 // Starts the App through the real readiness helper; evaluate(n) returns the n-th readiness evaluation's promise.
-async function driverReadiness(t, { platform = "win32", lateMs, evaluate, events = () => {} }) {
+async function driverReadiness(t, { platform = "linux", lateMs, evaluate, events = () => {} }) {
   const clock = virtualClock({ lateMs }), child = childProcess(), report = {}, starts = [];
   let inFlight = 0, maxInFlight = 0, outcome, settledReport;
   t.after(() => { child.stdout.end(); child.stderr.end(); });
@@ -1061,7 +947,7 @@ async function driverReadiness(t, { platform = "win32", lateMs, evaluate, events
   const waitFor = nativeFunction("waitFor", { app: child, bounded, Date: { now: clock.now }, delay });
   const waitForDriverReady = nativeFunction("waitForDriverReady", { app: child, Date: { now: clock.now },
     setTimeout: clock.setTimeout, clearTimeout: clock.clearTimeout, delay });
-  const start = nativeFunction("startApp", { process: { platform }, macos: undefined, windows: platform === "win32" ? {} : undefined,
+  const start = nativeFunction("startApp", { process: { platform },
     report, AbortSignal, Date: { now: clock.now },
     createCursorAppDriverDiagnostics: options => createCursorAppDriverDiagnostics({ ...options, now: clock.now }),
     appPath: "/owned/app", userData: "/owned/app-data", root: "/owned", workspace: "/owned/workspace", env: {},
@@ -1089,7 +975,7 @@ test("a slow driver evaluation stays the only one in flight and its result befor
 });
 
 test("a driver evaluation that never returns fails only at the strict deadline and late results cannot change it", async (t) => {
-  for (const [platform, deadline] of [["win32", 90000], ["linux", 30000]]) {
+  for (const [platform, deadline] of [["linux", 30000]]) {
     for (const late of [undefined, resolve => resolve(true),
       (resolve, reject) => reject(new Error("Target page, context or browser has been closed"))]) {
       const run = await driverReadiness(t, { platform,
@@ -1107,9 +993,9 @@ test("a driver evaluation that never returns fails only at the strict deadline a
 });
 
 test("a driver result observed after the deadline stays a failure when the deadline timer runs late", async (t) => {
-  const run = await driverReadiness(t, { lateMs: time => time === 90000 ? 50 : 0,
-    evaluate: (n, clock) => settleAt(clock, 90010, resolve => resolve(true)) });
-  assert.deepEqual(run.outcome, { ok: false, code: "CURSOR_APP_DRIVER", at: 90010 });
+  const run = await driverReadiness(t, { lateMs: time => time === 30000 ? 50 : 0,
+    evaluate: (n, clock) => settleAt(clock, 30010, resolve => resolve(true)) });
+  assert.deepEqual(run.outcome, { ok: false, code: "CURSOR_APP_DRIVER", at: 30010 });
   const value = run.report.appDriver;
   assert.equal(value.outcome, "failed"); assert.equal(value.timeoutKind, "overall");
   assert.equal(value.lastProbe.evaluation, "pending"); assert.equal(value.lastProbe.driverState, "unobserved");
@@ -1217,7 +1103,7 @@ async function readinessFailureFixture(options = {}) {
     },
   });
   const finish = nativeFunction("finishHookTiming", { activeHookTiming: current, report });
-  const gate = nativeFunction("waitForHookReady", { process: { platform: options.platform ?? "darwin" }, activeHookTiming: current,
+  const gate = nativeFunction("waitForHookReady", { process: { platform: options.platform ?? "linux" }, activeHookTiming: current,
     appLaunch: 1, appStartedAt: 0, userData: "/owned/app-data", report, bounded, waitFor, Date: { now: () => clock },
     beginHookTiming(phase, id) { assert.equal(phase, "session"); assert.equal(id, sessionId); },
     observeHookTiming: observe, finishHookTiming: finish,
@@ -1313,9 +1199,9 @@ test("a later pending readiness read preserves the previous completed observatio
 
 test("an outer timeout during session diagnostics recovers the first failure from its earlier checkpoint", async () => {
   const value = await readinessFailureFixture({ diagnosticTimeout: true });
-  const checkpoint = { status: "FAIL", client: "cursor", kind: "app-native-session-flows", platform: "darwin",
+  const checkpoint = { status: "FAIL", client: "cursor", kind: "app-native-session-flows", platform: "linux",
     node: "24.22.0", version: "3.21.18", evidence: {}, ...value.checkpoints[1] };
-  const output = await collectCursorAppNativeReport({ expected: { expectedVersion: "3.21.18", platform: "darwin" },
+  const output = await collectCursorAppNativeReport({ expected: { expectedVersion: "3.21.18", platform: "linux" },
     fallback: { status: "FAIL", evidence: {} }, execution: classifyCursorAppExecution({ code: "ETIMEDOUT" }),
     exitErrorCode: "CURSOR_APP_NATIVE_EXIT", async readReport(name) {
       if (name === "report.json") throw Object.assign(new Error(privateCanary), { code: "ENOENT" });
@@ -1332,24 +1218,24 @@ test("an outer timeout during session diagnostics recovers the first failure fro
   assert.equal(JSON.stringify(output).includes(privateCanary), false);
 });
 
-test("Windows readiness failures keep the frozen first failure and recover it from the progress checkpoint", async () => {
-  const overall = await readinessFailureFixture({ platform: "win32" });
+test("Readiness failures keep the frozen first failure and recover it from the progress checkpoint", async () => {
+  const overall = await readinessFailureFixture({ platform: "linux" });
   assert.equal(overall.error.code, "CURSOR_APP_SESSION_START_READY_TIMEOUT");
   assert.equal(overall.report.hookReadinessFailure.timeoutKind, "overall");
   assert.equal(overall.report.hookReadinessFailure.sessionDiagnosticsStatus, "completed");
   assert.deepEqual(overall.deadlines, [5000, 5000, 1000]);
-  const pending = await readinessFailureFixture({ platform: "win32", predicateTimeout: true });
+  const pending = await readinessFailureFixture({ platform: "linux", predicateTimeout: true });
   assert.equal(pending.report.hookReadinessFailure.timeoutKind, "predicate");
   const before = JSON.stringify(pending.report);
   pending.resolveRead({ readStatus: "present", currentLogFiles: 1, requiredUserHooksLoaded: true, sessionStartReady: true });
   await new Promise(setImmediate);
   assert.equal(JSON.stringify(pending.report), before);
   assert.equal(pending.readyHookSessions.size, 0);
-  const late = await readinessFailureFixture({ platform: "win32", diagnosticTimeout: true });
-  const checkpoint = { status: "FAIL", client: "cursor", kind: "app-native-session-flows", platform: "win32",
+  const late = await readinessFailureFixture({ platform: "linux", diagnosticTimeout: true });
+  const checkpoint = { status: "FAIL", client: "cursor", kind: "app-native-session-flows", platform: "linux",
     node: "24.22.0", version: "3.27.14", evidence: {}, ...late.checkpoints[1],
     hookTimings: [projectCursorAppHookTiming({ phase: "session", appLaunch: 1 })] };
-  const output = await collectCursorAppNativeReport({ expected: { expectedVersion: "3.27.14", platform: "win32" },
+  const output = await collectCursorAppNativeReport({ expected: { expectedVersion: "3.27.14", platform: "linux" },
     fallback: { status: "FAIL", evidence: {} }, execution: classifyCursorAppExecution({ code: "ETIMEDOUT" }),
     exitErrorCode: "CURSOR_APP_NATIVE_EXIT", async readReport(name) {
       if (name === "report.json") throw Object.assign(new Error(privateCanary), { code: "ENOENT" });
@@ -1359,12 +1245,11 @@ test("Windows readiness failures keep the frozen first failure and recover it fr
   assert.equal(output.stage, "hook-session-ready");
   assert.equal(output.hookReadinessFailure.code, output.errorCode);
   assert.equal(output.hookReadinessFailure.sessionDiagnosticsStatus, "not-requested");
-  // Windows reports keep the readiness failure but still carry no per-phase Hook timing.
-  assert.equal(Object.hasOwn(output, "hookTimings"), false);
+  assert.equal(output.hookTimings.length, 1);
   assert.equal(JSON.stringify(output).includes(privateCanary), false);
 });
 
-test("timeline marks record launches, new sessions and the step before Enter on every platform without waiting", async () => {
+test("timeline marks record launches, new sessions and the step before Enter without waiting", async () => {
   let now = 100;
   const checkTimeline = { launches: [], sessions: [] };
   const mark = nativeFunction("markTimeline", { checkTimeline, Date: { now: () => now } });
@@ -1372,10 +1257,10 @@ test("timeline marks record launches, new sessions and the step before Enter on 
   now = 200; mark("launch"); now = 210; mark("submit", "first");
   assert.deepEqual(JSON.parse(JSON.stringify(checkTimeline)), { launches: [100, 200], sessions: [{ id: "first", launch: 1,
     requestedAt: 105, observedAt: 120, submits: [{ launch: 1, at: 130 }, { launch: 2, at: 210 }] }] });
-  // The launch mark comes right before the spawn on every platform.
-  for (const platform of ["linux", "darwin", "win32"]) {
+  // The launch mark comes right before spawning the Linux App.
+  for (const platform of ["linux"]) {
     const order = [], stop = new Error("spawn observed");
-    const start = nativeFunction("startApp", { process: { platform }, report: {}, macos: undefined, windows: platform === "win32" ? {} : undefined,
+    const start = nativeFunction("startApp", { process: { platform }, report: {},
       appPath: "/owned/app", root: "/owned", workspace: "/owned/workspace", agent: { url: "http://127.0.0.1:1" }, debugPort: 1, env: {},
       markTimeline(kind) { order.push(kind); }, spawn() { order.push("spawn"); throw stop; } });
     await assert.rejects(start(), (error) => error === stop);
@@ -1439,7 +1324,7 @@ test("the final Hook timeline has its own time and size budget and never replace
   }
   const final = source.slice(source.indexOf("\n}\nfinally {"));
   assert.ok(final.indexOf('report.status = "PASS"') < final.indexOf("await recordHookTimeline()")
-    && final.indexOf("await recordHookTimeline()") < final.indexOf("await rm(root"));
+    && final.indexOf("await recordHookTimeline()") < final.indexOf("clearInterval(progressTimer)"));
 });
 
 
@@ -1454,7 +1339,7 @@ test("synthetic login timing and pending config samples preserve native command 
     const page = { url: () => "file:///workbench.html", setDefaultTimeout() {},
       async evaluate(callback) { return runInNewContext('(' + callback.toString() + ')()', { window: { driver } }); } };
     const scope = nativeScope(["recordHookConfig", "markTimeline", "startApp"], {
-      process: { platform: "linux" }, checkTimeline, report: {}, macos: undefined, windows: undefined,
+      process: { platform: "linux" }, checkTimeline, report: {},
       hookConfigObserver: { sample(input) { samples.push(input); return new Promise(() => {}); } },
       appPath: "/owned/app", userData: "/owned/data", root: "/owned", workspace: "/owned/workspace",
       agent: { url: "http://127.0.0.1:12345" }, debugPort: 12346, env: { CURSOR_HOME: "/owned/cursor" }, AbortSignal,

@@ -168,7 +168,7 @@ export async function readReleaseManifest(path) {
 export async function stageCursorAppChecks(directory) {
   for (const [client, names] of [
     ["cursor", ["cursor-app-native-check.mjs", "cursor-app-protocol.mjs", "cursor-app-mock-server.mjs", "cursor-app-native-content-check.mjs",
-      "cursor-app-memory-check.mjs", "cursor-app-report.mjs", "cursor-app-windows-runtime.mjs", "cursor-app-repo-memory-check.mjs", "cursor-app-diagnostics.mjs", "cursor-app-hook-diagnostics.mjs", "cursor-app-hook-context.mjs"]],
+      "cursor-app-memory-check.mjs", "cursor-app-report.mjs", "cursor-app-repo-memory-check.mjs", "cursor-app-diagnostics.mjs", "cursor-app-hook-diagnostics.mjs", "cursor-app-hook-context.mjs"]],
     ["codex", ["codex-native-content-check.mjs"]],
     ["shared", ["native-profile.mjs"]],
   ]) {

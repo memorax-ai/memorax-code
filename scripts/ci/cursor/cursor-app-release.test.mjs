@@ -7,10 +7,10 @@ import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { readAcceptance, readNodeVersions } from "../shared/client-acceptance.mjs";
-import { acceptedMatrix, acceptedReleases, baselineRelease, downloadDesktopArtifact, resolveDownload, resolveLatest,
-  validateDesktopRelease, validateLinuxRelease } from "./cursor-app-release.mjs";
+import { acceptedMatrix, acceptedReleases, baselineRelease, resolveDownload, resolveLatest,
+  validateLinuxRelease } from "./cursor-app-release.mjs";
 
-const platforms = ["linux-x64", "linux-arm64", "darwin-arm64", "win32-x64-user"];
+const platforms = ["linux-x64", "linux-arm64"];
 const version = "3.23.12";
 const commitSha = "2".repeat(40);
 function metadata(platform, overrides = {}) {
@@ -112,14 +112,14 @@ test("Cursor metadata requires stable semantic versions and exact immutable comm
   for (const input of [null, [], "metadata", 42]) assert.throws(() => resolveDownload("linux-x64", input));
 });
 
-test("release resolution freezes all four feeds atomically and rejects incoherent or partial manifests", async (t) => {
+test("release resolution freezes both Linux feeds atomically and rejects incoherent or partial manifests", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "memorax-cursor-release-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const manifestPath = join(root, "release.json"), calls = [];
   const manifest = await resolveLatest({ fetchJson: fixtureFetch(calls), manifestPath });
   assert.equal(manifest.schemaVersion, 1);
-  assert.equal(calls.length, 4);
-  assert.equal(new Set(calls).size, 4);
+  assert.equal(calls.length, 2);
+  assert.equal(new Set(calls).size, 2);
   for (const platform of platforms) {
     assert.deepEqual(manifest.baseline[platform], baselineRelease(platform));
     assert.deepEqual(manifest.latest[platform], resolveDownload(platform, metadata(platform)));
@@ -141,9 +141,9 @@ test("release resolution freezes all four feeds atomically and rejects incoheren
   for (const changes of [{ version: "3.23.13" }, { commitSha: "3".repeat(40) }]) {
     await assert.rejects(resolveLatest({ manifestPath, fetchJson: async (url) => {
       const platform = new URL(url).searchParams.get("platform"), input = metadata(platform);
-      if (platform !== "darwin-arm64") return input;
+      if (platform !== "linux-arm64") return input;
       return { ...input, ...changes,
-        downloadUrl: changes.commitSha ? input.downloadUrl.replace(commitSha, changes.commitSha) : input.downloadUrl };
+        debUrl: changes.commitSha ? input.debUrl.replace(commitSha, changes.commitSha) : input.debUrl.replace(version, changes.version) };
     } }), { code: "CURSOR_RELEASE_LATEST_INCOHERENT" });
     assert.deepEqual(await readdir(root), []);
   }
@@ -153,7 +153,7 @@ test("release resolution freezes all four feeds atomically and rejects incoheren
   }
 });
 
-test("Cursor verified Linux resolution enriches both frozen releases and leaves desktop checksums unknown", async () => {
+test("Cursor verified Linux resolution enriches both frozen releases", async () => {
   const bodies = Object.fromEntries(["amd64", "arm64"].map((arch) => [arch, Buffer.from(
     `Package: cursor\nVersion: ${version}-1790831722\nArchitecture: ${arch}\nFilename: pool/stable/c/cu/cursor_${version}_${arch}.deb\nSize: 200\nSHA256: ${"a".repeat(64)}\n`)]));
   const signedIndex = `Codename: stable\nArchitectures: amd64 arm64\nComponents: main\nSHA256:\n${Object.entries(bodies).map(([arch, bytes]) =>
@@ -170,10 +170,6 @@ test("Cursor verified Linux resolution enriches both frozen releases and leaves 
     assert.equal(manifest.latest[platform].hashSource, "official-apt-sha256");
     assert.equal(manifest.latest[platform].debVersion, `${version}-1790831722`);
     assert.equal(manifest.latest[platform].size, 200);
-  }
-  for (const platform of ["darwin-arm64", "win32-x64-user"]) {
-    assert.equal(manifest.latest[platform].sha256, null);
-    assert.equal(manifest.latest[platform].hashSource, "not-provided");
   }
   const root = await mkdtemp(join(tmpdir(), "memorax-cursor-release-"));
   try {
@@ -202,20 +198,6 @@ test("Cursor official fetch is bounded, rejects redirects and sanitizes HTTP or 
   }
 });
 
-test("desktop descriptors retain exact frozen provenance for both channels", () => {
-  for (const platform of ["darwin-arm64", "win32-x64-user"]) {
-    for (const selected of [baselineRelease(platform), resolveDownload(platform, metadata(platform))]) {
-      assert.deepEqual(validateDesktopRelease(selected, platform), selected);
-      assert.ok(Object.isFrozen(validateDesktopRelease(selected, platform)));
-      for (const change of [{ channel: "unknown" }, { platform: "linux-x64" }, { sha256: "a".repeat(64) },
-        { hashSource: "observed-sha256" }, { url: selected.url + "?x" }]) {
-        assert.throws(() => validateDesktopRelease({ ...selected, ...change }, platform));
-      }
-    }
-    const latest = resolveDownload(platform, metadata(platform));
-    assert.throws(() => validateDesktopRelease({ ...latest, channel: "baseline" }, platform));
-  }
-});
 
 test("pinned acceptance descriptors keep the SHA-256 and size their acceptance verified", () => {
   for (const platform of ["linux-x64", "linux-arm64"]) {
@@ -226,25 +208,13 @@ test("pinned acceptance descriptors keep the SHA-256 and size their acceptance v
       assert.throws(() => validateLinuxRelease({ ...accepted, ...change }, platform));
     }
   }
-  const observed = { sha256: "a".repeat(64), hashSource: "observed-sha256", size: 200 };
-  for (const platform of ["darwin-arm64", "win32-x64-user"]) {
-    const baseline = { ...baselineRelease(platform), ...observed };
-    for (const selected of [baseline, { ...resolveDownload(platform, metadata(platform)), channel: "accepted", ...observed }]) {
-      assert.deepEqual(validateDesktopRelease(selected, platform), selected);
-      assert.ok(Object.isFrozen(validateDesktopRelease(selected, platform)));
-      for (const change of [{ sha256: null }, { sha256: "A".repeat(64) }, { hashSource: "not-provided" }, { size: undefined },
-        { size: 0 }, { size: 600_000_001 }, { url: selected.url + "?x" }, { channel: "latest" }]) {
-        assert.throws(() => validateDesktopRelease({ ...selected, ...change }, platform));
-      }
-    }
-    assert.throws(() => validateDesktopRelease({ ...baseline, version: "3.21.19" }, platform));
-  }
+
 });
 
 test("a pull request freezes the recorded acceptance releases and fails on a missing, unknown or conflicting entry", () => {
   const section = readAcceptance("cursor");
   const releases = acceptedReleases(section);
-  const pinned = { "ubuntu-24.04": "linux-x64", "macos-15": "darwin-arm64", "windows-2025": "win32-x64-user" };
+  const pinned = { "ubuntu-24.04": "linux-x64" };
   assert.equal(releases.schemaVersion, 1);
   for (const channel of ["baseline", "accepted"]) {
     assert.deepEqual(Object.keys(releases[channel]), Object.values(pinned));
@@ -271,8 +241,7 @@ test("a pull request freezes the recorded acceptance releases and fails on a mis
   }
   assert.deepEqual(include.map((cell) => [cell.os, cell.node, cell.channel, cell.profile]), [["ubuntu-24.04", "24", "accepted", "probe"]]);
   assert.deepEqual(acceptedMatrix(releases, { mode: "release" }), acceptedMatrix(releases));
-  assert.deepEqual(acceptedMatrix(releases, { mode: "diagnostic" }).include.map((cell) => [cell.os, cell.profile]),
-    [["ubuntu-24.04", "full"], ["macos-15", "full"], ["windows-2025", "full"]]);
+  assert.throws(() => acceptedMatrix(releases, { mode: "diagnostic" }));
   assert.throws(() => acceptedMatrix(releases, { mode: "invalid" }));
   const same = structuredClone(section);
   same.accepted = { ...structuredClone(section.baseline), platforms: { ...structuredClone(section.baseline.platforms),
@@ -284,74 +253,20 @@ test("a pull request freezes the recorded acceptance releases and fails on a mis
     return copy;
   };
   for (const [copy, code] of [
-    [changed(section, "accepted", "win32-x64-user", () => undefined), "CURSOR_RELEASE_ACCEPTANCE_MISSING"],
-    [changed(section, "baseline", "linux-x64", () => undefined), "CURSOR_RELEASE_ACCEPTANCE_MISSING"],
-    [changed(section, "accepted", "darwin-arm64", (entry) => ({ ...entry, mirror: "https://example.invalid/Cursor.dmg" })),
+    [changed(section, "baseline", "linux-x64", () => undefined), "CURSOR_RELEASE_ACCEPTANCE_INVALID"],
+    [changed(section, "accepted", "linux-x64", (entry) => ({ ...entry, mirror: "https://example.invalid/Cursor.deb" })),
       "CURSOR_RELEASE_ACCEPTANCE_INVALID"],
     [changed(section, "accepted", "linux-x64", (entry) => ({ ...entry, hashSource: "observed-sha256" })), "CURSOR_RELEASE_LINUX_INVALID"],
     [changed(section, "baseline", "linux-x64", (entry) => ({ ...entry, sha256: "f".repeat(64) })), "CURSOR_RELEASE_PIN_CONFLICT"],
-    [changed(section, "accepted", "win32-x64-user", (entry) => ({ ...entry, sha256: null })), "CURSOR_RELEASE_METADATA_INVALID"],
+    [changed(section, "accepted", "linux-x64", (entry) => ({ ...entry, sha256: null })), "CURSOR_RELEASE_LINUX_INVALID"],
     // A download both channels name must carry one recorded hash and size.
-    [changed(same, "accepted", "darwin-arm64", (entry) => ({ ...entry, sha256: "f".repeat(64) })), "CURSOR_RELEASE_PIN_CONFLICT"],
-    [changed(same, "accepted", "win32-x64-user", (entry) => ({ ...entry, size: entry.size + 1 })), "CURSOR_RELEASE_PIN_CONFLICT"],
-    [undefined, "CURSOR_RELEASE_ACCEPTANCE_MISSING"], [{ baseline: section.baseline }, "CURSOR_RELEASE_ACCEPTANCE_MISSING"],
+    [changed(same, "accepted", "linux-x64", (entry) => ({ ...entry, sha256: "f".repeat(64) })), "CURSOR_RELEASE_PIN_CONFLICT"],
+    [undefined, "CURSOR_RELEASE_ACCEPTANCE_INVALID"], [{ baseline: section.baseline }, "CURSOR_RELEASE_ACCEPTANCE_INVALID"],
   ]) {
     assert.throws(() => acceptedReleases(copy), { code });
   }
 });
 
-test("desktop downloads bound both declared and streamed bytes and preserve abort versus validation errors", async (t) => {
-  const root = await mkdtemp(join(tmpdir(), "cursor-download-test-"));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  const release = baselineRelease("darwin-arm64"), bytes = Buffer.from("synthetic image");
-  const failure = (code) => Object.assign(new Error(code), { code });
-  const oversized = new Uint8Array(1);
-  Object.defineProperty(oversized, "byteLength", { value: 600_000_001 });
-  let index = 0;
-  for (const [response, expected] of [
-    [{}, undefined], [{ headers: new Headers() }, undefined],
-    ...[{ status: 302 }, { status: 206 }, { status: 500 }, { redirected: true }, { url: release.url + "?x" },
-      { body: null }, { body: ["not bytes"] }].map((value) => [value, "DOWNLOAD"]),
-    ...["0", "-1", "01", "1.5", "600000001", String(bytes.length + 1)]
-      .map((length) => [{ headers: new Headers({ "content-length": length }) }, "DOWNLOAD_SIZE"]),
-    [{ headers: new Headers(), body: [] }, "DOWNLOAD_SIZE"],
-    [{ headers: new Headers(), body: [oversized] }, "DOWNLOAD_SIZE"],
-    [{ body: (async function* () { yield bytes; throw new Error("private"); })() }, "DOWNLOAD"],
-  ]) {
-    const path = join(root, String(index++));
-    const result = downloadDesktopArtifact(release, path, async (url, options) => {
-      assert.equal(url, release.url);
-      assert.equal(options.redirect, "error");
-      assert.equal(options.credentials, "omit");
-      assert.equal(options.cache, "no-store");
-      assert.ok(options.signal instanceof AbortSignal);
-      return { status: 200, redirected: false, url, headers: new Headers({ "content-length": String(bytes.length) }),
-        body: [bytes.subarray(0, 4), bytes.subarray(4)], ...response };
-    }, undefined, failure);
-    if (expected) await assert.rejects(result, { code: expected, message: expected });
-    else {
-      assert.deepEqual(await result, { bytes: bytes.length, observedSha256: createHash("sha256").update(bytes).digest("hex") });
-      assert.deepEqual(await readFile(path), bytes);
-    }
-  }
-  // A pinned release must reproduce the SHA-256 and size its acceptance recorded.
-  const sha256 = createHash("sha256").update(bytes).digest("hex"), pinned = { ...release, sha256, size: bytes.length };
-  const respond = async (url) => ({ status: 200, redirected: false, url, headers: new Headers(), body: [bytes] });
-  assert.deepEqual(await downloadDesktopArtifact(pinned, join(root, String(index++)), respond, undefined, failure),
-    { bytes: bytes.length, observedSha256: sha256 });
-  for (const [change, expected] of [[{ sha256: "0".repeat(64) }, "INTEGRITY"], [{ size: bytes.length + 1 }, "DOWNLOAD_SIZE"],
-    [{ size: bytes.length - 1 }, "DOWNLOAD_SIZE"]]) {
-    await assert.rejects(downloadDesktopArtifact({ ...pinned, ...change }, join(root, String(index++)), respond, undefined, failure),
-      { code: expected, message: expected });
-  }
-  await assert.rejects(downloadDesktopArtifact(release, join(root, "failed"), async () => { throw new Error("private"); },
-    undefined, failure), { code: "DOWNLOAD" });
-  const controller = new AbortController();
-  await assert.rejects(downloadDesktopArtifact(release, join(root, "aborted"), async () => {
-    controller.abort();
-    throw new Error("private");
-  }, controller.signal, failure), { code: "ABORTED" });
-});
 
 test("Cursor CLI prints a baseline descriptor and rejects invalid arguments without fallback", () => {
   const script = fileURLToPath(new URL("./cursor-app-release.mjs", import.meta.url));

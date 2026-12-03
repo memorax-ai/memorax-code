@@ -1,11 +1,10 @@
-import { createHash } from "node:crypto";
 import { appendFileSync, readFileSync } from "node:fs";
-import { open, writeFile } from "node:fs/promises";
+import { writeFile } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
 import { pinNodeVersions, readAcceptance } from "../shared/client-acceptance.mjs";
 import { verifyLinuxAptReleases } from "./cursor-app-apt.mjs";
 
-const platforms = ["linux-x64", "linux-arm64", "darwin-arm64", "win32-x64-user"];
+const platforms = ["linux-x64", "linux-arm64"];
 const provenance = JSON.parse(readFileSync(new URL("../../fixtures/cursor-app/provenance.json", import.meta.url), "utf8")).cursor;
 const stableVersion = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 const commitPattern = /^[a-f0-9]{40}$/;
@@ -22,8 +21,6 @@ function validDebVersion(debVersion, version) {
 }
 function artifactUrl(platform, version, commitSha) {
   const prefix = `https://downloads.cursor.com/production/${commitSha}`;
-  if (platform === "darwin-arm64") return `${prefix}/darwin/arm64/Cursor-darwin-arm64.dmg`;
-  if (platform === "win32-x64-user") return `${prefix}/win32/x64/user-setup/CursorUserSetup-x64-${version}.exe`;
   const architecture = platform === "linux-x64" ? "x64" : "arm64";
   const debArchitecture = architecture === "x64" ? "amd64" : "arm64";
   return `${prefix}/linux/${architecture}/deb/${debArchitecture}/deb/cursor_${version}_${debArchitecture}.deb`;
@@ -33,12 +30,12 @@ export function baselineRelease(platform) {
   checkPlatform(platform);
   check(provenance.version === "3.21.18", "CURSOR_RELEASE_BASELINE_INVALID");
   const url = artifactUrl(platform, provenance.version, baselineCommit);
-  const pin = platform.startsWith("linux-") ? provenance[platform === "linux-x64" ? "amd64" : "arm64"] : undefined;
-  if (platform.startsWith("linux-")) check(pin?.url === url && typeof pin.sha256 === "string" && pin.sha256.length === 64
+  const pin = provenance[platform === "linux-x64" ? "amd64" : "arm64"];
+  check(pin?.url === url && typeof pin.sha256 === "string" && pin.sha256.length === 64
     && hashPattern.test(pin.sha256) && provenance.hashSource === "observed-sha256"
     && validDebVersion(pin.debVersion, provenance.version), "CURSOR_RELEASE_BASELINE_INVALID");
   return Object.freeze({ platform, version: provenance.version, commitSha: baselineCommit, url, channel: "baseline",
-    sha256: pin?.sha256 ?? null, hashSource: pin ? "observed-sha256" : "not-provided", ...(pin ? { debVersion: pin.debVersion } : {}) });
+    sha256: pin.sha256, hashSource: "observed-sha256", debVersion: pin.debVersion });
 }
 
 export function resolveDownload(platform, metadata) {
@@ -48,7 +45,7 @@ export function resolveDownload(platform, metadata) {
   check(typeof version === "string" && version === version.trim() && stableVersion.test(version)
     && version.split(".").every((part) => Number.isSafeInteger(Number(part))));
   check(typeof commitSha === "string" && commitSha.length === 40 && commitPattern.test(commitSha));
-  const url = platform.startsWith("linux-") ? metadata.debUrl : metadata.downloadUrl;
+  const url = metadata.debUrl;
   // Exact paths reject alternate hosts, encodings, credentials, redirects and mutable aliases.
   check(typeof url === "string" && url === artifactUrl(platform, version, commitSha));
   const baseline = baselineRelease(platform);
@@ -79,67 +76,6 @@ export function validateLinuxRelease(input, platform) {
     check(Object.keys(baseline).every((key) => key === "channel" || release[key] === baseline[key]), "CURSOR_RELEASE_PIN_CONFLICT");
   }
   return Object.freeze(release);
-}
-
-export function validateDesktopRelease(input, platform, channel = input?.channel) {
-  check(["darwin-arm64", "win32-x64-user"].includes(platform) && input?.platform === platform
-    && input.channel === channel && ["baseline", "latest", "accepted"].includes(channel));
-  const canonical = channel === "baseline" ? baselineRelease(platform)
-    : resolveDownload(platform, { version: input.version, commitSha: input.commitSha, downloadUrl: input.url });
-  // Cursor publishes no desktop checksum. An accepted release, and a baseline read from the acceptance manifest, pin the
-  // SHA-256 and size their acceptance observed, and the download must reproduce both.
-  if (channel === "latest" || (channel === "baseline" && input.sha256 === null)) {
-    check(Object.keys(canonical).every((key) => input[key] === canonical[key]));
-    return canonical;
-  }
-  check(typeof input.sha256 === "string" && hashPattern.test(input.sha256) && input.hashSource === "observed-sha256"
-    && Number.isSafeInteger(input.size) && input.size > 0 && input.size <= 600_000_000);
-  const release = { ...canonical, channel, sha256: input.sha256, hashSource: input.hashSource, size: input.size };
-  check(Object.keys(release).every((key) => input[key] === release[key]));
-  return Object.freeze(release);
-}
-
-export async function downloadDesktopArtifact(release, path, fetchImpl, signal, failure) {
-  const check = (value, suffix) => { if (!value) throw failure(suffix); };
-  const checkAborted = (value) => check(!value?.aborted, "ABORTED");
-  const maxDownloadBytes = 600_000_000;
-  const controller = new AbortController();
-  const downloadSignal = AbortSignal.any([controller.signal, AbortSignal.timeout(300_000), ...(signal ? [signal] : [])]);
-  let file;
-  try {
-    checkAborted(signal);
-    const response = await fetchImpl(release.url, { credentials: "omit", redirect: "error", cache: "no-store",
-      headers: { "User-Agent": "memorax-cursor-app-ci" }, signal: downloadSignal });
-    check(response?.status === 200 && response.body && response.redirected === false && response.url === release.url, "DOWNLOAD");
-    const length = response.headers.get("content-length");
-    const expectedBytes = length === null ? undefined : Number(length);
-    check(length === null || (/^[1-9]\d*$/.test(length) && Number.isSafeInteger(expectedBytes)
-      && expectedBytes <= maxDownloadBytes), "DOWNLOAD_SIZE");
-    file = await open(path, "wx", 0o600);
-    let bytes = 0;
-    const hash = createHash("sha256");
-    for await (const chunk of response.body) {
-      checkAborted(downloadSignal);
-      check(chunk instanceof Uint8Array, "DOWNLOAD");
-      bytes += chunk.byteLength;
-      check(bytes <= maxDownloadBytes, "DOWNLOAD_SIZE");
-      hash.update(chunk);
-      await file.writeFile(chunk);
-    }
-    check(bytes > 0 && (expectedBytes === undefined || bytes === expectedBytes)
-      && (release.size === undefined || bytes === release.size), "DOWNLOAD_SIZE");
-    checkAborted(downloadSignal);
-    const observedSha256 = hash.digest("hex");
-    check(release.sha256 === null || observedSha256 === release.sha256, "INTEGRITY");
-    return { bytes, observedSha256 };
-  } catch (error) {
-    if (signal?.aborted) throw failure("ABORTED");
-    if ([failure("DOWNLOAD_SIZE").code, failure("INTEGRITY").code].includes(error?.code)) throw error;
-    throw failure("DOWNLOAD");
-  } finally {
-    controller.abort();
-    await file?.close();
-  }
 }
 
 async function fetchDownloadMetadata(url) {
@@ -186,15 +122,15 @@ export async function resolveLatest({ fetchJson = fetchDownloadMetadata, manifes
   return manifest;
 }
 
-// A pull request installs the baseline and the accepted release from the client acceptance manifest instead of resolving
-// latest. Each entry passes the same validators as a frozen latest release, and the frozen inventory keeps that layout with
-// an accepted channel, covering the platforms the pull request matrix runs.
-const acceptedPlatforms = [["ubuntu-24.04", "linux-x64"], ["macos-15", "darwin-arm64"], ["windows-2025", "win32-x64-user"]];
+// Pinned baseline and accepted Linux releases use the same validators as a frozen latest release.
+// PR and release matrices consume only the accepted Linux/Xvfb probe; neither queries latest.
+const acceptedPlatforms = [["ubuntu-24.04", "linux-x64"]];
 
 export function acceptedReleases(section) {
   const inventory = { schemaVersion: 1 };
   for (const channel of ["baseline", "accepted"]) {
     const { version, commitSha, platforms: entries } = section?.[channel] ?? {};
+    check(entries && Object.keys(entries).length === 1 && Object.hasOwn(entries, "linux-x64"), "CURSOR_RELEASE_ACCEPTANCE_INVALID");
     inventory[channel] = {};
     for (const [, platform] of acceptedPlatforms) {
       const entry = entries && Object.hasOwn(entries, platform) ? entries[platform] : undefined;
@@ -202,8 +138,7 @@ export function acceptedReleases(section) {
       check(Object.keys(entry).every((key) => ["url", "sha256", "hashSource", "debVersion", "size"].includes(key)),
         "CURSOR_RELEASE_ACCEPTANCE_INVALID");
       const input = { ...entry, platform, version, commitSha, channel };
-      inventory[channel][platform] = platform.startsWith("linux-") ? validateLinuxRelease(input, platform)
-        : validateDesktopRelease(input, platform);
+      inventory[channel][platform] = validateLinuxRelease(input, platform);
     }
     Object.freeze(inventory[channel]);
   }
@@ -217,11 +152,10 @@ export function acceptedReleases(section) {
 }
 
 export function acceptedMatrix(releases, { mode = "pr" } = {}) {
-  check(["pr", "release", "diagnostic"].includes(mode), "CURSOR_RELEASE_ARGUMENTS_INVALID");
-  const selected = mode === "diagnostic" ? acceptedPlatforms : acceptedPlatforms.slice(0, 1);
-  return { include: pinNodeVersions(selected.map(([os, platform]) => ({ os, node: "24",
+  check(["pr", "release"].includes(mode), "CURSOR_RELEASE_ARGUMENTS_INVALID");
+  return { include: pinNodeVersions(acceptedPlatforms.map(([os, platform]) => ({ os, node: "24",
     cursor: releases.accepted[platform].version, release: "accepted", channel: "accepted",
-    profile: mode === "diagnostic" ? "full" : "probe" }))) };
+    profile: "probe" }))) };
 }
 
 async function main(args) {

@@ -251,7 +251,7 @@ test("replacement diagnostic projection excludes raw identities, credentials, pa
   assert.doesNotMatch(JSON.stringify(projected), /private-|917341|https|commandLine|instanceId|token/);
 });
 
-function trackingFixture(source, cursor = false) {
+function trackingFixture(source) {
   const extract = (start, end) => {
     const begin = source.indexOf(start), finish = source.indexOf(end, begin);
     assert.ok(begin >= 0 && finish > begin);
@@ -266,19 +266,12 @@ function trackingFixture(source, cursor = false) {
     : { backendPids: new Set(pids) };
   const context = {
     stage: "", cleanupStage: "", cleanupTrackedPidIndex: undefined,
-    ...track([101, 102, f.before.pid, f.after.pid, 105]), backendPort: 32123, port: 32123,
+    ...track([101, 102, f.before.pid, f.after.pid, 105]), backendPort: 32123,
     report: { checks: [] }, portProbes: 0,
-    pidPath: () => "synthetic-record", transitionPath: () => "synthetic-transition",
-    exists: async (path) => {
-      if (path === "synthetic-transition") {
-        if (context.transitionError) throw context.transitionError;
-        return context.transitionPresent === true;
-      }
-      return context.pidRecordPresent === true;
-    },
-    readJson: f.options.readAfter, json: f.options.readAfter,
+    pidPath: () => "synthetic-record",
+    exists: async () => context.pidRecordPresent === true,
+    readJson: f.options.readAfter,
     process: { kill(pid, signal) { assert.equal(signal, 0); f.probe(pid); } },
-    alive: (pid) => { try { f.probe(pid); return true; } catch (error) { if (error.code === "ESRCH") return false; throw error; } },
     verifyBackendReplacementState: (before, options) => verifyBackendReplacementState(before, {
       ...options, probe: f.probe, fetchHealth: f.options.fetchHealth,
     }),
@@ -291,23 +284,18 @@ function trackingFixture(source, cursor = false) {
     }, close(done) { done(); } }),
   };
   // Execute real runner tracking and cleanup with injected process, network and state access.
-  const body = cursor
-    ? extract("async function replaced(", "async function savedAccountSearch(")
-      + extract("async function stopped(", "async function stop(")
-      + "\n({ verifyBackendReplacement: replaced, assertStopped: stopped });"
-    : extract("async function verifyBackendReplacement(", "async function stopAndVerify(")
-      + extract("async function assertStopped(", "async function verifyPreserved(")
-      + "\n({ verifyBackendReplacement, assertStopped });";
+  const body = extract("async function verifyBackendReplacement(", "async function stopAndVerify(")
+    + extract("async function assertStopped(", "async function verifyPreserved(")
+    + "\n({ verifyBackendReplacement, assertStopped });";
   return Object.assign(f, runInNewContext(body, context), { context,
     track: (pids) => Object.assign(context, track(pids)),
     tracked: () => pairs ? context.trackedBackends.map((entry) => entry.pid) : [...context.backendPids] });
 }
 
 for (const script of ["codex-install-smoke.mjs", "../opencode/opencode-install-smoke.mjs",
-  "../claude/claude-install-smoke.mjs", "../codebuddy-workbuddy/codebuddy-lifecycle-check.mjs",
-  "../cursor/cursor-lifecycle-check.mjs"]) {
-  const source = await readFile(new URL(script, import.meta.url), "utf8"), cursor = script.includes("/cursor/");
-  const fixture = () => trackingFixture(source, cursor);
+  "../claude/claude-install-smoke.mjs", "../codebuddy-workbuddy/codebuddy-lifecycle-check.mjs"]) {
+  const source = await readFile(new URL(script, import.meta.url), "utf8");
+  const fixture = () => trackingFixture(source);
 
   test(script + ": confirmed retired PID reuse cannot fail final cleanup", async () => {
     const f = fixture();
@@ -370,16 +358,6 @@ for (const script of ["codex-install-smoke.mjs", "../opencode/opencode-install-s
       await assert.rejects(f.assertStopped(), expected);
       assert.deepEqual(f.tracked(), tracked);
       assert.equal(f.context.portProbes, portProbes);
-    }
-  });
-
-  if (cursor) test("Cursor transition failure preserves tracking after otherwise valid replacement", async () => {
-    for (const unreadable of [false, true]) {
-      const f = fixture(), tracked = f.tracked();
-      if (unreadable) f.context.transitionError = { code: "EACCES" }; else f.context.transitionPresent = true;
-      await assert.rejects(f.verifyBackendReplacement(f.before), unreadable ? { code: "EACCES" } : /TRANSITION_REMAINS/);
-      assert.deepEqual(f.tracked(), tracked);
-      assert.equal(f.context.report.backendReplacement.instanceChanged, true);
     }
   });
 }

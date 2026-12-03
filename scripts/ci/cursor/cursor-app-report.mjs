@@ -3,12 +3,11 @@ import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { projectCursorAppDiagnostics, projectCursorAppLaunchDiagnostics, projectCursorAppDriverDiagnostics,
   projectCursorAppBackendDiagnostics, projectCursorAppSubmissionDiagnostics,
-  projectCursorAppShellDiagnostics, projectCursorAppStopDiagnostics, projectCursorAppWindowsStopDiagnostics } from "./cursor-app-diagnostics.mjs";
+  projectCursorAppShellDiagnostics, projectCursorAppStopDiagnostics } from "./cursor-app-diagnostics.mjs";
 import { projectCursorAppHookDiagnostics, projectCursorAppHookTiming, projectCursorAppHookReadinessFailure,
   projectCursorAppHookTimeline } from "./cursor-app-hook-diagnostics.mjs";
 import { projectCursorAppSkillHookContext } from "./cursor-app-hook-context.mjs";
 import { projectCursorRepoMemoryDelegation } from "./cursor-app-repo-memory-check.mjs";
-import { projectWindowsProcessAuditDiagnostics } from "./cursor-app-windows-runtime.mjs";
 
 const versionPattern = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 const codePattern = /^CURSOR_(?:APP|MOCK|AGENT|CONTAINER)_[A-Z0-9_]{1,100}$/;
@@ -31,7 +30,7 @@ function check(value, code) { if (!value) fail(code); }
 function count(value) { check(Number.isSafeInteger(value) && value >= 0, "CURSOR_CONTAINER_REPORT"); return value; }
 export function projectCursorAppReport(input, { expectedVersion, nodeMajor = "24", platform = "linux", profile = "full" } = {}) {
   check(typeof expectedVersion === "string" && versionPattern.test(expectedVersion), "CURSOR_CONTAINER_RELEASE");
-  check(["linux", "darwin", "win32"].includes(platform), "CURSOR_CONTAINER_REPORT");
+  check(platform === "linux", "CURSOR_CONTAINER_REPORT");
   check(["22", "24"].includes(nodeMajor), "CURSOR_CONTAINER_NODE");
   check(["full", "probe"].includes(profile) && (input?.profile ?? "full") === profile, "CURSOR_CONTAINER_PROFILE");
   const nodeVersion = typeof input?.node === "string" && input.node.match(versionPattern);
@@ -78,10 +77,10 @@ export function projectCursorAppReport(input, { expectedVersion, nodeMajor = "24
   if (input.status === "FAIL" && input.nativeHooks !== undefined) report.nativeHooks = projectCursorAppHookDiagnostics(input.nativeHooks);
   if (input.status === "FAIL" && input.hookReadinessFailure !== undefined) report.hookReadinessFailure = projectCursorAppHookReadinessFailure(input.hookReadinessFailure);
   if (input.status === "FAIL" && input.nativeSubmit !== undefined) report.nativeSubmit = projectCursorAppSubmissionDiagnostics(input.nativeSubmit);
-  if (["linux", "darwin"].includes(platform) && input.hookTimings !== undefined) {
+  if (input.hookTimings !== undefined) {
     report.hookTimings = (Array.isArray(input.hookTimings) ? input.hookTimings.slice(0, 32) : []).map(projectCursorAppHookTiming);
   }
-  // Same shape for PASS and FAIL on every platform, so a failing cell can be compared with its baseline.
+  // Same shape for PASS and FAIL, so a failing cell can be compared with its baseline.
   if (input.hookTimeline !== undefined) report.hookTimeline = projectCursorAppHookTimeline(input.hookTimeline);
   if (input.status === "FAIL" && input.skillHookContext !== undefined) report.skillHookContext = projectCursorAppSkillHookContext(input.skillHookContext);
   if (input.status === "FAIL" && input.repoMemoryDelegation !== undefined) report.repoMemoryDelegation = projectCursorRepoMemoryDelegation(input.repoMemoryDelegation);
@@ -90,14 +89,6 @@ export function projectCursorAppReport(input, { expectedVersion, nodeMajor = "24
   if (input.appDriver !== undefined) report.appDriver = projectCursorAppDriverDiagnostics(input.appDriver);
   if (input.status === "FAIL" && input.candidateStop !== undefined) report.candidateStop = projectCursorAppStopDiagnostics(input.candidateStop);
   if (input.status === "FAIL" && input.shellResult !== undefined) report.shellResult = projectCursorAppShellDiagnostics(input.shellResult);
-  if (platform === "win32" && input.windowsProcessAudits !== undefined) {
-    report.windowsProcessAudits = (Array.isArray(input.windowsProcessAudits) ? input.windowsProcessAudits.slice(0, 5) : [])
-      .map((item) => ({ stage: ["workspace-switch", "app-restart", "repo-memory-worker", "cleanup"].includes(item?.stage) ? item.stage : "other",
-        ...projectWindowsProcessAuditDiagnostics(item) }));
-  }
-  if (input.status === "FAIL" && platform === "win32" && input.windowsAppStop !== undefined) {
-    report.windowsAppStop = projectCursorAppWindowsStopDiagnostics(input.windowsAppStop);
-  }
   const requiredEvidence = profile === "probe" ? ["agentTransport", "nativeHooks", "exactAutomaticAdd", "skillSearch", "skillAdd", "pendingShellInterrupted", "sameSessionRecovered", "cleanup"] : completedEvidence;
   const blobCounts = profile === "probe" ? [3, 9, 15, 3] : [3, 6, 3, 9, 15, 21, 4, 3, 4];
   const counts = profile === "probe" ? {
