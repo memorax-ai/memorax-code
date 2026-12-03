@@ -118,3 +118,11 @@ test("CLI supports both multi-probe envelopes and artifact subdirectories, and r
   await writeFile(path, '{"private-sentinel":'); const bad = cli(); assert.equal(bad.status, 1); assert.doesNotMatch(bad.stdout + bad.stderr, /private-sentinel/);
   await rm(reports, { recursive: true }); assert.equal(cli().status, 1);
 });
+
+test("radar metadata is typed and desktop versions do not relax Node identity", () => {
+  assert.equal(validateReport({ ...passed(), pluginSource: "published", repoMemoryIncluded: false }).pluginSource, "published");
+  assert.equal(validateReport({ ...passed(), expectedVersion: "5.6.2.40046327", actualVersion: "5.6.2.40046327" }).status, "passed");
+  for (const patch of [{ pluginSource: "other" }, { repoMemoryIncluded: "true" }, { node: "24.1.2.3" }, { privateTranscript: "secret" }]) {
+    assert.throws(() => validateReport({ ...passed(), ...patch }));
+  }
+});

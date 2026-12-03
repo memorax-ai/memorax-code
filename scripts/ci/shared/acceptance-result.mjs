@@ -7,11 +7,12 @@ import { fileURLToPath } from "node:url";
 export const FAILURE_MESSAGES = ["Check failed.", "Check did not run.", "Cleanup could not be confirmed."];
 const UNIT = ["layer", "target", "os", "node", "channel", "profile", "expectedVersion"];
 const SOURCE = ["candidateSha", "packageSha256", "packageArtifactName", "runId", "attempt"];
+const OPTIONAL = ["pluginSource", "repoMemoryIncluded"];
 const REPORT = ["schemaVersion", ...UNIT, ...SOURCE, "actualVersion", "status", "cleanupConfirmed", "firstFailure", "durationMs", "checks"];
 const OS = ["ubuntu-24.04", "macos-15", "windows-2025", "linux", "darwin", "win32"];
 const STATUS = ["passed", "failed", "not_run"];
 const identifier = (value) => typeof value === "string" && /^[a-z][a-z0-9_-]{0,79}$/.test(value);
-const version = (value) => typeof value === "string" && /^\d+\.\d+\.\d+(?:-[a-zA-Z0-9.-]+)?$/.test(value);
+const version = (value) => typeof value === "string" && /^\d+\.\d+\.\d+(?:\.\d+)?(?:-[a-zA-Z0-9.-]+)?$/.test(value);
 const object = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 const exact = (value, keys) => object(value) && Object.keys(value).length === keys.length && keys.every((key) => Object.hasOwn(value, key));
 const duration = (value) => Number.isSafeInteger(value) && value >= 0;
@@ -23,7 +24,7 @@ export function unitKey(unit) {
 }
 function validateUnit(value) {
   check(["L1", "L2", "L3"].includes(value.layer) && identifier(value.target) && OS.includes(value.os)
-    && version(value.node) && identifier(value.channel) && identifier(value.profile) && version(value.expectedVersion), "ACCEPTANCE_UNIT_INVALID");
+    && typeof value.node === "string" && /^\d+\.\d+\.\d+$/.test(value.node) && /^[a-z][a-z0-9_+-]{0,79}$/.test(value.channel) && identifier(value.profile) && version(value.expectedVersion), "ACCEPTANCE_UNIT_INVALID");
 }
 function validateSource(value) {
   check(typeof value.candidateSha === "string" && /^[a-f0-9]{40}$/.test(value.candidateSha)
@@ -41,7 +42,10 @@ export function validateExpected(value) {
   return value;
 }
 export function validateReport(value) {
-  check(exact(value, REPORT) && value.schemaVersion === 1, "ACCEPTANCE_REPORT_INVALID");
+  check(object(value) && exact(Object.fromEntries(Object.entries(value).filter(([key]) => !OPTIONAL.includes(key))), REPORT)
+    && value.schemaVersion === 1, "ACCEPTANCE_REPORT_INVALID");
+  check((value.pluginSource === undefined || ["main", "published"].includes(value.pluginSource))
+    && (value.repoMemoryIncluded === undefined || typeof value.repoMemoryIncluded === "boolean"), "ACCEPTANCE_METADATA_INVALID");
   validateUnit(value); validateSource(value);
   check(STATUS.includes(value.status) && typeof value.cleanupConfirmed === "boolean" && duration(value.durationMs)
     && (value.actualVersion === null || version(value.actualVersion)), "ACCEPTANCE_REPORT_INVALID");
@@ -94,7 +98,7 @@ export function renderResults(result) {
     + (result.issues.length ? `\nReport errors: ${result.issues.map((item) => `\`${item}\``).join(", ")}.\n` : "")
     + `\n**${result.ok ? "PASSED" : "FAILED"}**\n`;
 }
-function readReports(directory) {
+export function readReports(directory) {
   const reports = [], issues = [];
   function visit(path) {
     const info = lstatSync(path);
