@@ -18,29 +18,27 @@ const workflows = { ci: await read("ci.yml"), native: await read("macos-codex-in
 const FORMAL_CHECKS = {
   ci: { tests: "Tests", documentation: "Documentation" },
   native: {
-    "functional-result": "Codex functional result", "opencode-result": "OpenCode functional result",
-    "claude-result": "Claude native smoke result", "codebuddy-result": "CodeBuddy functional result",
     "cursor-app-result": "Cursor App canary result", "workbuddy-result": "WorkBuddy functional result",
     "pr-acceptance": "PR acceptance",
   },
 };
 // The formal result job of each native client.
-const CLIENT_RESULTS = { codex: "functional-result", opencode: "opencode-result", claude: "claude-result",
-  codebuddy: "codebuddy-result", cursor: "cursor-app-result", workbuddy: "workbuddy-result" };
+const CLIENT_RESULTS = { codex: "codex", opencode: "opencode", claude: "claude",
+  codebuddy: "codebuddy", cursor: "cursor-app-result", workbuddy: "workbuddy-result" };
 // The basic checks always execute, so push, manual and called runs keep their names.
 const BASIC_CHECKS = new Set(["tests", "documentation"]);
 const MODES = ["release-acceptance", "package-only", "provider-only", "opencode-initialization-diagnostic", "workbuddy-download-diagnostic", "cursor-desktop-diagnostic"];
 
 const WORKBUDDY = ["workbuddy-releases", "workbuddy-native", "workbuddy-result"];
-const ACCEPTANCE = ["package", "ci-contracts", "platform", "platform-result", "install", "opencode", "claude", "codebuddy", "cursor-app", "functional-result",
-  "opencode-result", "claude-result", "codebuddy-result", "cursor-app-result", ...WORKBUDDY];
-const RELEASE = [...ACCEPTANCE, "candidate", "basic-checks", "release-latest-resolve", "release-latest-observation", "release-result"];
+const ACCEPTANCE = ["package", "ci-contracts", "platform", "platform-result", "codex", "opencode", "claude", "codebuddy", "l2-macos", "l2-macos-result", "cursor-app", "cursor-app-result", ...WORKBUDDY];
+const ACTIVE = ["active-transition", "active-transition-result"];
+const RELEASE = [...ACCEPTANCE, ...ACTIVE, "candidate", "basic-checks", "release-upgrade", "release-upgrade-result", "release-latest-resolve", "release-latest-observation", "release-result"];
 // Every pull request selects its native clients and reports PR acceptance; package and CI contracts run independently.
 const PULL_REQUEST = ["scope", "pr-acceptance"];
 
 // `selected` stands for the clients the scope job selects from the pull request's changes.
-const pullRequest = (number, draft = false, selected = CLIENTS, platform = selected.length === CLIENTS.length) => ({ event: "pull_request", ref: `refs/pull/${number}/merge`,
-  payload: { pull_request: { number, draft, base: { ref: "main" } } }, selected, platform });
+const pullRequest = (number, draft = false, selected = CLIENTS, platform = selected.length === CLIENTS.length, activeTransition = false) => ({ event: "pull_request", ref: `refs/pull/${number}/merge`,
+  payload: { pull_request: { number, draft, base: { ref: "main" } } }, selected, platform, activeTransition });
 const push = { event: "push", ref: "refs/heads/main" };
 const schedule = { event: "schedule", ref: "refs/heads/main" };
 const manual = (inputs, ref = "refs/heads/main") => ({ event: "workflow_dispatch", ref, inputs });
@@ -61,6 +59,8 @@ const SCENARIOS = {
   native: [
     ["pull request to main", pullRequest(7), [...ACCEPTANCE, ...PULL_REQUEST]],
     ["draft pull request to main", pullRequest(8, true), [...ACCEPTANCE, ...PULL_REQUEST]],
+    ["shared lifecycle pull request", pullRequest(16, false, CLIENTS, true, true), [...ACCEPTANCE, ...ACTIVE, ...PULL_REQUEST]],
+    ["OpenCode transition pull request", pullRequest(17, false, ["opencode"], true, true), ["package", "ci-contracts", "platform", "platform-result", "opencode", "l2-macos", "l2-macos-result", ...ACTIVE, ...PULL_REQUEST]],
     ["pull request that selects no native client", pullRequest(9, false, []), ["package", "ci-contracts", ...PULL_REQUEST]],
     ["pull request that selects only Cursor App", pullRequest(10, false, ["cursor"]),
       ["package", "ci-contracts", "cursor-app", "cursor-app-result", ...PULL_REQUEST]],
@@ -70,7 +70,7 @@ const SCENARIOS = {
     ["release acceptance on main", manual({ mode: "release-acceptance", expected_sha: "" }), RELEASE],
     ["release acceptance on a branch", manual({ mode: "release-acceptance", expected_sha: "" }, "refs/heads/feature"), RELEASE],
     ["package-only dispatch", manual({ mode: "package-only", expected_sha: "" }), ["package"]],
-    ["provider-only diagnostic", manual({ mode: "provider-only", expected_sha: "" }), ["functional-result", "provider"]],
+    ["provider-only diagnostic", manual({ mode: "provider-only", expected_sha: "" }), ["provider"]],
     ["OpenCode initialization diagnostic", manual({ mode: "opencode-initialization-diagnostic", expected_sha: "" }),
       ["package", "ci-contracts", "opencode-initialization-diagnostic"]],
     ["Cursor desktop diagnostic", manual({ mode: "cursor-desktop-diagnostic" }), ["package", "ci-contracts", "cursor-app", "cursor-app-result"]],
@@ -133,7 +133,7 @@ function plan(source, scenario, failing = []) {
     // Native client jobs also require the package job's validated-artifact marker and, on a pull request, the selection
     // that a successful scope job reports.
     needs[job.id] = { result, outputs: runs && job.id === "package" ? { "artifact-ready": "true" }
-      : result === "success" && job.id === "scope" ? { ...selection(scenario.selected), platform: String(scenario.platform) } : {} };
+      : result === "success" && job.id === "scope" ? { ...selection(scenario.selected), platform: String(scenario.platform), "active-transition": String(scenario.activeTransition) } : {} };
     // `name` is the evaluated name; `raw` is the unevaluated expression that earlier runs listed for skipped jobs.
     const name = !job.name ? job.id : job.name.includes("matrix.") ? job.name : expand(job.name, scope);
     const raw = job.name ? job.name.replace(/^\$\{\{ (.+) \}\}$/, "$1") : job.id;
@@ -178,18 +178,23 @@ test("each event and manual selection runs exactly its intended jobs", () => {
 
 test("release eligibility never decides which acceptance jobs run", () => {
   for (const job of jobs(workflows.native)) {
-    assert.doesNotMatch(job.condition ?? "", /candidate|eligib|expected_sha/, job.id);
+    assert.doesNotMatch((job.condition ?? "").replace("needs.candidate.result", "recordResult"), /candidate|eligib|expected_sha/, job.id);
   }
   for (const ref of ["refs/heads/main", "refs/heads/feature"]) {
     const scenario = manual({ mode: "release-acceptance", expected_sha: "f".repeat(40) }, ref);
-    assert.deepEqual(ran(plan(workflows.native, scenario, ["candidate"])), [...RELEASE].sort(), ref);
+    assert.deepEqual(ran(plan(workflows.native, scenario, ["candidate"])), RELEASE.filter((id) => id !== "release-upgrade").sort(), ref);
   }
 });
 
 test("only pull request runs report the formal check names, each from one job that runs when its client is selected", () => {
   const names = Object.values(FORMAL_CHECKS).flatMap((checks) => Object.values(checks));
-  assert.equal(new Set(names).size, 9);
-  assert.deepEqual(Object.values(CLIENT_RESULTS).sort(), Object.keys(FORMAL_CHECKS.native).filter((id) => id !== "pr-acceptance").sort());
+  assert.equal(new Set(names).size, 5);
+  assert.deepEqual(Object.values(CLIENT_RESULTS).filter((id) => id.endsWith("-result")).sort(),
+    Object.keys(FORMAL_CHECKS.native).filter((id) => id !== "pr-acceptance").sort());
+  for (const client of ["codex", "opencode", "claude", "codebuddy"]) {
+    assert.match(jobs(workflows.native).find((job) => job.id === CLIENT_RESULTS[client]).text,
+      /^    uses: \.\/\.github\/workflows\/cli-native-probe.yml$/m);
+  }
   for (const [workflow, scenarios] of Object.entries(SCENARIOS)) {
     for (const [label, scenario] of scenarios) {
       const planned = plan(workflows[workflow], scenario);
@@ -208,9 +213,8 @@ test("only pull request runs report the formal check names, each from one job th
           assert.equal(job.runs, scenario.event !== "pull_request" || !client || scenario.selected.includes(client), where);
           if (!job.runs) assert.ok(!names.includes(job.raw), where);
         } else {
-          const provider = id === "functional-result" && scenario.inputs?.mode === "provider-only";
           const purpose = { push: "main push", schedule: "compatibility monitor" }[scenario.event] ?? scenario.inputs.mode;
-          assert.equal(job.name, provider ? "Codex provider-only result" : `${check} (${purpose})`, where);
+          assert.equal(job.name, `${check} (${purpose})`, where);
         }
       }
     }
@@ -270,7 +274,7 @@ test("PR acceptance passes only when each selected client passes and every other
   const root = await mkdtemp(join(tmpdir(), "pr-acceptance-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const job = jobs(workflows.native).find((item) => item.id === "pr-acceptance");
-  assert.deepEqual(job.needs, ["scope", "package", "ci-contracts", "platform-result", "workbuddy-releases", ...Object.values(CLIENT_RESULTS)]);
+  assert.deepEqual(job.needs, ["scope", "package", "ci-contracts", "platform-result", "l2-macos-result", "active-transition-result", "workbuddy-releases", ...Object.values(CLIENT_RESULTS)]);
   for (const selected of [[], ...CLIENTS.map((client) => [client]), CLIENTS]) {
     const scenario = pullRequest(12, false, selected);
     const needs = needsOf(plan(workflows.native, scenario));
@@ -278,8 +282,8 @@ test("PR acceptance passes only when each selected client passes and every other
     const { status, summary } = runResult(root, job, scenario, needs, label);
     assert.equal(status, 0, label);
     const text = await readFile(summary, "utf8");
-    assert.equal((text.match(/\| not selected: this pull request does not validate it \|/g) ?? []).length, CLIENTS.length - selected.length + (scenario.platform ? 0 : 1), label);
-    assert.equal((text.match(/\| selected: passed \|/g) ?? []).length, selected.length + (scenario.platform ? 1 : 0), label);
+    assert.equal((text.match(/\| not selected: this pull request does not validate it \|/g) ?? []).length, CLIENTS.length - selected.length + (scenario.activeTransition ? 0 : 1) + (scenario.platform ? 0 : 1) + (selected.some((c) => ["codex", "opencode", "claude", "codebuddy"].includes(c)) ? 0 : 1), label);
+    assert.equal((text.match(/\| selected: passed \|/g) ?? []).length, selected.length + (scenario.activeTransition ? 1 : 0) + (scenario.platform ? 1 : 0) + (selected.some((c) => ["codex", "opencode", "claude", "codebuddy"].includes(c)) ? 1 : 0), label);
     for (const result of selected.includes("workbuddy") ? ["skipped", "failure", "cancelled"] : ["success", "failure", "cancelled"]) {
       const changed = { ...needs, "workbuddy-releases": { ...needs["workbuddy-releases"], result } };
       assert.equal(runResult(root, job, scenario, changed, `${label}-releases-${result}`).status, 1);
@@ -395,7 +399,7 @@ test("the package job reads client versions only when a job consumes them, pinne
   const lookups = [...LOOKUPS.values()].flat();
   for (const scenario of [push, pullRequest(9, false, []), manual({ mode: "package-only" })]) {
     assert.deepEqual(steps.filter((step) => runs(step, scenario, plan(workflows.native, scenario))).map((step) => step.key),
-      steps.map((step) => step.key).filter((key) => !lookups.includes(key)), scenario.event);
+      steps.map((step) => step.key).filter((key) => !lookups.includes(key) && (key !== "l2-plan" || scenario.event === "pull_request")), scenario.event);
   }
   // Only the identity record and its upload may fail without failing the package job.
   assert.deepEqual(steps.filter((step) => /^        continue-on-error: true$/m.test(step.text)).map((step) => step.key),
@@ -452,8 +456,8 @@ test("the release result reads every attempt and marks a failed read instead of 
 });
 
 test("each client result reads only this attempt's jobs, and a provider-only run uploads no record", { skip: process.platform === "win32" }, async (t) => {
-  const results = jobs(workflows.native).filter((job) => Object.values(CLIENT_RESULTS).includes(job.id));
-  assert.equal(results.length, 6);
+  const results = jobs(workflows.native).filter((job) => ["cursor-app-result", "workbuddy-result"].includes(job.id));
+  assert.equal(results.length, 2);
   for (const job of results) {
     assert.match(job.text, /^    timeout-minutes: 5\n    permissions:\n      contents: read\n      actions: read\n    steps:\n/m, job.id);
   }
@@ -511,7 +515,7 @@ test("on the compatibility monitor each client result classifies this attempt's 
     "workbuddy-releases": { result: "success", outputs: { matrix: JSON.stringify(matrices.workbuddy), coverage: "Synthetic release coverage." } },
     install: { result: "failure", outputs: {} }, "workbuddy-native": { result: "failure", outputs: {} } };
   const env = { GITHUB_EVENT_NAME: "schedule", GITHUB_RUN_ID: "40853420771", GITHUB_RUN_ATTEMPT: "1" };
-  for (const [client, id] of Object.entries(CLIENT_RESULTS)) {
+  for (const [client, id] of Object.entries(CLIENT_RESULTS).filter(([client]) => ["cursor", "workbuddy"].includes(client))) {
     const job = jobs(workflows.native).find((item) => item.id === id);
     const jobNeeds = Object.fromEntries(job.needs.map((need) => [need, needs[need]]));
     const { status, summary } = runResult(root, job, scenario, jobNeeds, "monitor");
@@ -552,14 +556,14 @@ test("the scope job selects clients only for a pull request, from its merge comm
   const scope = jobs(workflows.native).find((job) => job.id === "scope");
   assert.equal(scope.condition, "github.event_name == 'pull_request'");
   const outputs = [...scope.text.split("\n    outputs:\n")[1].split("\n    steps:\n")[0]
-    .matchAll(/^      ([a-z]+): \$\{\{ steps\.scope\.outputs\.([a-z]+) \}\}$/gm)];
-  assert.deepEqual(outputs.map(([, output]) => output), [...CLIENTS, "platform"]);
+    .matchAll(/^      ([a-z-]+): \$\{\{ steps\.scope\.outputs\.([a-z-]+) \}\}$/gm)];
+  assert.deepEqual(outputs.map(([, output]) => output), [...CLIENTS, "platform", "active-transition"]);
   assert.ok(outputs.every(([, output, step]) => output === step));
   assert.match(scope.text, /^          fetch-depth: 2$/m);
   assert.match(scope.text, /^          PR_HEAD_SHA: \$\{\{ github\.event\.pull_request\.head\.sha \}\}$/m);
   assert.match(scope.text, /^        run: node scripts\/ci\/shared\/native-scope\.mjs select --expected-head "\$PR_HEAD_SHA" --github-output "\$GITHUB_OUTPUT" --github-summary "\$GITHUB_STEP_SUMMARY"$/m);
   const gates = [...workflows.native.matchAll(/needs\.scope\.outputs\.([a-z-]+)/g)].map((match) => match[1]);
-  assert.deepEqual([...new Set(gates)].sort(), [...CLIENTS, "platform"].sort());
+  assert.deepEqual([...new Set(gates)].sort(), [...CLIENTS, "platform", "active-transition"].sort());
 });
 
 test("the Tests job runs these workflow contracts, the scope selection, the pinned acceptance manifest, the result classification, the acceptance refresh and the native auto recheck tests", () => {
@@ -638,4 +642,43 @@ test("automatic native rechecks remain disabled while the manual diagnostic is r
   assert.deepEqual(Object.keys(triggers(source)), ["workflow_dispatch"]);
   assert.doesNotMatch(source, /actions: write|--method POST|rerun-failed-jobs/);
   assert.match(source, /actions: read/);
+});
+
+
+test("the serial macOS result is mandatory exactly when any CLI is selected", { skip: process.platform === "win32" }, async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "macos-gate-")); t.after(() => rm(root, { recursive: true, force: true }));
+  const job = jobs(workflows.native).find((item) => item.id === "pr-acceptance");
+  for (const selected of [[], ["cursor"], ["workbuddy"], ["codex"], CLIENTS]) {
+    const scenario = pullRequest(12, false, selected), needs = needsOf(plan(workflows.native, scenario));
+    const required = selected.some((client) => ["codex", "opencode", "claude", "codebuddy"].includes(client));
+    for (const result of ["success", "failure", "cancelled", "skipped"]) {
+      const changed = { ...needs, "l2-macos-result": { result } };
+      assert.equal(runResult(root, job, scenario, changed, `${selected.join("-")}-${result}`).status,
+        result === (required ? "success" : "skipped") ? 0 : 1);
+    }
+  }
+});
+
+
+test("active transition is an exact selected-or-skipped gate, independent of ordinary native scope", { skip: process.platform === "win32" }, async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "active-transition-gate-")); t.after(() => rm(root, { recursive: true, force: true }));
+  const job = jobs(workflows.native).find((item) => item.id === "pr-acceptance");
+  for (const active of [false, true]) {
+    const scenario = pullRequest(25, false, ["opencode"], true, active), planned = plan(workflows.native, scenario), needs = needsOf(planned);
+    assert.equal(planned.get("active-transition").runs, active);
+    assert.equal(planned.get("active-transition-result").runs, active);
+    for (const result of ["success", "failure", "cancelled", "skipped"]) {
+      const changed = { ...needs, "active-transition-result": { result } };
+      assert.equal(runResult(root, job, scenario, changed, `${active}-${result}`).status, result === (active ? "success" : "skipped") ? 0 : 1);
+    }
+    for (const value of ["", "True", "yes"]) {
+      const changed = { ...needs, scope: { result: "success", outputs: { ...needs.scope.outputs, "active-transition": value } } };
+      assert.equal(runResult(root, job, scenario, changed, `invalid-${active}-${value}`).status, 1);
+    }
+  }
+  const scenario = pullRequest(26, false, ["codex"], true, true);
+  const needs = needsOf(plan(workflows.native, scenario));
+  needs.package.outputs["artifact-ready"] = "false";
+  const matrix = jobs(workflows.native).find((item) => item.id === "active-transition");
+  assert.equal(evaluate(matrix.condition, context(scenario, needs)), false);
 });

@@ -93,11 +93,13 @@ test("both workflow graphs define all dependencies without cycles", () => {
 });
 
 
-test("all six native jobs propagate their planned profile without weakening accepted CLI suites", () => {
-  for (const id of ["install", "opencode", "claude", "codebuddy"]) {
-    assert.ok(body(native.jobs[id]).includes('--profile "${{ matrix.profile }}"'), id);
-    assert.ok(body(native.jobs[id]).includes('-Profile "${{ matrix.profile }}"'), id);
+test("all six native jobs propagate their planned profile with strict native CLI and desktop assertions", () => {
+  const reusable = read("cli-native-probe.yml");
+  for (const id of ["codex", "opencode", "claude", "codebuddy"]) {
+    assert.equal(native.jobs[id].uses, "./.github/workflows/cli-native-probe.yml");
+    assert.equal(native.jobs[id].with.client, id);
   }
+  assert.ok(body(reusable.jobs.probe).includes('--profile "${{ matrix.profile }}"'));
   assert.ok(body(native.jobs["workbuddy-native"]).includes('--profile "${{ matrix.profile }}"'));
   const cursor = native.jobs["cursor-app"].steps.find((step) => step.env?.CURSOR_PROFILE);
   assert.equal(cursor.env.CURSOR_PROFILE, "${{ matrix.profile }}");

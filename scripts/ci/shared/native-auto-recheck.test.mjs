@@ -393,13 +393,12 @@ test("the transitional workflow is manual decide-only with read-only permissions
   assert.match(job, /persist-credentials: false/);
 });
 
-test("each failed cell's evidence is the artifact its matrix job uploads, and the jobs that report cells are the pull request result names", () => {
-  for (const [id, client] of [["install", "codex"], ["opencode", "opencode"], ["claude", "claude"], ["codebuddy", "codebuddy"]]) {
-    assert.match(jobOf(NATIVE, id), new RegExp(`\\n          name: native-evidence-${client}-\\$\\{\\{ matrix\\.os \\}\\}-\\$\\{\\{ matrix\\.channel \\}\\}`
-      + "-node-\\$\\{\\{ matrix\\.node \\}\\}-attempt\\$\\{\\{ github\\.run_attempt \\}\\}\\n"), id);
-  }
+test("retained diagnostics do not reactivate legacy CLI result jobs", () => {
+  const reusable = read("../../../.github/workflows/cli-native-probe.yml");
+  assert.match(reusable, /name: native-evidence-\$\{\{ inputs\.client \}\}-/);
+  for (const id of ["codex", "opencode", "claude", "codebuddy"]) assert.match(jobOf(NATIVE, id), /uses: \.\/\.github\/workflows\/cli-native-probe\.yml/);
   const names = [...NATIVE.matchAll(/^    name: \$\{\{ github\.event_name == 'pull_request' && '([^']+)' \|\|/gm)].map((match) => match[1]);
-  assert.deepEqual(names.sort(), [...RESULT_JOBS].sort());
-  // The package job has no name of its own, so its jobs API name is its ID.
+  assert.deepEqual(names.sort(), ["Cursor App canary result", "WorkBuddy functional result", "PR acceptance"].sort());
+  assert.ok(RESULT_JOBS.includes("PR acceptance"));
   assert.doesNotMatch(jobOf(NATIVE, "package"), /^    name: /m);
 });

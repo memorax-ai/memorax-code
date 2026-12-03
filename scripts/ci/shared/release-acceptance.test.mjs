@@ -241,6 +241,8 @@ function acceptedRun(t, { version = "0.1.20", eligibility = { status: "RELEASABL
     "package-artifact-digest": PACKAGE_DIGEST, "package-sha256": sha256, "codex-matrix": matrix("codex", "0.147.0"),
     "opencode-matrix": matrix("opencode", "1.18.18"), "claude-matrix": matrix("claude", "2.1.277"),
     "codebuddy-matrix": matrix("codebuddy", "2.159.0"), "cursor-matrix": matrix("cursor", "3.21.18") });
+  needs.package.outputs["l2-macos-plan"] = JSON.stringify(["codex", "opencode", "claude", "codebuddy"].map((client) => ({ client,
+    os: "macos-15", node: "24", nodeVersion: "24.15.0", channel: "accepted", profile: "probe", version: "1.2.3" })));
   needs["workbuddy-releases"].outputs = { matrix: JSON.stringify({ include: WORKBUDDY_ROWS }),
     coverage: "Coverage degraded: Windows latest not tested; selected 5.6.2.39298511." };
   const artifact = { id: 123, name: "memorax-code-package-attempt1", digest: `sha256:${PACKAGE_DIGEST}`, expired: false, workflow_run: { id: 999 } };
@@ -257,7 +259,9 @@ test("a releasable candidate passes only with every job and the exact package ve
   assert.deepEqual(record.package, { file: "memorax-memorax-code-0.1.20.tgz", sha256: run.sha256,
     packageJson: { name: PACKAGE_NAME, version: "0.1.20" },
     artifact: { name: "memorax-code-package-attempt1", id: "123", digest: PACKAGE_DIGEST } });
-  assert.deepEqual(record.clients.codex, [{ os: "ubuntu-24.04", node: "24", channel: "baseline", version: "0.147.0" }]);
+  assert.deepEqual(record.clients.codex, [{ os: "ubuntu-24.04", node: "24", channel: "baseline", version: "0.147.0" },
+    { os: "macos-15", node: "24", nodeVersion: "24.15.0", channel: "accepted", profile: "probe", version: "1.2.3" }]);
+  assert.match(record.upgradeCoverage, /0\.1\.19 -> 0\.1\.20/);
   assert.deepEqual(record.clients.workbuddy.cells.map((cell) => [cell.channel, cell.desktopVersion, cell.runtimeVersion, cell.source, cell.attempt]),
     [["baseline+latest", "5.5.6.38337834", "2.137.1", "download.codebuddy.cn", 1], ["fallback", "5.6.2.39298511", "2.147.0", "download.codebuddy.cn", 1]]);
   assert.match(record.clients.workbuddy.coverage, /^Coverage degraded/);
@@ -279,13 +283,14 @@ test("acceptance and eligibility are decided separately", { skip }, (t) => {
     assert.deepEqual(record.publish, []);
   }
   const run = acceptedRun(t, { eligibility: { status: "NOT_RELEASABLE", reasons: ["REF_NOT_MAIN"], unconfirmed: [] } });
-  run.needs["opencode-result"].result = "failure";
+  run.needs.opencode.result = "failure";
   const failed = run.decide();
   assert.equal(failed.verdict, "FAIL");
   assert.deepEqual(failed.eligibility.reasons, ["REF_NOT_MAIN"]);
 });
 
 test("failed, cancelled, skipped or missing required jobs never pass", { skip }, (t) => {
+  assert.ok(REQUIRED_JOBS.includes("active-transition-result"));
   for (const id of REQUIRED_JOBS) {
     for (const [result, verdict] of [["failure", "FAIL"], ["cancelled", "INCOMPLETE"], ["skipped", "INCOMPLETE"], [undefined, "INCOMPLETE"]]) {
       const run = acceptedRun(t);

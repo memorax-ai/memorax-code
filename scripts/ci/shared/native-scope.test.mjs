@@ -115,7 +115,7 @@ test("each changed file selects the clients whose native steps can run it", () =
     ["scripts/ci/cursor/cursor-removed.mjs", ["cursor"], "its own native step or client file"],
   ];
   const { files } = synthetic(expected.map(([file]) => file));
-  assert.deepEqual(files, expected.map(([file, clients, reason]) => ({ file, clients, reason })));
+  assert.deepEqual(files.map(({ file, clients, reason }) => ({ file, clients, reason })), expected.map(([file, clients, reason]) => ({ file, clients, reason })));
 });
 
 test("same-named files are selected only through their resolved runner paths", () => {
@@ -248,6 +248,7 @@ test("the command selects from the pull request merge commit and writes the job 
     await writeFile(join(root, file), text);
   };
   await write(WORKFLOW, await readFile(join(ROOT, WORKFLOW), "utf8"));
+  await write(".github/workflows/cli-native-probe.yml", await readFile(join(ROOT, ".github/workflows/cli-native-probe.yml"), "utf8"));
   await write("docs/guide.md", "Guide.\n");
   await write(ACCEPTANCE, JSON.stringify(manifest()));
   await write("scripts/ci/cursor/cursor-helper.mjs", "export {};\n");
@@ -276,7 +277,7 @@ test("the command selects from the pull request merge commit and writes the job 
   assert.equal(selected.status, 0, selected.stderr);
   // The base's own change is not part of the pull request.
   assert.deepEqual(JSON.parse(selected.stdout).files.map(({ file }) => file), ["docs/guide.md", "scripts/ci/cursor/cursor-helper.mjs", ACCEPTANCE]);
-  assert.equal(await readFile(output, "utf8"), CLIENTS.map((client) => `${client}=${["codex", "cursor"].includes(client)}\n`).join("") + "platform=false\n");
+  assert.equal(await readFile(output, "utf8"), CLIENTS.map((client) => `${client}=${["codex", "cursor"].includes(client)}\n`).join("") + "platform=false\nactive-transition=false\n");
   const text = await readFile(summary, "utf8");
   assert.match(text, /^\| Cursor App \| selected \|$/m);
   assert.match(text, /^\| Codex \| selected \|$/m);
@@ -477,5 +478,35 @@ test("radar-only code and workflow changes do not select PR native or platform m
   for (const file of ["scripts/ci/shared/native-profile.mjs", "scripts/ci/shared/native-install-runner.mjs", "scripts/ci/shared/isolated-process-support.mjs"]) {
     const scope = selectClients({ changed: [file], files: [...Object.keys(FILES), file], read: (path) => FILES[path] ?? "", workflow: WORKFLOW_TEXT });
     assert.deepEqual(scope.clients, CLIENTS, file); assert.equal(scope.platform, true, file);
+  }
+});
+
+test("active transitions select only lifecycle/ownership and worker bridge changes, not ordinary probe work", () => {
+  for (const file of [
+    ...["package-transition", "package-update", "automatic-update", "update-diagnostics"].map((name) => `packages/npm/memorax-code/lib/${name}.mjs`),
+    "packages/ts/memorax-code-backend/src/lifecycle/orchestrator.ts",
+    ...["codex", "claude", "codebuddy"].map((client) => `packages/ts/memorax-code-${client}-adapter/src/config.mjs`),
+    "packages/ts/memorax-code-opencode-adapter/src/plugin-install.mjs",
+    ...["codex", "claude", "opencode", "codebuddy"].map((client) => `packages/ts/memorax-code-backend/src/clients/${client}/lifecycle.ts`),
+    "packages/ts/memorax-code-codex-adapter/hooks/repo-memory-job.mjs",
+    "packages/ts/memorax-code-adapter-common/src/repo-memory/repo-memory-job-worker.mjs",
+    "packages/ts/memorax-code-opencode-adapter/src/repo-memory-server-runner.mjs",
+    "scripts/ci/shared/active-client-transition-check.mjs", "scripts/ci/shared/installed-transition-support.mjs",
+    "scripts/ci/shared/candidate-registry.mjs", "packages/unknown/shared.mjs",
+  ]) assert.equal(synthetic([file]).activeTransition, true, file);
+  for (const file of ["README.md", "docs/guide.md", "scripts/ci/shared/native-scope.test.mjs", "scripts/ci/package.json",
+    "scripts/ci/platform/platform-lifecycle.mjs", "scripts/ci/shared/acceptance-result.mjs", "scripts/ci/shared/macos-serial-l2.mjs",
+    "scripts/ci/shared/compat-radar-plan.mjs", "packages/ts/memorax-code-opencode-adapter/src/plugin.mjs",
+    "packages/ts/memorax-code-backend/src/clients/codex/native-reader.ts",
+    "packages/ts/memorax-code-dsh-adapter/src/index.mjs",
+  ]) assert.equal(synthetic([file]).activeTransition, false, file);
+});
+
+test("transition checker and shared installation helpers select CLI owners without desktop matrices", () => {
+  for (const file of ["scripts/ci/shared/active-client-transition-check.mjs", "scripts/ci/shared/installed-transition-support.mjs", "scripts/ci/shared/candidate-registry.mjs"]) {
+    const scope = synthetic([file]);
+    assert.deepEqual(scope.clients, ["codex", "opencode", "claude", "codebuddy"], file);
+    assert.equal(scope.activeTransition, true, file);
+    assert.equal(scope.platform, true, file);
   }
 });

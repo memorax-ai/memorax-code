@@ -15,9 +15,10 @@ export const CLIENTS = ["codex", "opencode", "claude", "codebuddy", "cursor", "w
 const NAMES = { codex: "Codex", opencode: "OpenCode", claude: "Claude", codebuddy: "CodeBuddy", cursor: "Cursor App",
   workbuddy: "WorkBuddy" };
 // The workflow job that runs each client's native matrix.
-const NATIVE_JOBS = { codex: "install", opencode: "opencode", claude: "claude", codebuddy: "codebuddy", cursor: "cursor-app",
+const NATIVE_JOBS = { codex: "codex", opencode: "opencode", claude: "claude", codebuddy: "codebuddy", cursor: "cursor-app",
   workbuddy: "workbuddy-native" };
 export const WORKFLOW = ".github/workflows/macos-codex-install.yml";
+export const CLI_WORKFLOW = ".github/workflows/cli-native-probe.yml";
 const DOCUMENTATION = /^(?:docs\/.+|[^/]+\.md|LICENSE|\.github\/ISSUE_TEMPLATE\/.+|\.github\/pull_request_template\.md|eslint\.config\.mjs|typos\.toml)$/;
 const TEST = /(?:^|\/)test\/|\.test\.[^/]+$/;
 // Client adapter and CI files; the first match wins and null marks a file every client runs. Shared files come first: the
@@ -29,6 +30,8 @@ const OWNERS = [
   [RADAR_ONLY, []],
   [/^scripts\/ci\/platform\//, []],
   [/^scripts\/ci\/shared\/acceptance-result\.mjs$/, []],
+  [/^(?:scripts\/ci\/shared\/(?:macos-serial-l2|l2-plan|active-client-transition-check|installed-transition-support|candidate-registry)\.mjs|\.github\/workflows\/cli-native-probe\.yml)$/, ["codex", "opencode", "claude", "codebuddy"]],
+  [/^scripts\/ci\/shared\/(?:release-upgrade-check)\.mjs$/, []],
   [/^packages\/(?:ts\/memorax-code-(?:codex|claude)-adapter\/(?:skills|src|runtime-hooks)\/|ts\/memorax-code-(?:adapter-common|backend)\/|npm\/memorax-code\/)/, null],
   [/^packages\/ts\/memorax-code-codex-adapter\//, ["codex"]],
   [/^packages\/ts\/memorax-code-opencode-adapter\//, ["opencode"]],
@@ -76,7 +79,7 @@ function* pathsInTemplateExpressions(template) {
 }
 
 // The repository paths, directories and globs each client's native job names, read from the workflow.
-export function nativeSteps(workflow, files) {
+export function nativeSteps(workflow, files, reusableWorkflow) {
   const roots = [...new Set(files.filter((file) => file.includes("/")).map((file) => file.split("/")[0]))];
   const path = new RegExp(`(?<![\\w./-])(?:\\./)?((?:${roots.map(escape).join("|")})/[\\w.*/-]*[\\w*])`, "g");
   const jobs = {};
@@ -87,7 +90,10 @@ export function nativeSteps(workflow, files) {
     else job?.push(line);
   }
   return Object.fromEntries(CLIENTS.map((client) => {
-    const paths = [...(jobs[NATIVE_JOBS[client]] ?? []).join("\n").matchAll(path)].map((match) => match[1]);
+    const source = (jobs[NATIVE_JOBS[client]] ?? (client === "codex" ? jobs.install : undefined) ?? []).join("\n");
+    const reusable = source.includes(`uses: ./${CLI_WORKFLOW}`);
+    if (reusable && !reusableWorkflow) throw new Error(`The ${client} call requires ${CLI_WORKFLOW}`);
+    const paths = [...(reusable ? reusableWorkflow : source).matchAll(path)].map((match) => match[1]);
     if (!paths.length) throw new Error(`The ${NATIVE_JOBS[client]} job of ${WORKFLOW} names no repository file`);
     return [client, paths.map((step) => new RegExp(`^${step.split("*").map(escape).join("[^/]*")}(?:/.*)?$`))];
   }));
@@ -120,8 +126,8 @@ function acceptanceClients(readBase, readHead) {
   }
 }
 
-export function selectClients({ changed, files, read, workflow, readBase, readHead }) {
-  const steps = nativeSteps(workflow, files);
+export function selectClients({ changed, files, read, workflow, reusableWorkflow, readBase, readHead }) {
+  const steps = nativeSteps(workflow, files, reusableWorkflow ?? (workflow.includes(`uses: ./${CLI_WORKFLOW}`) ? read(CLI_WORKFLOW) : undefined));
   const runners = files.filter((file) => !NOT_A_RUNNER(file));
   const known = new Set([...files, ...changed]);
   const targets = new Map();
@@ -165,7 +171,8 @@ export function selectClients({ changed, files, read, workflow, readBase, readHe
       if (!TEST.test(current)) {
         const owners = OWNERS.find(([pattern]) => pattern.test(current))?.[1];
         if (!owners) {
-          return { file, clients: CLIENTS, reason: current === file ? "shared or unclassified" : `named by shared or unclassified ${current}` };
+          return { file, clients: CLIENTS, unclassified: current === file && owners === undefined,
+            reason: current === file ? "shared or unclassified" : `named by shared or unclassified ${current}` };
         }
         for (const client of owners) selected.add(client);
       }
@@ -188,12 +195,26 @@ export function selectClients({ changed, files, read, workflow, readBase, readHe
     // even when the native client selection is narrow. Unknown files fail closed.
     return true;
   });
-  return { clients: CLIENTS.filter((client) => decisions.some((decision) => decision.clients.includes(client))), platform, files: decisions };
+  const activeTransition = decisions.some(({ file, unclassified }) => {
+    if (DOCUMENTATION.test(file) || TEST.test(file) || RADAR_ONLY.test(file) || CI_DEPENDENCIES.has(file) || file === ACCEPTANCE) return false;
+    if (/^packages\/npm\/memorax-code\/lib\/(?:package-transition|package-update|automatic-update|update-diagnostics)\.mjs$/.test(file)
+      || /^packages\/ts\/memorax-code-backend\/src\/lifecycle\//.test(file)
+      || /^packages\/ts\/memorax-code-backend\/src\/clients\/(?:codex|claude|codebuddy|opencode)\/lifecycle\.ts$/.test(file)
+      || /^packages\/ts\/memorax-code-(?:codex|claude|codebuddy)-adapter\/src\/config\.mjs$/.test(file)
+      || file === "packages/ts/memorax-code-opencode-adapter/src/plugin-install.mjs"
+      || /^packages\/ts\/memorax-code-[^/]+\/hooks\/repo-memory-job\.mjs$/.test(file)
+      || /^packages\/ts\/memorax-code-adapter-common\/src\/repo-memory\//.test(file)
+      || file === "packages/ts/memorax-code-opencode-adapter/src/repo-memory-server-runner.mjs"
+      || /^scripts\/ci\/shared\/(?:active-client-transition-check|installed-transition-support|candidate-registry)\.mjs$/.test(file)) return true;
+    if (/^scripts\/ci\/(?:platform\/|shared\/(?:acceptance-result|backend-replacement-assertions|macos-serial-l2|l2-plan|release-upgrade-check)\.mjs$)/.test(file)) return false;
+    return unclassified === true;
+  });
+  return { clients: CLIENTS.filter((client) => decisions.some((decision) => decision.clients.includes(client))), platform, activeTransition, files: decisions };
 }
 
-function renderScope({ clients, platform, files }) {
+function renderScope({ clients, platform, activeTransition, files }) {
   const label = (selected) => (selected.length === CLIENTS.length ? "all" : selected.map((client) => NAMES[client]).join(", ") || "none");
-  return `### Native client scope\n\nL1 platform: ${platform ? "selected" : "not selected"}.\n\n| Client | Native matrix |\n|---|---|\n${CLIENTS.map((client) => `| ${NAMES[client]} | ${
+  return `### Native client scope\n\nL1 platform: ${platform ? "selected" : "not selected"}. Active client transition: ${activeTransition ? "selected" : "not selected"}.\n\n| Client | Native matrix |\n|---|---|\n${CLIENTS.map((client) => `| ${NAMES[client]} | ${
     clients.includes(client) ? "selected" : "not selected: this pull request does not validate it"} |\n`).join("")}\n`
     + `| Changed file | Clients | Why |\n|---|---|---|\n${files.map(({ file, clients: selected, reason }) => `| \`${file}\` | ${
       label(selected)} | ${reason} |\n`).join("")}\n`;
@@ -236,7 +257,7 @@ export function runCli(args) {
     files: list("ls-files", "-z"), read: readText, workflow: readFileSync(WORKFLOW, "utf8"),
     readBase: (file) => git("show", `HEAD^1:${file}`), readHead: (file) => git("show", `HEAD:${file}`) });
   if (options["github-output"]) {
-    appendFileSync(options["github-output"], CLIENTS.map((client) => `${client}=${scope.clients.includes(client)}\n`).join("") + `platform=${scope.platform}\n`);
+    appendFileSync(options["github-output"], CLIENTS.map((client) => `${client}=${scope.clients.includes(client)}\n`).join("") + `platform=${scope.platform}\nactive-transition=${scope.activeTransition}\n`);
   }
   if (options["github-summary"]) appendFileSync(options["github-summary"], renderScope(scope));
   console.log(JSON.stringify(scope, null, 2));

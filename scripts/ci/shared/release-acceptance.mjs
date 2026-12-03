@@ -19,8 +19,8 @@ const SEMVER = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[0-9A-Za-z-]+
 const COMMIT = /^[0-9a-f]{40}$/;
 const SCHEMA = 1;
 // Jobs whose results decide acceptance; each result job already requires its whole matrix.
-export const REQUIRED_JOBS = ["candidate", "basic-checks", "package", "ci-contracts", "platform-result", "workbuddy-releases", "functional-result",
-  "opencode-result", "claude-result", "codebuddy-result", "cursor-app-result", "workbuddy-result"];
+export const REQUIRED_JOBS = ["candidate", "basic-checks", "package", "ci-contracts", "platform-result", "l2-macos-result", "active-transition-result", "release-upgrade-result",
+  "workbuddy-releases", "codex", "opencode", "claude", "codebuddy", "cursor-app-result", "workbuddy-result"];
 const CLIENTS = { codex: "codex", opencode: "opencode", claude: "claude", codebuddy: "codebuddy", cursor: "cursor" };
 const UNSUCCESSFUL = ["failure", "cancelled", "timed_out"];
 
@@ -305,10 +305,15 @@ export function decideRelease({ needs, packageDir, workbuddyReportsDir, latestRe
   const packageRecord = verifyPackage({ outputs, candidate, packageDir, artifact, runId: env.GITHUB_RUN_ID }, fail, incomplete);
 
   const clients = {};
+  const macos = parseJson(outputs["l2-macos-plan"]);
+  if (!Array.isArray(macos) || macos.length !== 4 || new Set(macos.map((row) => row.client)).size !== 4
+    || macos.some((row) => !["codex", "opencode", "claude", "codebuddy"].includes(row.client) || row.os !== "macos-15" || row.profile !== "probe")) incomplete("MACOS_PLAN_INVALID");
   for (const [name, key] of Object.entries(CLIENTS)) {
     const rows = matrixRows(outputs[`${name}-matrix`]);
     if (!rows) incomplete(`CLIENT_VERSIONS_MISSING:${name}`);
     clients[name] = (rows ?? []).map((row) => ({ os: row.os, node: row.node, ...(row.nodeVersion ? { nodeVersion: row.nodeVersion } : {}), ...(row.profile ? { profile: row.profile } : {}), channel: row.channel, version: row[key] }));
+    if (Array.isArray(macos)) clients[name].push(...macos.filter((row) => row.client === name).map((row) => ({ os: row.os, node: row.node,
+      nodeVersion: row.nodeVersion, channel: row.channel, profile: row.profile, version: row.version })));
   }
   const workbuddyRows = matrixRows(needs?.["workbuddy-releases"]?.outputs?.matrix);
   if (!workbuddyRows) incomplete("CLIENT_VERSIONS_MISSING:workbuddy");
@@ -336,7 +341,8 @@ export function decideRelease({ needs, packageDir, workbuddyReportsDir, latestRe
     run: { id: env.GITHUB_RUN_ID, attempt: runAttempt, url: runUrl,
       attempts: attempts.map(({ attempt, status, jobs: list }) => ({ attempt, status,
         unsuccessfulJobs: list ? list.filter((job) => UNSUCCESSFUL.includes(job.conclusion)).map((job) => `${job.name}: ${job.conclusion}`) : null })) },
-    upgradeCoverage: "Upgrade suites use fixed earlier versions, including Windows L1 from 0.1.24 to this candidate; they do not automatically select the previous formal release.",
+    upgradeCoverage: candidate?.previousRelease ? `${candidate.previousRelease.version} -> ${version}: client-free platform upgrade on Ubuntu, macOS and Windows; Codex, Claude, OpenCode and CodeBuddy configuration migration on Ubuntu. Legacy 0.1.17/0.1.18 layouts are covered by offline L0 fixtures.`
+      : "Initial release: no predecessor only when both tag and npm history explicitly confirm it; otherwise upgrade evidence fails closed.",
     publish: verdict !== "PASS" ? [] : [
       `Download ${packageRecord.artifact.name} (artifact ${packageRecord.artifact.id}) from ${runUrl}; do not rebuild.`,
       `Confirm that sha256 of ${packageRecord.file} is ${packageRecord.sha256}.`,

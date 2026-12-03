@@ -334,8 +334,8 @@ test("the CLI always writes the record and summary and exits 0 only for a passin
   }
 });
 
-test("each client's cell names and matrix source match its workflow matrix job", () => {
-  for (const [client, spec] of Object.entries(CLIENTS)) {
+test("desktop cell names and matrix sources match their remaining workflow jobs", () => {
+  for (const [client, spec] of Object.entries(CLIENTS).filter(([client]) => ["cursor", "workbuddy"].includes(client))) {
     const parts = WORKFLOW.split(`\n  ${spec.need}:\n`);
     assert.equal(parts.length, 2, client);
     const job = parts[1].split(/\n  [a-z][a-z0-9-]*:\n/)[0];
