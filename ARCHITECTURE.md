@@ -1738,6 +1738,28 @@ Placement rules:
   request acceptance requires both jobs; the stable `Tests` check also owns
   CodeBuddy/WorkBuddy contract execution with locked CI-only parser dependencies.
   Package-only dispatch produces an artifact without claiming native acceptance.
+- Client-free installed-package consumers live in `scripts/ci/platform`.
+  `npm-package-build.sh` owns build/pack; the platform matrix consumes its one
+  artifact without rebuilding. `npm-package-check.sh` retains the complete local
+  build-and-install entrypoint. L1 covers real OS lifecycle, filesystem/SQLite
+  races, native paths and deployed Hook shell execution, not native-client flows.
+- `scripts/ci/shared/backend-replacement-assertions.mjs` owns client-independent
+  instance replacement checks. The Codex assertions module re-exports them for
+  existing callers; root platform scripts import shared directly. PID reuse
+  does not weaken instance/health checks or old-PID exit observation when the
+  PID differs.
+- `scripts/ci/shared/acceptance-result.mjs` owns the lightweight L1/L2/L3 report
+  contract and fail-closed aggregation. Expected units come from producer inputs,
+  not reported units. Candidate/package/run identity, unique reports per unit and
+  attempt, a latest passing report for each unit and confirmed cleanup are
+  mandatory. Partial reruns may retain earlier successful units within the
+  current attempt ceiling; newer failures never fall back to older successes. L1 uses it now; existing native
+  client evidence and channel gates retain their contracts until a later migration.
+- `native-scope.mjs` retains six client outputs and adds independent L1 routing
+  for shared core, lifecycle, deployment/Hook/layout paths and unknown files.
+  `platform-result` feeds the stable PR/release gates; it is not a new required
+  status check. `native-auto-recheck.yml` is manual read-only diagnosis only;
+  operational retry and emergency rules belong in CONTRIBUTING.
 - Cross-capability server composition belongs in `test/app`; wire-level Hook
   protocol behavior belongs in `test/transport/http`.
 - Area-specific fixtures belong in `test/<area>/support`; only helpers truly

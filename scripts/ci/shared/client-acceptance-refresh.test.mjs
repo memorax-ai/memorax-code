@@ -365,8 +365,8 @@ test("only a broken contract fails the step: it still writes refresh.json and th
 
 test("only the compatibility monitor runs the refresh, on this attempt's artifacts, and it uploads the proposal without writing anything", () => {
   const job = WORKFLOW.split("\n  acceptance-refresh:\n")[1].split(/\n  [a-z][a-z0-9-]*:\n/)[0];
-  assert.match(job, /^ {4}if: always\(\) && !cancelled\(\) && github\.event_name == 'schedule' && needs\.ci-contracts\.result == 'success'$/m);
-  assert.equal(job.match(/^ {4}needs: \[(.+)\]$/m)?.[1], ["package", "ci-contracts", "workbuddy-releases", "functional-result", "opencode-result",
+  assert.match(job, /^ {4}if: always\(\) && !cancelled\(\) && github\.event_name == 'schedule' && needs\.ci-contracts\.result == 'success' && needs\.platform-result\.result == 'success'$/m);
+  assert.equal(job.match(/^ {4}needs: \[(.+)\]$/m)?.[1], ["package", "ci-contracts", "platform-result", "workbuddy-releases", "functional-result", "opencode-result",
     "claude-result", "codebuddy-result", "cursor-app-result", "workbuddy-result"].join(", "));
   assert.match(job, /^ {4}permissions:\n {6}contents: read\n {4}steps:\n/m);
   assert.match(job, /^ {10}persist-credentials: false$/m);

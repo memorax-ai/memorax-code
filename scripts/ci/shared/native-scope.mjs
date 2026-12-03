@@ -25,6 +25,8 @@ const TEST = /(?:^|\/)test\/|\.test\.[^/]+$/;
 // from the src and runtime-hooks of those two adapters, and adapter-common, the Backend and the npm package serve every
 // client. The CodeBuddy adapter also serves WorkBuddy. Antigravity, DSH, Qoder and Trae have no native matrix in this workflow.
 const OWNERS = [
+  [/^scripts\/ci\/platform\//, []],
+  [/^scripts\/ci\/shared\/acceptance-result\.mjs$/, []],
   [/^packages\/(?:ts\/memorax-code-(?:codex|claude)-adapter\/(?:skills|src|runtime-hooks)\/|ts\/memorax-code-(?:adapter-common|backend)\/|npm\/memorax-code\/)/, null],
   [/^packages\/ts\/memorax-code-codex-adapter\//, ["codex"]],
   [/^packages\/ts\/memorax-code-opencode-adapter\//, ["opencode"]],
@@ -95,7 +97,7 @@ const CI_DEPENDENCIES = new Set(["scripts/ci/package.json", "scripts/ci/package-
 // The current manifest nests the six client sections under `clients`. Shared metadata, missing sections and unknown
 // structure cannot safely narrow the native matrix. Read both committed revisions, never an untrusted diff fragment.
 function acceptanceClients(readBase, readHead) {
-  const invalid = { clients: CLIENTS, reason: "manifest invalid/unreadable (fail-closed)" };
+  const invalid = { clients: CLIENTS, platform: true, reason: "manifest invalid/unreadable (fail-closed)" };
   try {
     const before = JSON.parse(readBase(ACCEPTANCE));
     const after = JSON.parse(readHead(ACCEPTANCE));
@@ -108,9 +110,9 @@ function acceptanceClients(readBase, readHead) {
     }
     const { clients: oldClients, ...oldShared } = before;
     const { clients: newClients, ...newShared } = after;
-    if (!isDeepStrictEqual(oldShared, newShared)) return { clients: CLIENTS, reason: "shared fields changed" };
+    if (!isDeepStrictEqual(oldShared, newShared)) return { clients: CLIENTS, platform: true, reason: "shared fields changed" };
     const clients = CLIENTS.filter((client) => !isDeepStrictEqual(oldClients[client], newClients[client]));
-    return { clients, reason: clients.length ? "client fields changed" : "formatting only" };
+    return { clients, platform: false, reason: clients.length ? "client fields changed" : "formatting only" };
   } catch {
     return invalid;
   }
@@ -171,12 +173,24 @@ export function selectClients({ changed, files, read, workflow, readBase, readHe
     const reason = !clients.length ? "no native step runs it" : via.length ? `named by ${via.join(", ")}` : "its own native step or client file";
     return { file, clients, reason };
   });
-  return { clients: CLIENTS.filter((client) => decisions.some((decision) => decision.clients.includes(client))), files: decisions };
+  const platform = decisions.some(({ file, platform: manifestPlatform }) => {
+    if (DOCUMENTATION.test(file) || CI_DEPENDENCIES.has(file)) return false;
+    if (file === ACCEPTANCE) return manifestPlatform;
+    if (TEST.test(file)) return false;
+    if (/^scripts\/ci\/codex\/codex-setup-pty(?:-evidence)?\.mjs$/.test(file)) return true;
+    if (file === "scripts/ci/codex/codex-lifecycle-assertions.mjs") return true;
+    if (/^scripts\/ci\/(cursor|qoder|antigravity)\/\1-npm-package-smoke\.mjs$/.test(file)) return true;
+    if (/^scripts\/ci\/(?:codex|claude|opencode|codebuddy-workbuddy|cursor|antigravity|dsh|qoder|trae)\//.test(file)) return false;
+    // Adapter deployment, Hook templates and packaged Skills are platform work,
+    // even when the native client selection is narrow. Unknown files fail closed.
+    return true;
+  });
+  return { clients: CLIENTS.filter((client) => decisions.some((decision) => decision.clients.includes(client))), platform, files: decisions };
 }
 
-function renderScope({ clients, files }) {
+function renderScope({ clients, platform, files }) {
   const label = (selected) => (selected.length === CLIENTS.length ? "all" : selected.map((client) => NAMES[client]).join(", ") || "none");
-  return `### Native client scope\n\n| Client | Native matrix |\n|---|---|\n${CLIENTS.map((client) => `| ${NAMES[client]} | ${
+  return `### Native client scope\n\nL1 platform: ${platform ? "selected" : "not selected"}.\n\n| Client | Native matrix |\n|---|---|\n${CLIENTS.map((client) => `| ${NAMES[client]} | ${
     clients.includes(client) ? "selected" : "not selected: this pull request does not validate it"} |\n`).join("")}\n`
     + `| Changed file | Clients | Why |\n|---|---|---|\n${files.map(({ file, clients: selected, reason }) => `| \`${file}\` | ${
       label(selected)} | ${reason} |\n`).join("")}\n`;
@@ -219,7 +233,7 @@ export function runCli(args) {
     files: list("ls-files", "-z"), read: readText, workflow: readFileSync(WORKFLOW, "utf8"),
     readBase: (file) => git("show", `HEAD^1:${file}`), readHead: (file) => git("show", `HEAD:${file}`) });
   if (options["github-output"]) {
-    appendFileSync(options["github-output"], CLIENTS.map((client) => `${client}=${scope.clients.includes(client)}\n`).join(""));
+    appendFileSync(options["github-output"], CLIENTS.map((client) => `${client}=${scope.clients.includes(client)}\n`).join("") + `platform=${scope.platform}\n`);
   }
   if (options["github-summary"]) appendFileSync(options["github-summary"], renderScope(scope));
   console.log(JSON.stringify(scope, null, 2));

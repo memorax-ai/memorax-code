@@ -162,7 +162,7 @@ Current source and executable tests remain authoritative for behavior.
 | [Architecture](ARCHITECTURE.md) | Package and capability ownership, runtime flows, authority, dependencies, packaging boundaries, and test placement | A documented boundary changes; use its [maintenance criteria](ARCHITECTURE.md#9-maintaining-this-document) |
 | [Agent guide](AGENTS.md) | Mandatory agent constraints, runtime and data invariants, and Git permissions | An agent working rule or invariant changes |
 | [Contributor guide](CONTRIBUTING.md) | Shared developer entrypoint: source setup, isolation, running/debugging, verification profiles, harness onboarding, documentation routing, and PR workflow | A development or verification procedure changes |
-| [Native CI failure register](docs/native-ci-failure-register.md) and its machine-readable mirror, [registered-signatures.json](scripts/ci/shared/registered-signatures.json) | Native CI failure signatures with their first and later sightings, rechecks, and status; the mirror maps supported evidence signatures to their `open`, `observing #PR`, or `mitigated #PR` register entries for the native auto recheck | A native CI cell fails, a registered signature recurs or is rechecked, or an entry's status changes; follow the [register rules](#native-ci-failure-register) and update the mirror in the same change |
+| [Native CI failure register](docs/native-ci-failure-register.md) and its machine-readable mirror, [registered-signatures.json](scripts/ci/shared/registered-signatures.json) | Native CI failure signatures with their first and later sightings, rechecks, and status; the mirror maps supported evidence signatures to their `open`, `observing #PR`, or `mitigated #PR` register entries for the manual read-only native diagnostic | A native CI cell fails, a registered signature recurs or is rechecked, or an entry's status changes; follow the [register rules](#native-ci-failure-register) and update the mirror in the same change |
 | [Security policy](SECURITY.md) | Vulnerability reporting, trust policy, and data-protection guarantees | A security or trust boundary changes; implementation maps link to this policy |
 | [Changelog](CHANGELOG.md) | Notable user-facing release changes | Recording a release or its pending notes; internal-only refactors and tests normally do not need an entry |
 | [Canonical shared Skill](packages/ts/memorax-code-codex-adapter/skills/memorax-code/SKILL.md) and its references | Product instructions consumed by coding clients | Agent-facing product behavior changes; preserve shared materialization and keep maintainer runbooks out of the Skill |
@@ -291,10 +291,10 @@ which together form the merge gate for `main`:
 | --- | --- | --- |
 | `Tests` | CI | Basic regression suite |
 | `Documentation` | CI | Documentation contracts and README synchronization |
-| `PR acceptance` | Native client functional checks | Native client scope, package job, CI script contracts and every selected client result; WorkBuddy release resolution is required only when WorkBuddy is selected |
+| `PR acceptance` | Native client functional checks | Native client and L1 scope, package job, CI script contracts, selected L1 platform result and every selected client result; WorkBuddy release resolution is required only when WorkBuddy is selected |
 
 Every pull request runs `Native client scope`, the package job with
-`make npm-package-check`, and an independent `CI script contracts` job. The
+`make npm-package-build`, and an independent `CI script contracts` job. The
 contract job runs all `scripts/ci/**/*.test.mjs` tests in parallel with the
 package job; it has no scope dependency or path filter. Both the contract job
 and `Tests` install CI-only dependencies with `npm ci --prefix scripts/ci
@@ -380,7 +380,9 @@ Each selected client still reports `Codex functional result`,
 resolution.
 
 `PR acceptance` requires the scope, package, and CI script contracts jobs to
-succeed. WorkBuddy release resolution must succeed when WorkBuddy is selected
+succeed. `L1 platform result` must succeed when `platform=true` and be skipped
+when `platform=false`; missing, failed or cancelled selected platform evidence
+blocks the gate. WorkBuddy release resolution must succeed when WorkBuddy is selected
 and be skipped otherwise. Every selected client's result must succeed, and every unselected
 client's result must be skipped. Anything else fails it: a selected client that
 was skipped or cancelled, an unselected client whose result ran, a missing or
@@ -388,12 +390,11 @@ malformed selection, or a failed scope, which selects no client. Its summary
 reports each unselected client as `not selected: this pull request does not
 validate it`; not running a client's matrix is never reported as passing it.
 
-When attempt 1 of a pull request run fails only in cells whose signatures are
-registered and in the jobs that report them, the
-[native auto recheck](.github/workflows/native-auto-recheck.yml) workflow
-rechecks its failed jobs once under the
-[register rules](#native-ci-failure-register), and `PR acceptance` reports
-again in attempt 2.
+Automatic `workflow_run` rechecks are disabled. The retained
+[native auto recheck](.github/workflows/native-auto-recheck.yml) workflow accepts
+only manual `decide-only` requests with read-only permissions. It records a
+historical diagnostic decision, never reruns jobs. Use the
+[retry and emergency rules](#native-ci-retries-and-platform-emergencies) below.
 
 `PR acceptance` and each selected client's result job also run after a
 dependency fails; failed, cancelled, or skipped dependencies fail them. Push,
@@ -410,8 +411,8 @@ are never cancelled.
 A push to `main` runs a health check, not this acceptance: pull requests run it
 before merging, and release acceptance runs it for a candidate. Besides `Tests`
 and `Documentation`, the native client functional workflow runs its independent
-CI script contracts job and package job: `make npm-package-check` with its
-isolated installation smoke tests, and the package checksum, upload, and input
+CI script contracts job and package job: `make npm-package-build`,
+the package checksum, upload, and input
 record, which marks native client checks `NOT_APPLICABLE`. It resolves no client
 or desktop release versions and skips the scope, every client matrix, WorkBuddy,
 PR acceptance, and result job. These skipped placeholders never carry a merge
@@ -420,7 +421,7 @@ check name and claim no functional acceptance.
 The native client functional workflow also runs on `main` every day at 03:17
 UTC as a compatibility monitor. Like release acceptance, it resolves every
 client's baseline and official latest versions, not the pinned versions pull
-requests use, and runs every client's complete matrix, including WorkBuddy, but
+requests use, and runs every client's complete matrix, including WorkBuddy, plus L1, but
 it records no release candidate. It neither gates merges nor accepts a release:
 a failure shows that a client release, platform, or service changed, or that
 `main` regressed for a client that no recent pull request selected. A WorkBuddy
@@ -495,7 +496,7 @@ recorded monitor run and checks that pull requests read the proposed manifest.
 The sixth decides the native auto recheck from the job listing and failed-cell
 evidence of a recorded pull request run, checks the registered signatures
 against the register, and checks the recheck workflow's triggers, permissions,
-and single recheck request. All six are source contracts, not a complete model
+and absence of automatic triggers or write permissions. All six are source contracts, not a complete model
 of GitHub Actions execution.
 
 ### Package-only Dispatch
@@ -507,17 +508,105 @@ To obtain a clean runner-built package without client downloads, dispatch
 gh workflow run macos-codex-install.yml --ref <source-ref> -f mode=package-only
 ```
 
-Only the existing package job executes. It still runs `make npm-package-check`,
-including its build, package regressions and isolated installation checks; this
-mode does not yet separate building from installation validation. It skips
-client version resolution, CI script contracts, native matrices and result
-jobs. Download `memorax-code-package-attempt<N>` from that run; the package
+Only the package job executes. It runs `make npm-package-build`: build once,
+validate the package layout and pack the artifact. It skips installation,
+client version resolution, CI script contracts, L1, native matrices and result
+jobs. The local `make npm-package-check` entrypoint still builds, runs package
+regressions and performs its installed-package checks. Download `memorax-code-package-attempt<N>` from that run; the package
 checksum is printed by `Record artifact checksum` and recorded with the package
 artifact identity in `native-client-inputs-attempt<N>`. That record marks native
 checks `NOT_APPLICABLE`. Package-only is not release acceptance. Record the
 producer run and artifact IDs when handing the package to a later validation.
 Consecutive package-only dispatches on the same ref cancel the older run:
 `codex-install-manual-package-only-<ref>` uses `cancel-in-progress: true`.
+
+### L1 Platform Acceptance
+
+The package job builds once; four client-free consumers install that same
+artifact: Ubuntu, macOS and Windows on the pinned Node 24 release, plus Ubuntu
+on the product's pinned Node 20 floor. L1 runs for selected pull requests,
+schedules and release acceptance. Push, package-only, provider-only and
+single-client diagnostic modes skip it. Existing native client matrices and
+baseline/latest gates are unchanged.
+
+`native-scope.mjs` emits `platform` separately from its six client outputs.
+Shared core, Backend, npm packaging, lifecycle and `scripts/ci/platform/` changes
+select L1. Adapter deployment code, Hook templates and packaged Skill/layout
+changes also select it, including adapters without a native matrix. Unknown
+files fail closed. Ordinary documentation, the two exact `scripts/ci/package*.json`
+files, pure test files, and valid client-only acceptance edits do not select L1. Shared manifest
+fields or unreadable/invalid manifests select it. L1 files and the shared acceptance
+result module select no native client. Reused PTY/replacement helpers and
+Cursor/Qoder/Antigravity package smokes select L1; unrelated client harness
+scripts retain their native-only routing.
+
+The consumer is `scripts/ci/platform/platform-lifecycle-check.mjs --tarball
+<candidate.tgz> --output <report.json>`. Supply `PACKAGE_VERSION`,
+`PACKAGE_SHA256`, `PACKAGE_ARTIFACT_NAME`, `CANDIDATE_SHA`, `ACCEPTANCE_RUN_ID`
+and `ACCEPTANCE_ATTEMPT`. CI also supplies `ACCEPTANCE_OS` from the runner
+matrix; local reports use `process.platform` and do not claim a hosted runner
+image or pinned Node release they did not execute. Install its pinned terminal driver with
+`node scripts/ci/platform/platform-npm-download.mjs ci --prefix scripts/ci/platform --no-audit --no-fund`. Use the isolated
+development environment even for local runs. The consumer creates another
+private fixture with independent homes, client command sources, npm prefix,
+cache, temporary directories and loopback ports. It verifies the candidate
+checksum before npm install and checks the installed package identity. Candidate
+dependencies and the Windows predecessor are downloaded into the isolated cache
+before offline installation. npm HTTP downloads get at most two bounded retries;
+each retry emits a warning and step-summary entry. Lifecycle scripts are never retried.
+
+Coverage includes real global npm shims, zero-side-effect fresh installation,
+CRLF/private-mode legacy configuration migration, real PTY setup and Ctrl-C,
+Backend instance replacement, occupied-port recovery, running update, stopped
+reinstall, installed LICENSE/docs checks, memory/lifecycle/setup CLI checks,
+Cursor/Qoder/Antigravity package smokes, and postinstall failure and interruption
+recovery. CLI contracts cover incomplete setup, update channels, config-only
+status and POSIX deleted-CWD recovery. The Cursor package smoke needs node:sqlite
+and runs in the three Node 24 units; Qoder and Antigravity also run on Node 20. Windows additionally executes real CMD shims and
+lifecycle commands before the Windows lifecycle report, then upgrades published
+`0.1.24` to the candidate and validates the updated report. Its process scan has
+a 90-second budget; each outer stage records elapsed time. Cleanup attempts all
+process groups, ports and directory removal even after a stop failure, which
+keeps cleanup unconfirmed. No consumer builds
+or repacks the candidate, including fault injection.
+
+Deterministic platform cases exercise a child holding a package file and CWD during replacement, a state-directory holder during uninstall,
+space/Chinese paths, real SQLite WAL/uncommitted transactions and JSONL partial
+writes, and current-OS native path resolution. The three Node 24 units exercise
+SQLite; Node 20 explicitly checks `database_runtime_unavailable`, the product's
+closed capability response, rather than claiming a WAL test on that runtime.
+The Hook checks execute installed/generated configurations through real shells
+and are labeled `platform_deployment_hook_check`, not native client acceptance. Codex/Claude must use the durable Hook generation
+activated by the installed setup, rather than a bundled fallback. Windows uses CMD for the Codex/WorkBuddy
+command strings, Git Bash for Claude/CodeBuddy, and the generated PowerShell
+bridge for absolute-node shell Hooks. WorkBuddy desktop host shell behavior
+is not claimed; this is deployment verification. Qoder command/args are
+passed literally through POSIX shell or PowerShell.
+POSIX absolute-node Hooks run with `PATH=/usr/bin:/bin`; bare-node Hooks must
+fail when Node is absent, then succeed with its directory restored. A machine
+that already supplies Node in that minimal PATH cannot validate the negative
+premise and fails explicitly.
+
+`acceptance-result.mjs` owns schema v1. Each report identifies its layer, target,
+OS, exact Node release, channel, profile, expected/actual version, candidate SHA,
+package SHA-256 and artifact name, run and attempt. It records passed/failed/not_run,
+confirmed cleanup, the first sanitized failure, total duration and timed checks.
+Reports contain bounded metadata only, never subprocess output or credentials.
+One file may contain one report or `{ "schemaVersion": 1, "results": [...] }`.
+
+`platform-plan.mjs expected <file>` produces the four expected units from pinned
+inputs, not from uploaded reports. `acceptance-result.mjs verify --expected
+<file> --reports <directory>` requires exact candidate/package/run identity
+for every report. The expected attempt is the current run's maximum attempt:
+reports must be in `1..maxAttempt`, with no duplicate `(unit, attempt)` pairs.
+For partial reruns, each unit uses its latest report, allowing an earlier
+success for units that did not rerun. A newer failure or unconfirmed cleanup
+never falls back to an older success. The Markdown summary shows the selected
+attempt. Missing, malformed, foreign, failed or unfinished evidence fails.
+`platform-result` also requires the matrix job itself to succeed. Releases require this result; PRs require it only
+when selected. Acceptance refresh also requires a successful platform result
+before generating or uploading promotion candidates. No additional
+branch-protection check is needed.
 
 ### Client Acceptance Versions
 
@@ -681,8 +770,9 @@ client versions, each WorkBuddy cell's verified versions, hashes and attempt and
 the coverage report, each attempt's status and unsuccessful jobs, and the
 previous release range.
 Each release acceptance has its own concurrency group and is never cancelled by
-another run. Upgrade suites install fixed earlier versions; upgrading from the
-previous release to the candidate is not exercised.
+another run. Upgrade suites use fixed earlier versions, including Windows L1
+from `0.1.24` to the candidate; they do not automatically select the previous
+formal release.
 
 Publishing stays manual and must use the accepted file:
 
@@ -936,23 +1026,15 @@ and artifacts only. Maintain it in rounds:
 - Save the evidence before classifying a failure. The same signature does not
   mean the same root cause: record "same signature recurred" or "not reproduced
   this run", not a cause.
-- A cell gets at most one job-level recheck per run. When every failure in
-  attempt 1 of a pull request run is a cell whose signature is registered as
-  `open`, `observing #PR`, or `mitigated #PR`, or a result job or
-  `PR acceptance` reporting such cells, the
-  [native auto recheck](.github/workflows/native-auto-recheck.yml) workflow
-  rechecks the failed jobs once, and that is the run's one recheck of those
-  cells. Every other recheck needs explicit authorization. Do not use
-  `gh run rerun --failed`, a whole-run rerun, or a dispatch by hand to get
-  green. The first failure stays on record with attempt 1's artifacts and logs
-  and, for an automatic recheck, the run's
-  `auto-recheck-decision-<run>-attempt1` artifact. A passing recheck is
-  recorded as "first failure, single recheck passed, root cause undetermined".
+- Follow the [retry rules](#native-ci-retries-and-platform-emergencies). A
+  historical registered signature does not authorize a functional rerun.
+  Keep first-failure evidence even if an authorized rerun passes.
 - Do not relax assertions, add sleeps, or extend timeouts to make a failure
   pass.
 - A skipped, todo, or cancelled result is not a pass.
 - Do not merge while `PR acceptance` fails: return the pull request to Draft
-  and keep its evidence.
+  and keep its evidence. Only a confirmed platform outage may use the bounded
+  [single-maintainer emergency procedure](#native-ci-retries-and-platform-emergencies).
 - Compare a failing `latest` or WorkBuddy `fallback` cell with the register
   first. When its signature is already registered, add the failure to that
   entry's later sightings with the cell's channel and version, and defer the
@@ -971,6 +1053,40 @@ and artifacts only. Maintain it in rounds:
   of its cell after its last sighting. A closed signature that recurs reopens
   as `open` instead of being registered again.
 
+### Native CI Retries and Platform Emergencies
+
+Functional assertion failures are not retried automatically. Preserve the first
+failure and diagnose it; no setup, writeback or whole-session retries are allowed.
+Only downloads and read-only metadata queries may use bounded step-local
+backoff. Each retry must emit `::warning::` and a step-summary entry identifying
+the operation and retry count. A retry never changes a functional failure into
+success. Automatic `workflow_run` rechecking is disabled; manual `decide-only`
+is a read-only transition tool until its later retirement.
+
+A confirmed S2 zero-step platform cancellation permits at most one authorized
+manual rerun. If the second attempt still obtains no runner, record both run/attempt IDs for
+the macOS observation period and stop retrying. Preserve cancellation as missing
+validation, not a pass. This does not authorize rerunning an unexplained timeout.
+
+Keep `enforce_admins` enabled in normal operation. A single maintainer may use an
+emergency merge only for a confirmed platform outage, never a functional failure
+or timeout of unknown cause:
+
+1. Confirm the run belongs to the current PR head and that no newer replacement
+   run supplies the missing evidence. Record the platform incident basis. On
+   this same PR head, every other required check must already have succeeded.
+   Do not relax administrator protection while any other required check is
+   pending, cancelled or failed.
+2. In the PR, list missing validations, run/attempt IDs, the check summary and
+   the risk the maintainer accepts. Passing checks do not replace missing ones;
+   cancelled checks remain cancelled.
+3. Record the current protection settings. Temporarily adjust only the necessary
+   administrator-enforcement constraint; keep required checks and other branch
+   protections unchanged. This is a maintainer action, not CI authorization.
+4. Immediately after merging, restore `enforce_admins` and query the protection
+   API to confirm it is enabled. Record that confirmation in the PR. A failed
+   restoration remains an urgent maintainer action until confirmed.
+
 ### Codex Functional CI
 
 The [native client functional workflow](.github/workflows/macos-codex-install.yml)
@@ -981,14 +1097,13 @@ scope selects that client, and a push to `main` runs its package and CI script c
 Reuse the basic `Tests` and `Documentation` jobs above; this workflow adds
 installed-package and native-client evidence. It does not copy the source
 regression suites.
-Its Ubuntu job runs `npm-package-check` to build and validate one npm artifact.
-The package check still runs the npm regressions. A regression failure is retained
-as its exit status while independent artifact checks continue. Only after those
-artifact checks finish does it write `dist/npm/check-result.json`; this permits
-native jobs to inspect the validated tarball even when a contract test is red.
-The package job and final summary remain failed. An artifact-check failure does
-not publish this marker or authorize the native matrix. `make test` alone does
-not build and install the final tarball.
+Its Ubuntu package job runs `make npm-package-build` to build and validate
+one npm artifact without installing it. It publishes `artifact-ready` only
+after layout and pack validation. The independent CI contracts and `Tests`
+checks remain required. Selected [L1 platform units](#l1-platform-acceptance)
+and the existing native matrices consume the same artifact. The local
+`make npm-package-check` retains its build, package regression and installation
+behavior; `make test` alone does not validate an installed tarball.
 
 Native jobs use temporary user and client homes on Ubuntu, macOS, and Windows
 with Node.js 24, plus Ubuntu with the minimum Node.js 20 runtime. They install

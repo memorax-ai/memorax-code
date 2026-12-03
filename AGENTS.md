@@ -90,12 +90,21 @@ contracts in the same change.
   All other real-client tests, live-provider, live MemoraX/Jev, and real system
   credential-store checks require explicit opt-in. Keep credentials and artifacts
   outside Git and redact shared results.
-- When a native CI cell fails, follow the
-  [native CI failure register](CONTRIBUTING.md#native-ci-failure-register)
-  rules: save evidence before classifying, register a new signature instead of
-  fixing it in that round, recheck a cell at most once per run, counting an
-  automatic recheck, and only with explicit authorization, and never relax
-  checks to get green.
+- Client-free L1 consumers must use the same hash-verified candidate tarball,
+  isolated state and `scripts/ci/shared/acceptance-result.mjs`. Missing, cancelled
+  or incomplete results and unconfirmed cleanup fail closed. Use the shared
+  Backend instance-replacement assertions; never require PID change on Windows.
+- Save first-failure evidence before classification and follow the
+  [native CI retry and emergency rules](CONTRIBUTING.md#native-ci-retries-and-platform-emergencies).
+  Functional failures are not automatically rerun. Only downloads/read-only
+  metadata allow bounded step-local retries with warnings and summary entries.
+  A confirmed S2 zero-step platform cancellation permits at most one authorized
+  manual rerun; a second no-runner result is recorded, not retried again.
+  Automatic `workflow_run` rechecking is disabled. Never relax assertions or
+  convert cancellation into success. Keep the failure register during transition.
+  Administrator-enforcement exceptions require the documented maintainer
+  procedure and confirmed restoration; they never apply to functional failures
+  or unexplained timeouts.
 
 ## 6. Git and Handoff
 

@@ -15,7 +15,7 @@ const SEMVER = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[0-9A-Za-z-]+
 const COMMIT = /^[0-9a-f]{40}$/;
 const SCHEMA = 1;
 // Jobs whose results decide acceptance; each result job already requires its whole matrix.
-export const REQUIRED_JOBS = ["candidate", "basic-checks", "package", "ci-contracts", "workbuddy-releases", "functional-result",
+export const REQUIRED_JOBS = ["candidate", "basic-checks", "package", "ci-contracts", "platform-result", "workbuddy-releases", "functional-result",
   "opencode-result", "claude-result", "codebuddy-result", "cursor-app-result", "workbuddy-result"];
 const CLIENTS = { codex: "codex", opencode: "opencode", claude: "claude", codebuddy: "codebuddy", cursor: "cursor" };
 const UNSUCCESSFUL = ["failure", "cancelled", "timed_out"];
@@ -326,7 +326,7 @@ export function decideRelease({ needs, packageDir, workbuddyReportsDir, artifact
     run: { id: env.GITHUB_RUN_ID, attempt: runAttempt, url: runUrl,
       attempts: attempts.map(({ attempt, status, jobs: list }) => ({ attempt, status,
         unsuccessfulJobs: list ? list.filter((job) => UNSUCCESSFUL.includes(job.conclusion)).map((job) => `${job.name}: ${job.conclusion}`) : null })) },
-    upgradeCoverage: "Upgrade suites install fixed earlier MemoraX Code versions; upgrading from the previous release to this candidate is not exercised.",
+    upgradeCoverage: "Upgrade suites use fixed earlier versions, including Windows L1 from 0.1.24 to this candidate; they do not automatically select the previous formal release.",
     publish: verdict !== "PASS" ? [] : [
       `Download ${packageRecord.artifact.name} (artifact ${packageRecord.artifact.id}) from ${runUrl}; do not rebuild.`,
       `Confirm that sha256 of ${packageRecord.file} is ${packageRecord.sha256}.`,

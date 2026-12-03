@@ -32,15 +32,15 @@ const BASIC_CHECKS = new Set(["tests", "documentation"]);
 const MODES = ["release-acceptance", "package-only", "provider-only", "opencode-initialization-diagnostic", "workbuddy-download-diagnostic"];
 
 const WORKBUDDY = ["workbuddy-releases", "workbuddy-native", "workbuddy-result"];
-const ACCEPTANCE = ["package", "ci-contracts", "install", "opencode", "claude", "codebuddy", "cursor-app", "functional-result",
+const ACCEPTANCE = ["package", "ci-contracts", "platform", "platform-result", "install", "opencode", "claude", "codebuddy", "cursor-app", "functional-result",
   "opencode-result", "claude-result", "codebuddy-result", "cursor-app-result", ...WORKBUDDY];
 const RELEASE = [...ACCEPTANCE, "candidate", "basic-checks", "release-result"];
 // Every pull request selects its native clients and reports PR acceptance; package and CI contracts run independently.
 const PULL_REQUEST = ["scope", "pr-acceptance"];
 
 // `selected` stands for the clients the scope job selects from the pull request's changes.
-const pullRequest = (number, draft = false, selected = CLIENTS) => ({ event: "pull_request", ref: `refs/pull/${number}/merge`,
-  payload: { pull_request: { number, draft, base: { ref: "main" } } }, selected });
+const pullRequest = (number, draft = false, selected = CLIENTS, platform = selected.length === CLIENTS.length) => ({ event: "pull_request", ref: `refs/pull/${number}/merge`,
+  payload: { pull_request: { number, draft, base: { ref: "main" } } }, selected, platform });
 const push = { event: "push", ref: "refs/heads/main" };
 const schedule = { event: "schedule", ref: "refs/heads/main" };
 const manual = (inputs, ref = "refs/heads/main") => ({ event: "workflow_dispatch", ref, inputs });
@@ -132,7 +132,7 @@ function plan(source, scenario, failing = []) {
     // Native client jobs also require the package job's validated-artifact marker and, on a pull request, the selection
     // that a successful scope job reports.
     needs[job.id] = { result, outputs: runs && job.id === "package" ? { "artifact-ready": "true" }
-      : result === "success" && job.id === "scope" ? selection(scenario.selected) : {} };
+      : result === "success" && job.id === "scope" ? { ...selection(scenario.selected), platform: String(scenario.platform) } : {} };
     // `name` is the evaluated name; `raw` is the unevaluated expression that earlier runs listed for skipped jobs.
     const name = !job.name ? job.id : job.name.includes("matrix.") ? job.name : expand(job.name, scope);
     const raw = job.name ? job.name.replace(/^\$\{\{ (.+) \}\}$/, "$1") : job.id;
@@ -270,7 +270,7 @@ test("PR acceptance passes only when each selected client passes and every other
   const root = await mkdtemp(join(tmpdir(), "pr-acceptance-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const job = jobs(workflows.native).find((item) => item.id === "pr-acceptance");
-  assert.deepEqual(job.needs, ["scope", "package", "ci-contracts", "workbuddy-releases", ...Object.values(CLIENT_RESULTS)]);
+  assert.deepEqual(job.needs, ["scope", "package", "ci-contracts", "platform-result", "workbuddy-releases", ...Object.values(CLIENT_RESULTS)]);
   for (const selected of [[], ...CLIENTS.map((client) => [client]), CLIENTS]) {
     const scenario = pullRequest(12, false, selected);
     const needs = needsOf(plan(workflows.native, scenario));
@@ -278,8 +278,8 @@ test("PR acceptance passes only when each selected client passes and every other
     const { status, summary } = runResult(root, job, scenario, needs, label);
     assert.equal(status, 0, label);
     const text = await readFile(summary, "utf8");
-    assert.equal((text.match(/\| not selected: this pull request does not validate it \|/g) ?? []).length, CLIENTS.length - selected.length, label);
-    assert.equal((text.match(/\| selected: passed \|/g) ?? []).length, selected.length, label);
+    assert.equal((text.match(/\| not selected: this pull request does not validate it \|/g) ?? []).length, CLIENTS.length - selected.length + (scenario.platform ? 0 : 1), label);
+    assert.equal((text.match(/\| selected: passed \|/g) ?? []).length, selected.length + (scenario.platform ? 1 : 0), label);
     for (const result of selected.includes("workbuddy") ? ["skipped", "failure", "cancelled"] : ["success", "failure", "cancelled"]) {
       const changed = { ...needs, "workbuddy-releases": { ...needs["workbuddy-releases"], result } };
       assert.equal(runResult(root, job, scenario, changed, `${label}-releases-${result}`).status, 1);
@@ -553,13 +553,13 @@ test("the scope job selects clients only for a pull request, from its merge comm
   assert.equal(scope.condition, "github.event_name == 'pull_request'");
   const outputs = [...scope.text.split("\n    outputs:\n")[1].split("\n    steps:\n")[0]
     .matchAll(/^      ([a-z]+): \$\{\{ steps\.scope\.outputs\.([a-z]+) \}\}$/gm)];
-  assert.deepEqual(outputs.map(([, output]) => output), CLIENTS);
+  assert.deepEqual(outputs.map(([, output]) => output), [...CLIENTS, "platform"]);
   assert.ok(outputs.every(([, output, step]) => output === step));
   assert.match(scope.text, /^          fetch-depth: 2$/m);
   assert.match(scope.text, /^          PR_HEAD_SHA: \$\{\{ github\.event\.pull_request\.head\.sha \}\}$/m);
   assert.match(scope.text, /^        run: node scripts\/ci\/shared\/native-scope\.mjs select --expected-head "\$PR_HEAD_SHA" --github-output "\$GITHUB_OUTPUT" --github-summary "\$GITHUB_STEP_SUMMARY"$/m);
   const gates = [...workflows.native.matchAll(/needs\.scope\.outputs\.([a-z-]+)/g)].map((match) => match[1]);
-  assert.deepEqual([...new Set(gates)].sort(), [...CLIENTS].sort());
+  assert.deepEqual([...new Set(gates)].sort(), [...CLIENTS, "platform"].sort());
 });
 
 test("the Tests job runs these workflow contracts, the scope selection, the pinned acceptance manifest, the result classification, the acceptance refresh and the native auto recheck tests", () => {
@@ -589,13 +589,55 @@ test("CI contracts run independently of package and scope, and the package-only 
 });
 
 
-test("acceptance refresh requires successful CI contracts before any proposal or upload", () => {
+for (const dependency of ["ci-contracts", "platform-result"]) test(`acceptance refresh requires successful ${dependency} before any proposal or upload`, () => {
   const refresh = jobs(workflows.native).find((job) => job.id === "acceptance-refresh");
-  assert.ok(refresh.needs.includes("ci-contracts"));
+  assert.ok(refresh.needs.includes(dependency));
   const needs = needsOf(plan(workflows.native, schedule));
   for (const result of ["success", "failure", "cancelled", "skipped"]) {
-    const allowed = evaluate(refresh.condition, context(schedule, { ...needs, "ci-contracts": { result } }));
+    const allowed = evaluate(refresh.condition, context(schedule, { ...needs, [dependency]: { result } }));
     assert.equal(allowed, result === "success", result);
   }
-  assert.equal(plan(workflows.native, schedule, ["ci-contracts"]).get("acceptance-refresh").runs, false);
+  assert.equal(plan(workflows.native, schedule, [dependency]).get("acceptance-refresh").runs, false);
+});
+
+test("L1 has an independent scope and its result is a strict selected-or-skipped PR gate", { skip: process.platform === "win32" }, async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "platform-gate-")); t.after(() => rm(root, { recursive: true, force: true }));
+  const job = jobs(workflows.native).find((item) => item.id === "pr-acceptance");
+  for (const platform of [false, true]) {
+    const scenario = pullRequest(99, false, [], platform), planned = plan(workflows.native, scenario), needs = needsOf(planned);
+    assert.equal(planned.get("platform").runs, platform); assert.equal(planned.get("platform-result").runs, platform);
+    for (const result of ["success", "failure", "cancelled", "skipped"]) {
+      const changed = { ...needs, "platform-result": { result, outputs: {} } };
+      assert.equal(runResult(root, job, scenario, changed, `${platform}-${result}`).status, result === (platform ? "success" : "skipped") ? 0 : 1);
+    }
+    for (const value of ["", "True", "yes"]) {
+      const changed = { ...needs, scope: { result: "success", outputs: { ...needs.scope.outputs, platform: value } } };
+      assert.equal(runResult(root, job, scenario, changed, `invalid-${value}`).status, 1);
+    }
+  }
+});
+test("L1 consumes one artifact by ID, uploads on failure, and verifies all-attempt JSON without merging filenames", () => {
+  const all = jobs(workflows.native), platform = all.find((job) => job.id === "platform").text;
+  const result = all.find((job) => job.id === "platform-result").text;
+  assert.match(platform, /artifact-ids: \$\{\{ needs\.package\.outputs\.package-artifact-id \}\}/);
+  assert.match(platform, /fail-fast: false/);
+  assert.match(platform, /needs\.package\.outputs\.artifact-ready == 'true'/);
+  assert.match(platform, /node-version: \$\{\{ matrix\.nodeVersion \}\}/);
+  assert.match(platform, /platform-lifecycle-check\.mjs --tarball/);
+  assert.match(platform, /platform-npm-download\.mjs ci --prefix scripts\/ci\/platform/);
+  for (const variable of ["TEMP", "TMP", "USERPROFILE", "PATHEXT"]) assert.match(platform, new RegExp(`${variable}="`));
+  assert.doesNotMatch(platform, /make npm-package|npm pack/);
+  assert.match(platform, /uses: actions\/upload-artifact@v7\n        if: always\(\)/);
+  assert.match(result, /pattern: platform-result-\*\n/);
+  assert.doesNotMatch(result, /merge-multiple: true/);
+  assert.match(result, /platform-plan\.mjs expected/);
+  assert.match(result, /acceptance-result\.mjs verify --expected/);
+  assert.match(result, /if \[\[ "\$MATRIX_RESULT" != success \]\]/);
+  assert.ok(all.find((job) => job.id === "release-result").needs.includes("platform-result"));
+});
+test("automatic native rechecks remain disabled while the manual diagnostic is read-only", async () => {
+  const source = await read("native-auto-recheck.yml");
+  assert.deepEqual(Object.keys(triggers(source)), ["workflow_dispatch"]);
+  assert.doesNotMatch(source, /actions: write|--method POST|rerun-failed-jobs/);
+  assert.match(source, /actions: read/);
 });

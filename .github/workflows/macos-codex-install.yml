@@ -49,6 +49,7 @@ jobs:
       codebuddy: ${{ steps.scope.outputs.codebuddy }}
       cursor: ${{ steps.scope.outputs.cursor }}
       workbuddy: ${{ steps.scope.outputs.workbuddy }}
+      platform: ${{ steps.scope.outputs.platform }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -103,6 +104,8 @@ jobs:
       claude-matrix: ${{ steps.claude-accepted.outputs.matrix || steps.claude-versions.outputs.matrix }}
       codebuddy-matrix: ${{ steps.codebuddy-accepted.outputs.matrix || steps.codebuddy-versions.outputs.matrix }}
       cursor-matrix: ${{ steps.cursor-accepted.outputs.matrix || steps.cursor-versions.outputs.matrix }}
+      platform-matrix: ${{ steps.platform-matrix.outputs.matrix }}
+      package-version: ${{ steps.package-provenance.outputs.version }}
       artifact-ready: ${{ steps.package-check.outputs.artifact-ready }}
       # Attempt-qualified names keep an earlier attempt's inputs when a later attempt re-runs this job.
       package-artifact-name: memorax-code-package-attempt${{ github.run_attempt }}
@@ -118,6 +121,9 @@ jobs:
         with:
           node-version-file: .node-version
           package-manager-cache: false
+      - name: Plan the pinned platform units
+        id: platform-matrix
+        run: node scripts/ci/platform/platform-plan.mjs matrix
       # Client versions are read only for runs whose client matrices consume them. A pull request installs the pinned
       # baseline and accepted versions of the clients it selects from the client acceptance manifest and never queries
       # latest; the compatibility monitor and release acceptance resolve the official latest release of every client.
@@ -292,7 +298,7 @@ jobs:
           env -i PATH="$PATH" HOME="$test_root/user" \
             MEMORAX_CODE_HOME="$test_root/state" \
             npm_config_cache="$test_root/npm-cache" TMPDIR="$test_root/tmp" \
-            make npm-package-check || package_status=$?
+            make npm-package-build || package_status=$?
           if [[ -f dist/npm/check-result.json ]]; then
             node --input-type=module <<'NODE'
           import { readFileSync, appendFileSync } from 'node:fs';
@@ -307,6 +313,7 @@ jobs:
         if: always() && steps.package-check.outputs.artifact-ready == 'true'
         shell: bash
         run: |
+          printf 'version=%s\n' "$(node -p "require('./dist/npm/memorax-code/package.json').version")" >> "$GITHUB_OUTPUT"
           sha256sum dist/npm/tarballs/*.tgz
           # Publish the checksum only when one candidate is unambiguous; this step adds no new gate.
           set -- dist/npm/tarballs/memorax-memorax-code-*.tgz
@@ -356,6 +363,103 @@ jobs:
           path: ${{ runner.temp }}/native-client-inputs.json
           if-no-files-found: warn
           retention-days: 30
+
+  platform:
+    name: L1 platform (${{ matrix.os }}, Node ${{ matrix.node }})
+    needs: [scope, package]
+    if: always() && !cancelled() && needs.package.result == 'success' && needs.package.outputs.artifact-ready == 'true' && (github.event_name == 'pull_request' && needs.scope.outputs.platform == 'true' || github.event_name == 'schedule' || inputs.mode == 'release-acceptance')
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.package.outputs.platform-matrix) }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.nodeVersion }}
+          package-manager-cache: false
+      - uses: actions/download-artifact@v8
+        with:
+          artifact-ids: ${{ needs.package.outputs.package-artifact-id }}
+          path: ${{ runner.temp }}/platform-candidate
+      - name: Install the locked native terminal driver
+        run: node scripts/ci/platform/platform-npm-download.mjs ci --prefix scripts/ci/platform --no-audit --no-fund
+      - name: Consume the candidate in an isolated platform fixture
+        shell: bash
+        env:
+          ACCEPTANCE_OS: ${{ matrix.os }}
+          PACKAGE_VERSION: ${{ needs.package.outputs.package-version }}
+          PACKAGE_SHA256: ${{ needs.package.outputs.package-sha256 }}
+          PACKAGE_ARTIFACT_NAME: ${{ needs.package.outputs.package-artifact-name }}
+          CANDIDATE_SHA: ${{ github.sha }}
+          ACCEPTANCE_RUN_ID: ${{ github.run_id }}
+          ACCEPTANCE_ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          test_root="$(mktemp -d)"
+          if [[ "$RUNNER_OS" == Windows ]]; then test_root="$(cygpath -m "$test_root")"; fi
+          trap 'rm -rf "$test_root"' EXIT
+          mkdir -p "$test_root/user" "$test_root/tmp" "$RUNNER_TEMP/platform-report"
+          set -- "$RUNNER_TEMP"/platform-candidate/*.tgz
+          [[ "$#" == 1 && -f "$1" && ! -L "$1" ]]
+          env -i PATH="$PATH" HOME="$test_root/user" USERPROFILE="$test_root/user" \
+            TMPDIR="$test_root/tmp" TEMP="$test_root/tmp" TMP="$test_root/tmp" PATHEXT="${PATHEXT:-.COM;.EXE;.BAT;.CMD}" \
+            GITHUB_STEP_SUMMARY="$GITHUB_STEP_SUMMARY" \
+            SystemRoot="${SYSTEMROOT:-${SystemRoot:-}}" COMSPEC="${COMSPEC:-}" \
+            ACCEPTANCE_OS="$ACCEPTANCE_OS" PACKAGE_VERSION="$PACKAGE_VERSION" PACKAGE_SHA256="$PACKAGE_SHA256" \
+            PACKAGE_ARTIFACT_NAME="$PACKAGE_ARTIFACT_NAME" CANDIDATE_SHA="$CANDIDATE_SHA" \
+            ACCEPTANCE_RUN_ID="$ACCEPTANCE_RUN_ID" ACCEPTANCE_ATTEMPT="$ACCEPTANCE_ATTEMPT" \
+            node scripts/ci/platform/platform-lifecycle-check.mjs --tarball "$1" \
+              --output "$RUNNER_TEMP/platform-report/result.json"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: platform-result-${{ matrix.os }}-node${{ matrix.node }}-attempt${{ github.run_attempt }}
+          path: ${{ runner.temp }}/platform-report/result.json
+          if-no-files-found: error
+          retention-days: 30
+
+  platform-result:
+    name: L1 platform result
+    needs: [scope, package, platform]
+    if: always() && (github.event_name == 'pull_request' && needs.scope.outputs.platform == 'true' || github.event_name == 'schedule' || inputs.mode == 'release-acceptance')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - uses: actions/download-artifact@v8
+        continue-on-error: true
+        with:
+          pattern: platform-result-*
+          path: ${{ runner.temp }}/platform-reports
+      - name: Verify all expected platform units and their candidate identity
+        shell: bash
+        env:
+          PACKAGE_VERSION: ${{ needs.package.outputs.package-version }}
+          PACKAGE_SHA256: ${{ needs.package.outputs.package-sha256 }}
+          PACKAGE_ARTIFACT_NAME: ${{ needs.package.outputs.package-artifact-name }}
+          CANDIDATE_SHA: ${{ github.sha }}
+          ACCEPTANCE_RUN_ID: ${{ github.run_id }}
+          ACCEPTANCE_ATTEMPT: ${{ github.run_attempt }}
+          MATRIX_RESULT: ${{ needs.platform.result }}
+        run: |
+          node scripts/ci/platform/platform-plan.mjs expected "$RUNNER_TEMP/platform-expected.json"
+          status=0
+          node scripts/ci/shared/acceptance-result.mjs verify --expected "$RUNNER_TEMP/platform-expected.json" \
+            --reports "$RUNNER_TEMP/platform-reports" || status=$?
+          if [[ "$MATRIX_RESULT" != success ]]; then
+            echo '::error::The L1 matrix failed, was cancelled or did not run.'
+            status=1
+          fi
+          exit "$status"
 
   install:
     name: Codex ${{ matrix.channel }} ${{ matrix.codex }} (${{ matrix.os }}, Node ${{ matrix.node }})
@@ -1516,7 +1620,7 @@ jobs:
     # The pull request merge gate. A client the scope does not select is reported as not validated, never as passed.
     name: ${{ github.event_name == 'pull_request' && 'PR acceptance' || format('PR acceptance ({0})', github.event_name == 'push' && 'main push' || github.event_name == 'schedule' && 'compatibility monitor' || inputs.mode) }}
     if: always() && github.event_name == 'pull_request'
-    needs: [scope, package, ci-contracts, workbuddy-releases, functional-result, opencode-result, claude-result, codebuddy-result, cursor-app-result, workbuddy-result]
+    needs: [scope, package, ci-contracts, platform-result, workbuddy-releases, functional-result, opencode-result, claude-result, codebuddy-result, cursor-app-result, workbuddy-result]
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:
@@ -1526,6 +1630,8 @@ jobs:
           SCOPE_RESULT: ${{ needs.scope.result }}
           PACKAGE_RESULT: ${{ needs.package.result }}
           CONTRACTS_RESULT: ${{ needs.ci-contracts.result }}
+          PLATFORM_SELECTED: ${{ needs.scope.outputs.platform }}
+          PLATFORM_RESULT: ${{ needs.platform-result.result }}
           WORKBUDDY_RELEASES_RESULT: ${{ needs.workbuddy-releases.result }}
           CODEX_SELECTED: ${{ needs.scope.outputs.codex }}
           CODEX_RESULT: ${{ needs.functional-result.result }}
@@ -1553,7 +1659,7 @@ jobs:
             echo '::error::WorkBuddy release resolution must succeed when selected and be skipped otherwise.'
             failed=1
           fi
-          for client in Codex=CODEX OpenCode=OPENCODE Claude=CLAUDE CodeBuddy=CODEBUDDY 'Cursor App=CURSOR' WorkBuddy=WORKBUDDY; do
+          for client in Platform=PLATFORM Codex=CODEX OpenCode=OPENCODE Claude=CLAUDE CodeBuddy=CODEBUDDY 'Cursor App=CURSOR' WorkBuddy=WORKBUDDY; do
             selected_name="${client#*=}_SELECTED"
             result_name="${client#*=}_RESULT"
             selected="${!selected_name}"
@@ -1578,8 +1684,8 @@ jobs:
     # for a reviewed pull request: it reads only this attempt's artifacts, never the jobs API, never commits or opens a pull
     # request, and fails only when its own contract breaks. A missing artifact leaves its client without a candidate.
     name: Client acceptance refresh (compatibility monitor)
-    if: always() && !cancelled() && github.event_name == 'schedule' && needs.ci-contracts.result == 'success'
-    needs: [package, ci-contracts, workbuddy-releases, functional-result, opencode-result, claude-result, codebuddy-result, cursor-app-result, workbuddy-result]
+    if: always() && !cancelled() && github.event_name == 'schedule' && needs.ci-contracts.result == 'success' && needs.platform-result.result == 'success'
+    needs: [package, ci-contracts, platform-result, workbuddy-releases, functional-result, opencode-result, claude-result, codebuddy-result, cursor-app-result, workbuddy-result]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -1695,7 +1801,7 @@ jobs:
 
   release-result:
     name: Release acceptance result
-    needs: [candidate, basic-checks, package, ci-contracts, workbuddy-releases, functional-result, opencode-result, claude-result, codebuddy-result, cursor-app-result, workbuddy-result]
+    needs: [candidate, basic-checks, package, ci-contracts, platform-result, workbuddy-releases, functional-result, opencode-result, claude-result, codebuddy-result, cursor-app-result, workbuddy-result]
     if: always() && github.event_name == 'workflow_dispatch' && inputs.mode == 'release-acceptance'
     runs-on: ubuntu-24.04
     timeout-minutes: 10

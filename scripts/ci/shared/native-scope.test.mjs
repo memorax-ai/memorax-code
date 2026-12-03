@@ -276,7 +276,7 @@ test("the command selects from the pull request merge commit and writes the job 
   assert.equal(selected.status, 0, selected.stderr);
   // The base's own change is not part of the pull request.
   assert.deepEqual(JSON.parse(selected.stdout).files.map(({ file }) => file), ["docs/guide.md", "scripts/ci/cursor/cursor-helper.mjs", ACCEPTANCE]);
-  assert.equal(await readFile(output, "utf8"), CLIENTS.map((client) => `${client}=${["codex", "cursor"].includes(client)}\n`).join(""));
+  assert.equal(await readFile(output, "utf8"), CLIENTS.map((client) => `${client}=${["codex", "cursor"].includes(client)}\n`).join("") + "platform=false\n");
   const text = await readFile(summary, "utf8");
   assert.match(text, /^\| Cursor App \| selected \|$/m);
   assert.match(text, /^\| Codex \| selected \|$/m);
@@ -333,7 +333,7 @@ test("acceptance manifest changes select exactly their client sections, includin
   const reordered = Object.fromEntries(Object.entries(before).reverse());
   reordered.clients = Object.fromEntries(Object.entries(before.clients).reverse());
   assert.deepEqual(manifestScope(JSON.stringify(before), JSON.stringify(reordered, null, 4)).files,
-    [{ file: ACCEPTANCE, clients: [], reason: "formatting only" }]);
+    [{ file: ACCEPTANCE, clients: [], platform: false, reason: "formatting only" }]);
   const after = manifest();
   after.clients.codex.deferred = [{ version: "1.2.0", date: "2026-12-03", runs: [], reason: "Pending acceptance" }];
   assert.deepEqual(manifestScope(before, after, [ACCEPTANCE, "scripts/ci/cursor/cursor-app-check.mjs"]).clients, ["codex", "cursor"]);
@@ -350,13 +350,13 @@ test("shared manifest fields select every client with a shared-change reason", (
     const before = manifest(), after = manifest();
     change(after);
     for (const [base, head] of [[before, after], [after, before]]) {
-      assert.deepEqual(manifestScope(base, head).files, [{ file: ACCEPTANCE, clients: CLIENTS, reason: "shared fields changed" }]);
+      assert.deepEqual(manifestScope(base, head).files, [{ file: ACCEPTANCE, clients: CLIENTS, platform: true, reason: "shared fields changed" }]);
     }
   }
 });
 
 test("incompatible or invalid manifests and unreadable revisions fail closed with an invalid reason", () => {
-  const invalidDecision = [{ file: ACCEPTANCE, clients: CLIENTS, reason: "manifest invalid/unreadable (fail-closed)" }];
+  const invalidDecision = [{ file: ACCEPTANCE, clients: CLIENTS, platform: true, reason: "manifest invalid/unreadable (fail-closed)" }];
   const changes = [
     (value) => { value.schemaVersion = 2; },
     (value) => { value.runs.newRun = {}; },
@@ -420,4 +420,50 @@ test("only the two locked CI dependency manifests bypass native matrices", () =>
     assert.deepEqual(synthetic([file]).clients, CLIENTS, file);
   }
   assert.deepEqual(synthetic(["scripts/ci/package.json", "scripts/ci/claude/claude-check.sh"]).clients, ["claude"]);
+});
+
+test("L1 scope includes deployment, Hook templates, packaging, shared state and unknown files", () => {
+  for (const file of ["packages/ts/memorax-code-cursor-adapter/src/config.mjs", "packages/ts/memorax-code-claude-adapter/hooks/hooks.json",
+    "packages/ts/memorax-code-codebuddy-adapter/src/hook-manifest.mjs", "packages/ts/memorax-code-qoder-adapter/src/config.mjs",
+    "packages/ts/memorax-code-backend/src/lifecycle/backend/start.ts", "scripts/npm-package-layout.mjs", "scripts/windows-npm-package-e2e.mjs",
+    "scripts/ci/platform/platform-storage.mjs", "scripts/ci/platform/package-lock.json", "scripts/ci/shared/acceptance-result.mjs",
+    "scripts/ci/codex/codex-setup-pty.mjs", "unknown-new-file.json", "scripts/ci/unknown-harness/check.mjs", "packages/ts/memorax-code-codex-adapter/skills/memorax-code/SKILL.md"]) {
+    assert.equal(selectClients({ changed: [file], files: [...Object.keys(FILES), file], read: (path) => FILES[path] ?? "", workflow: WORKFLOW_TEXT }).platform, true, file);
+  }
+  for (const file of ["CONTRIBUTING.md", "docs/cli.md", "scripts/ci/package.json", "scripts/ci/package-lock.json", "scripts/ci/cursor/cursor-app-check.mjs"]) {
+    assert.equal(selectClients({ changed: [file], files: [...Object.keys(FILES), file], read: (path) => FILES[path] ?? "", workflow: WORKFLOW_TEXT }).platform, false, file);
+  }
+});
+test("L1 skips client-only acceptance edits, but shared or unreadable manifest changes fail closed", () => {
+  const before = manifest(), after = manifest();
+  after.clients.codex.accepted.acceptance[0].note = "Client-only evidence";
+  assert.equal(manifestScope(before, after).platform, false);
+  assert.equal(manifestScope(before, before).platform, false);
+  after.node["20"] = "20.99.0";
+  assert.equal(manifestScope(before, after).platform, true);
+  assert.equal(manifestScope(before, "invalid").platform, true);
+});
+
+test("L1-only files do not select native clients; reused helpers and pure tests retain their own routes", () => {
+  for (const [file, clients, platform] of [
+    ["scripts/ci/platform/platform-lifecycle-check.mjs", [], true],
+    ["scripts/ci/platform/new-check.mjs", [], true],
+    ["scripts/ci/platform/package.json", [], true],
+    ["scripts/ci/platform/package-lock.json", [], true],
+    ["scripts/ci/shared/acceptance-result.mjs", [], true],
+    ["scripts/ci/codex/codex-setup-pty.mjs", ["codex"], true],
+    ["scripts/ci/codex/codex-lifecycle-assertions.mjs", ["codex"], true],
+    ["scripts/ci/shared/backend-replacement-assertions.mjs", CLIENTS, true],
+    ["scripts/ci/cursor/cursor-npm-package-smoke.mjs", ["cursor"], true],
+    ["scripts/ci/qoder/qoder-npm-package-smoke.mjs", [], true],
+    ["scripts/ci/antigravity/antigravity-npm-package-smoke.mjs", [], true],
+    ["scripts/ci/platform/platform.test.mjs", [], false],
+    ["scripts/ci/shared/acceptance-result.test.mjs", [], false],
+    ["packages/ts/memorax-code-cursor-adapter/test/config.test.mjs", [], false],
+    ["packages/npm/memorax-code/test/fixture.mjs", [], false],
+  ]) {
+    const scope = selectClients({ changed: [file], files: [...Object.keys(FILES), file], read: (path) => FILES[path] ?? "", workflow: WORKFLOW_TEXT });
+    assert.deepEqual(scope.clients, clients, file);
+    assert.equal(scope.platform, platform, file);
+  }
 });

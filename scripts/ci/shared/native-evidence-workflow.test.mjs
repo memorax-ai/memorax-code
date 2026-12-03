@@ -96,8 +96,8 @@ test("every uploaded artifact is attempt-qualified and every package reader uses
   const uploads = source.split("uses: actions/upload-artifact@v7\n").slice(1).map((item) => item.split("\n      - ")[0]);
   // Package, Cursor releases and input manifest; four clients' evidence; two Cursor reports; WorkBuddy download
   // evidence and version report; the six client result records; the release acceptance record; the acceptance refresh
-  // proposal.
-  assert.equal(uploads.length, 19);
+  // proposal and the new L1 platform report.
+  assert.equal(uploads.length, 20);
   for (const upload of uploads) assert.match(upload, /^          name: .*\$\{\{ github\.run_attempt \}\}$/m);
   assert.doesNotMatch(source, /overwrite:/);
   const downloads = source.split("uses: actions/download-artifact@v8\n").slice(1).map((item) => item.split("\n      - ")[0]);
@@ -106,8 +106,8 @@ test("every uploaded artifact is attempt-qualified and every package reader uses
   for (const item of packageReaders) assert.match(item, /^          name: \$\{\{ needs\.package\.outputs\.package-artifact-name \}\}$/m);
   // The release result reads the same candidate by its exact artifact ID instead of by name.
   const releaseReaders = downloads.filter((item) => item.includes("artifact-ids:"));
-  assert.equal(releaseReaders.length, 1);
-  assert.match(releaseReaders[0], /^          artifact-ids: \$\{\{ needs\.package\.outputs\.package-artifact-id \}\}$/m);
+  assert.equal(releaseReaders.length, 2);
+  for (const reader of releaseReaders) assert.match(reader, /^          artifact-ids: \$\{\{ needs\.package\.outputs\.package-artifact-id \}\}$/m);
   assert.match(job("cursor-app"), /^          name: \$\{\{ needs\.package\.outputs\.cursor-releases-artifact-name \}\}$/m);
   assert.doesNotMatch(source, /^\s+name: (?:memorax-code-package|cursor-app-releases)$/m);
 });
