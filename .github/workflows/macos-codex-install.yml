@@ -13,7 +13,6 @@ on:
           - provider-only
           - opencode-initialization-diagnostic
           - workbuddy-download-diagnostic
-          - cursor-desktop-diagnostic
       expected_sha:
         description: Optional full commit SHA the release candidate must equal
         type: string
@@ -165,13 +164,13 @@ jobs:
           MATRIX_MODE: ${{ inputs.mode == 'release-acceptance' && 'release' || 'pr' }}
         run: node scripts/ci/shared/client-acceptance.mjs npm-matrix codebuddy --mode "$MATRIX_MODE" --os-scope non-macos
       - name: Freeze the pinned Cursor App acceptance releases for this pull request
-        if: (github.event_name == 'pull_request' && needs.scope.outputs.cursor == 'true') || inputs.mode == 'release-acceptance' || inputs.mode == 'cursor-desktop-diagnostic'
+        if: (github.event_name == 'pull_request' && needs.scope.outputs.cursor == 'true') || inputs.mode == 'release-acceptance'
         id: cursor-accepted
         env:
-          MATRIX_MODE: ${{ inputs.mode == 'cursor-desktop-diagnostic' && 'diagnostic' || inputs.mode == 'release-acceptance' && 'release' || 'pr' }}
+          MATRIX_MODE: ${{ inputs.mode == 'release-acceptance' && 'release' || 'pr' }}
         run: node scripts/ci/cursor/cursor-app-release.mjs accepted "$RUNNER_TEMP/cursor-app-releases.json" --mode "$MATRIX_MODE"
       - uses: actions/upload-artifact@v7
-        if: needs.scope.outputs.cursor == 'true' || inputs.mode == 'release-acceptance' || inputs.mode == 'cursor-desktop-diagnostic'
+        if: needs.scope.outputs.cursor == 'true' || inputs.mode == 'release-acceptance'
         with:
           name: cursor-app-releases-attempt${{ github.run_attempt }}
           path: ${{ runner.temp }}/cursor-app-releases.json
@@ -426,12 +425,21 @@ jobs:
   cursor-app:
     name: Cursor App ${{ matrix.channel }} ${{ matrix.cursor }} (${{ matrix.os }}, Node ${{ matrix.node }}, ${{ matrix.profile }})
     needs: [scope, package]
-    if: always() && !cancelled() && needs.package.outputs.artifact-ready == 'true' && (needs.scope.outputs.cursor == 'true' || inputs.mode == 'release-acceptance' || inputs.mode == 'cursor-desktop-diagnostic')
+    if: always() && !cancelled() && needs.package.outputs.artifact-ready == 'true' && (needs.scope.outputs.cursor == 'true' || inputs.mode == 'release-acceptance')
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.package.outputs.cursor-matrix) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 35
+    env:
+      ACCEPTANCE_LAYER: L2
+      ACCEPTANCE_OS: ${{ matrix.os }}
+      ACCEPTANCE_CHANNEL: ${{ matrix.channel }}
+      CANDIDATE_SHA: ${{ github.sha }}
+      PACKAGE_SHA256: ${{ needs.package.outputs.package-sha256 }}
+      PACKAGE_ARTIFACT_NAME: ${{ needs.package.outputs.package-artifact-name }}
+      ACCEPTANCE_RUN_ID: ${{ github.run_id }}
+      ACCEPTANCE_ATTEMPT: ${{ github.run_attempt }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -448,18 +456,6 @@ jobs:
         with:
           name: ${{ needs.package.outputs.cursor-releases-artifact-name }}
           path: ${{ runner.temp }}/cursor-app-releases
-      - name: Verify Windows installer wait and diagnostic contracts
-        if: runner.os == 'Windows'
-        timeout-minutes: 5
-        shell: pwsh
-        run: node --test scripts/ci/cursor/cursor-app-windows-check.test.mjs scripts/ci/cursor/cursor-app-windows-installer-diagnostics.test.mjs
-      - name: Verify Cursor package lifecycle and saved account
-        if: matrix.profile == 'full'
-        shell: bash
-        run: |
-          set -- dist/npm/tarballs/memorax-memorax-code-*.tgz
-          [[ "$#" -eq 1 && -f "$1" && ! -L "$1" ]] || exit 1
-          node scripts/ci/cursor/cursor-lifecycle-check.mjs "$1" "$RUNNER_TEMP/cursor-lifecycle-report"
       - name: Verify isolated native Cursor App writeback
         shell: bash
         env:
@@ -469,28 +465,21 @@ jobs:
         run: |
           set -- dist/npm/tarballs/memorax-memorax-code-*.tgz
           [[ "$#" -eq 1 && -f "$1" && ! -L "$1" ]] || exit 1
-          case "$RUNNER_OS" in
-            Linux) entrypoint=scripts/ci/cursor/cursor-app-container-check.mjs ;;
-            macOS) entrypoint=scripts/ci/cursor/cursor-app-macos-check.mjs ;;
-            Windows) entrypoint=scripts/ci/cursor/cursor-app-windows-check.mjs ;;
-            *) echo 'Unsupported Cursor App runner.' >&2; exit 1 ;;
-          esac
-          profile_args=()
-          if [[ "$RUNNER_OS" == Linux ]]; then profile_args=(--profile "$CURSOR_PROFILE"); fi
-          node "$entrypoint" "$1" "$RUNNER_TEMP/cursor-app-report" \
-            "$RUNNER_TEMP/cursor-app-releases/cursor-app-releases.json" "$CURSOR_RELEASE" "$CURSOR_NODE" "${profile_args[@]}"
-      - uses: actions/upload-artifact@v7
-        if: always() && matrix.profile == 'full'
-        with:
-          name: cursor-lifecycle-${{ matrix.os }}-${{ matrix.channel }}-node-${{ matrix.node }}-report-attempt${{ github.run_attempt }}
-          path: ${{ runner.temp }}/cursor-lifecycle-report/report.json
-          if-no-files-found: error
-          retention-days: 30
+          node scripts/ci/cursor/cursor-app-container-check.mjs "$1" "$RUNNER_TEMP/cursor-app-report" \
+            "$RUNNER_TEMP/cursor-app-releases/cursor-app-releases.json" "$CURSOR_RELEASE" "$CURSOR_NODE" \
+            --profile "$CURSOR_PROFILE" --report "$RUNNER_TEMP/cursor-acceptance/result.json"
       - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: cursor-app-${{ matrix.os }}-${{ matrix.channel }}-node-${{ matrix.node }}-report-attempt${{ github.run_attempt }}
           path: ${{ runner.temp }}/cursor-app-report/report.json
+          if-no-files-found: error
+          retention-days: 30
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: cursor-acceptance-${{ matrix.os }}-${{ matrix.channel }}-node-${{ matrix.node }}-attempt${{ github.run_attempt }}
+          path: ${{ runner.temp }}/cursor-acceptance/result.json
           if-no-files-found: error
           retention-days: 30
 
@@ -522,8 +511,8 @@ jobs:
             --no-save --package-lock=false --ignore-scripts --no-audit --no-fund yaml@2.9.1
           entry="$(node -p "require.resolve('yaml', { paths: [process.argv[1]] })" "$deps")"
           printf 'WORKBUDDY_YAML_MODULE=%s\n' "$entry" >> "$GITHUB_ENV"
-      # A pull request that selects WorkBuddy runs the pinned baseline and accepted
-      # releases from the client acceptance manifest and never queries the official feeds; other runs resolve latest.
+      # PR uses pinned accepted representative runtimes; release also checks the Linux baseline.
+      # Only the explicit download diagnostic resolves official feeds in this workflow.
       - name: Read the pinned WorkBuddy acceptance releases for this pull request
         if: (github.event_name == 'pull_request' && needs.scope.outputs.workbuddy == 'true') || inputs.mode == 'release-acceptance'
         id: accepted
@@ -738,7 +727,7 @@ jobs:
             ACCEPTANCE_LAYER="$ACCEPTANCE_LAYER" ACCEPTANCE_OS="$ACCEPTANCE_OS" ACCEPTANCE_CHANNEL="$ACCEPTANCE_CHANNEL" \
             CANDIDATE_SHA="$CANDIDATE_SHA" PACKAGE_SHA256="$PACKAGE_SHA256" PACKAGE_ARTIFACT_NAME="$PACKAGE_ARTIFACT_NAME" \
             ACCEPTANCE_RUN_ID="$ACCEPTANCE_RUN_ID" ACCEPTANCE_ATTEMPT="$ACCEPTANCE_ATTEMPT" \
-            node scripts/ci/codebuddy-workbuddy/workbuddy-e2e.mjs dist/npm/tarballs "$WORKBUDDY_BUNDLED_COMMAND" "$WORKBUDDY_RUNTIME_VERSION" --profile "${{ matrix.profile }}" --report "$RUNNER_TEMP/workbuddy-acceptance/result.json"
+            node scripts/ci/codebuddy-workbuddy/workbuddy-e2e.mjs dist/npm/tarballs "$WORKBUDDY_BUNDLED_COMMAND" "$WORKBUDDY_RUNTIME_VERSION" --profile "${{ matrix.profile }}" --report "$RUNNER_TEMP/workbuddy-native-acceptance/result.json"
       - name: Verify shared Windows user PATH cleanup
         if: runner.os == 'Windows'
         shell: pwsh
@@ -751,8 +740,16 @@ jobs:
           TEMP: ${{ runner.temp }}
           TMP: ${{ runner.temp }}
         run: |
-          & node scripts/ci/codebuddy-workbuddy/workbuddy-e2e.mjs dist/npm/tarballs $env:WORKBUDDY_BUNDLED_COMMAND $env:WORKBUDDY_RUNTIME_VERSION --profile "${{ matrix.profile }}" --report "$env:RUNNER_TEMP/workbuddy-acceptance/result.json"
+          & node scripts/ci/codebuddy-workbuddy/workbuddy-e2e.mjs dist/npm/tarballs $env:WORKBUDDY_BUNDLED_COMMAND $env:WORKBUDDY_RUNTIME_VERSION --profile "${{ matrix.profile }}" --report "$env:RUNNER_TEMP/workbuddy-native-acceptance/result.json"
           if ($LASTEXITCODE -ne 0) { throw 'WorkBuddy native suites failed; isolated state retained.' }
+      - name: Bind the native report to the verified WorkBuddy release
+        if: always()
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/workbuddy-acceptance"
+          node scripts/ci/codebuddy-workbuddy/workbuddy-acceptance.mjs \
+            "$RUNNER_TEMP/workbuddy-native-acceptance/result.json" "$RUNNER_TEMP/workbuddy-bundle.json" \
+            "$RUNNER_TEMP/workbuddy-release.json" "$RUNNER_TEMP/workbuddy-acceptance/result.json"
       - name: Unmount the owned WorkBuddy image
         if: always() && runner.os == 'macOS' && env.WORKBUDDY_IMAGE_ATTACHED == 'true'
         shell: bash
@@ -848,14 +845,11 @@ jobs:
           Remove-Item -LiteralPath $root -Recurse -Force
 
   cursor-app-result:
-    name: ${{ github.event_name == 'pull_request' && 'Cursor App canary result' || format('Cursor App canary result ({0})', github.event_name == 'push' && 'main push' || github.event_name == 'schedule' && 'compatibility monitor' || inputs.mode) }}
-    if: always() && (needs.scope.outputs.cursor == 'true' || inputs.mode == 'release-acceptance' || inputs.mode == 'cursor-desktop-diagnostic')
+    name: ${{ github.event_name == 'pull_request' && 'Cursor App canary result' || format('Cursor App canary result ({0})', github.event_name == 'push' && 'main push' || inputs.mode) }}
+    if: always() && (needs.scope.outputs.cursor == 'true' || inputs.mode == 'release-acceptance')
     needs: [scope, package, cursor-app]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    permissions:
-      contents: read
-      actions: read
     steps:
       - uses: actions/checkout@v7
         with:
@@ -864,56 +858,46 @@ jobs:
         with:
           node-version-file: .node-version
           package-manager-cache: false
-      - name: Read this attempt's jobs
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          # The listing is written only after every page was read; a failed query leaves a marker, never a listing.
-          api="$RUNNER_TEMP/client-api"
-          mkdir -p "$api"
-          if gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" \
-            > "$api/attempt-$GITHUB_RUN_ATTEMPT.partial"; then
-            mv "$api/attempt-$GITHUB_RUN_ATTEMPT.partial" "$api/attempt-$GITHUB_RUN_ATTEMPT.json"
-          else
-            rm -f "$api/attempt-$GITHUB_RUN_ATTEMPT.partial"
-            : > "$api/attempt-$GITHUB_RUN_ATTEMPT.failed"
-          fi
-      - name: Require the package and every Cursor App canary cell to pass
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: cursor-acceptance-*
+          path: ${{ runner.temp }}/cursor-reports
+      - name: Verify every expected cursor report and matrix completion
         shell: bash
         env:
           PACKAGE_RESULT: ${{ needs.package.result }}
-          CURSOR_RESULT: ${{ needs.cursor-app.result }}
-          NEEDS_JSON: ${{ toJSON(needs) }}
+          MATRIX_RESULT: ${{ needs.cursor-app.result }}
+          L2_ROWS: ${{ needs.package.outputs.cursor-matrix }}
+          CANDIDATE_SHA: ${{ github.sha }}
+          PACKAGE_SHA256: ${{ needs.package.outputs.package-sha256 }}
+          PACKAGE_ARTIFACT_NAME: ${{ needs.package.outputs.package-artifact-name }}
         run: |
-          printf 'Package: **%s**\n\nCursor App: **%s**. PR and release run one pinned accepted Linux/Xvfb short probe: native Hook load, completed writeback, real Skill Search/Add and confirmed cancellation with same-session recovery. L1 owns client-independent lifecycle. The weekly radar retains the full Linux protocol suite; explicit desktop diagnosis retains three OSes. Before publishing, attach the isolated macOS and Windows desktop checklist.\n' "$PACKAGE_RESULT" "$CURSOR_RESULT" >> "$GITHUB_STEP_SUMMARY"
-          if [[ "$PACKAGE_RESULT" != success ]]; then
-            echo '::error::The package job must succeed. Failed, cancelled or skipped dependencies do not pass this check.'
-            exit 1
+          node scripts/ci/shared/l2-plan.mjs expected-desktop cursor "$RUNNER_TEMP/cursor-expected.json"
+          status=0
+          dep_failed=0
+          GITHUB_STEP_SUMMARY="" node scripts/ci/shared/acceptance-result.mjs verify --expected "$RUNNER_TEMP/cursor-expected.json" \
+            --reports "$RUNNER_TEMP/cursor-reports" --summary "$RUNNER_TEMP/cursor-summary.md" || status=$?
+          if [[ "$PACKAGE_RESULT" != success || "$MATRIX_RESULT" != success ]]; then
+            echo '::error::The package or cursor-app matrix job failed, was cancelled, or did not succeed.'
+            dep_failed=1
+            status=1
           fi
-          # The cells decide the compatibility monitor; every other run still requires the entire matrix to succeed.
-          node scripts/ci/shared/client-result.mjs decide --client cursor --needs "$NEEDS_JSON" --api-dir "$RUNNER_TEMP/client-api" \
-            --output "$RUNNER_TEMP/client-result/client-result-cursor-attempt$GITHUB_RUN_ATTEMPT.json" --github-summary "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v7
-        if: always()
-        with:
-          name: client-result-cursor-attempt${{ github.run_attempt }}
-          path: ${{ runner.temp }}/client-result/client-result-cursor-attempt${{ github.run_attempt }}.json
-          if-no-files-found: warn
-          retention-days: 30
+          if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+            if [[ "$dep_failed" -eq 0 ]]; then
+              [[ -f "$RUNNER_TEMP/cursor-summary.md" ]] && cat "$RUNNER_TEMP/cursor-summary.md" >> "$GITHUB_STEP_SUMMARY"
+            else
+              [[ -f "$RUNNER_TEMP/cursor-summary.md" ]] && sed '/^\*\*PASSED\*\*$/d' "$RUNNER_TEMP/cursor-summary.md" >> "$GITHUB_STEP_SUMMARY"
+              printf '\n**FAILED**: upstream dependency did not succeed (package=%s, matrix=%s).\n' "$PACKAGE_RESULT" "$MATRIX_RESULT" >> "$GITHUB_STEP_SUMMARY"
+            fi
+          fi
+          exit "$status"
 
   workbuddy-result:
-    # Only pull request runs report the formal result name, and a pull request that does not select WorkBuddy skips it;
-    # the compatibility monitor and manual runs add their purpose. Main pushes skip this job; the (main push) suffix keeps
-    # even its skipped placeholder from carrying the formal name.
-    name: ${{ github.event_name == 'pull_request' && 'WorkBuddy functional result' || format('WorkBuddy functional result ({0})', github.event_name == 'push' && 'main push' || github.event_name == 'schedule' && 'compatibility monitor' || inputs.mode) }}
+    name: ${{ github.event_name == 'pull_request' && 'WorkBuddy functional result' || format('WorkBuddy functional result ({0})', github.event_name == 'push' && 'main push' || inputs.mode) }}
     if: always() && (needs.scope.outputs.workbuddy == 'true' || inputs.mode == 'release-acceptance' || inputs.mode == 'workbuddy-download-diagnostic')
     needs: [scope, package, workbuddy-releases, workbuddy-native]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    permissions:
-      contents: read
-      actions: read
     steps:
       - uses: actions/checkout@v7
         with:
@@ -922,49 +906,42 @@ jobs:
         with:
           node-version-file: .node-version
           package-manager-cache: false
-      - name: Read this attempt's jobs
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          # The listing is written only after every page was read; a failed query leaves a marker, never a listing.
-          api="$RUNNER_TEMP/client-api"
-          mkdir -p "$api"
-          if gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" \
-            > "$api/attempt-$GITHUB_RUN_ATTEMPT.partial"; then
-            mv "$api/attempt-$GITHUB_RUN_ATTEMPT.partial" "$api/attempt-$GITHUB_RUN_ATTEMPT.json"
-          else
-            rm -f "$api/attempt-$GITHUB_RUN_ATTEMPT.partial"
-            : > "$api/attempt-$GITHUB_RUN_ATTEMPT.failed"
-          fi
-      - name: Require the package, release resolution and every WorkBuddy cell to pass
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: workbuddy-acceptance-*
+          path: ${{ runner.temp }}/workbuddy-reports
+      - name: Verify every expected workbuddy report and matrix completion
         shell: bash
         env:
           PACKAGE_RESULT: ${{ needs.package.result }}
+          MATRIX_RESULT: ${{ needs.workbuddy-native.result }}
           RELEASES_RESULT: ${{ needs.workbuddy-releases.result }}
-          WORKBUDDY_RESULT: ${{ needs.workbuddy-native.result }}
           WORKBUDDY_COVERAGE: ${{ needs.workbuddy-releases.outputs.coverage }}
-          NEEDS_JSON: ${{ toJSON(needs) }}
+          L2_ROWS: ${{ needs.workbuddy-releases.outputs.matrix }}
+          CANDIDATE_SHA: ${{ github.sha }}
+          PACKAGE_SHA256: ${{ needs.package.outputs.package-sha256 }}
+          PACKAGE_ARTIFACT_NAME: ${{ needs.package.outputs.package-artifact-name }}
         run: |
-          printf 'Package: **%s**\n\nWorkBuddy releases: **%s**\n\nWorkBuddy matrix: **%s**\n\n%s\n\nThe two explicit runtime interrupt cases remain separate strict manual diagnostics.\n' "$PACKAGE_RESULT" "$RELEASES_RESULT" "$WORKBUDDY_RESULT" "${WORKBUDDY_COVERAGE:-Coverage unavailable.}" >> "$GITHUB_STEP_SUMMARY"
-          if [[ "$PACKAGE_RESULT" != success || "$RELEASES_RESULT" != success ]]; then
-            echo '::error::The package and release resolution must succeed. Failed, cancelled or skipped dependencies do not pass this check.'
-            exit 1
+          node scripts/ci/shared/l2-plan.mjs expected-desktop workbuddy "$RUNNER_TEMP/workbuddy-expected.json"
+          status=0
+          dep_failed=0
+          GITHUB_STEP_SUMMARY="" node scripts/ci/shared/acceptance-result.mjs verify --expected "$RUNNER_TEMP/workbuddy-expected.json" \
+            --reports "$RUNNER_TEMP/workbuddy-reports" --summary "$RUNNER_TEMP/workbuddy-summary.md" || status=$?
+          if [[ "$PACKAGE_RESULT" != success || "$MATRIX_RESULT" != success || "$RELEASES_RESULT" != success || -z "$WORKBUDDY_COVERAGE" ]]; then
+            echo '::error::The package, workbuddy-releases, coverage output, or workbuddy-native matrix job did not succeed.'
+            dep_failed=1
+            status=1
           fi
-          if [[ -z "$WORKBUDDY_COVERAGE" ]]; then
-            echo '::error::WorkBuddy release coverage is missing.'
-            exit 1
+          if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+            if [[ "$dep_failed" -eq 0 ]]; then
+              [[ -f "$RUNNER_TEMP/workbuddy-summary.md" ]] && cat "$RUNNER_TEMP/workbuddy-summary.md" >> "$GITHUB_STEP_SUMMARY"
+            else
+              [[ -f "$RUNNER_TEMP/workbuddy-summary.md" ]] && sed '/^\*\*PASSED\*\*$/d' "$RUNNER_TEMP/workbuddy-summary.md" >> "$GITHUB_STEP_SUMMARY"
+              printf '\n**FAILED**: upstream dependency did not succeed (package=%s, releases=%s, matrix=%s, coverage=%s).\n' \
+                "$PACKAGE_RESULT" "$RELEASES_RESULT" "$MATRIX_RESULT" "${WORKBUDDY_COVERAGE:+present}" >> "$GITHUB_STEP_SUMMARY"
+            fi
           fi
-          # The cells decide the compatibility monitor; every other run still requires the entire matrix to succeed.
-          node scripts/ci/shared/client-result.mjs decide --client workbuddy --needs "$NEEDS_JSON" --api-dir "$RUNNER_TEMP/client-api" \
-            --output "$RUNNER_TEMP/client-result/client-result-workbuddy-attempt$GITHUB_RUN_ATTEMPT.json" --github-summary "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v7
-        if: always()
-        with:
-          name: client-result-workbuddy-attempt${{ github.run_attempt }}
-          path: ${{ runner.temp }}/client-result/client-result-workbuddy-attempt${{ github.run_attempt }}.json
-          if-no-files-found: warn
-          retention-days: 30
+          exit "$status"
 
   active-transition:
     name: Active client transition ${{ matrix.client }} (${{ matrix.os }})

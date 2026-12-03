@@ -14,6 +14,12 @@ export function expectedL2(rows, env = process.env) {
     runId: env.ACCEPTANCE_RUN_ID ?? env.GITHUB_RUN_ID, attempt: Number(env.ACCEPTANCE_ATTEMPT ?? env.GITHUB_RUN_ATTEMPT),
     units: rows.map(l2Unit) });
 }
+export function desktopRows(client, rows) {
+  if (!["cursor", "workbuddy"].includes(client) || !Array.isArray(rows) || !rows.length) throw new Error("DESKTOP_PLAN_INVALID");
+  return rows.map((row) => ({ ...row, client,
+    version: client === "cursor" ? row.cursor : row.release?.desktopVersion,
+    channel: client === "cursor" ? row.channel : row.release?.channel }));
+}
 export function planL2(selectedClients, { mode = "pr", file } = {}) {
   const macos = macosSerialPlan({ selectedClients, mode, file });
   const active = CLI_CLIENTS.filter((client) => selectedClients.includes(client)).flatMap((client) => {
@@ -39,6 +45,9 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     if (process.argv[2] === "expected" && process.argv.length === 4) {
       const rows = JSON.parse(process.env.L2_ROWS);
       writeFileSync(process.argv[3], JSON.stringify(expectedL2(Array.isArray(rows) ? rows : rows.include), null, 2) + "\n");
+    } else if (process.argv[2] === "expected-desktop" && process.argv.length === 5) {
+      const rows = JSON.parse(process.env.L2_ROWS);
+      writeFileSync(process.argv[4], JSON.stringify(expectedL2(desktopRows(process.argv[3], rows.include)), null, 2) + "\n");
     } else if (process.argv.length === 2) {
       const scope = JSON.parse(process.env.SCOPE_JSON ?? "{}");
       const mode = process.env.MATRIX_MODE ?? "pr";

@@ -1,12 +1,11 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { copyFile, mkdir, mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { runInNewContext } from "node:vm";
-import { decide, render } from "./client-result.mjs";
 import { CLIENTS } from "./native-scope.mjs";
 
 const read = async (name) => (await readFile(new URL(`../../../.github/workflows/${name}`, import.meta.url), "utf8"))
@@ -27,7 +26,7 @@ const CLIENT_RESULTS = { codex: "codex", opencode: "opencode", claude: "claude",
   codebuddy: "codebuddy", cursor: "cursor-app-result", workbuddy: "workbuddy-result" };
 // The basic checks always execute, so push, manual and called runs keep their names.
 const BASIC_CHECKS = new Set(["tests", "documentation"]);
-const MODES = ["release-acceptance", "package-only", "provider-only", "opencode-initialization-diagnostic", "workbuddy-download-diagnostic", "cursor-desktop-diagnostic"];
+const MODES = ["release-acceptance", "package-only", "provider-only", "opencode-initialization-diagnostic", "workbuddy-download-diagnostic"];
 
 const WORKBUDDY = ["workbuddy-releases", "workbuddy-native", "workbuddy-result"];
 const ACCEPTANCE = ["package", "ci-contracts", "platform", "platform-result", "codex", "opencode", "claude", "codebuddy", "l2-macos", "l2-macos-result", "cursor-app", "cursor-app-result", ...WORKBUDDY];
@@ -40,7 +39,6 @@ const PULL_REQUEST = ["scope", "pr-acceptance"];
 const pullRequest = (number, draft = false, selected = CLIENTS, platform = selected.length === CLIENTS.length, activeTransition = false) => ({ event: "pull_request", ref: `refs/pull/${number}/merge`,
   payload: { pull_request: { number, draft, base: { ref: "main" } } }, selected, platform, activeTransition });
 const push = { event: "push", ref: "refs/heads/main" };
-const schedule = { event: "schedule", ref: "refs/heads/main" };
 const manual = (inputs, ref = "refs/heads/main") => ({ event: "workflow_dispatch", ref, inputs });
 const called = (purpose) => ({ event: "workflow_dispatch", ref: "refs/heads/main",
   inputs: { purpose, "candidate-sha": "0".repeat(40), "docs-base-sha": "1".repeat(40) } });
@@ -73,7 +71,6 @@ const SCENARIOS = {
     ["provider-only diagnostic", manual({ mode: "provider-only", expected_sha: "" }), ["provider"]],
     ["OpenCode initialization diagnostic", manual({ mode: "opencode-initialization-diagnostic", expected_sha: "" }),
       ["package", "ci-contracts", "opencode-initialization-diagnostic"]],
-    ["Cursor desktop diagnostic", manual({ mode: "cursor-desktop-diagnostic" }), ["package", "ci-contracts", "cursor-app", "cursor-app-result"]],
     ["WorkBuddy download diagnostic", manual({ mode: "workbuddy-download-diagnostic", expected_sha: "" }), ["package", "ci-contracts", ...WORKBUDDY]],
   ],
 };
@@ -242,18 +239,14 @@ function runResult(root, job, scenario, needs, label) {
   return { status: actual.status, summary };
 }
 
-test("every formal result reports after failures and passes only when every executed dependency succeeded", { skip: process.platform === "win32" }, async (t) => {
+test("PR acceptance reports after failures and requires every executed dependency to succeed", { skip: process.platform === "win32" }, async (t) => {
   const root = await mkdtemp(join(tmpdir(), "workflow-results-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const scenario = pullRequest(7);
   const planned = plan(workflows.native, scenario);
-  for (const job of jobs(workflows.native).filter((item) => FORMAL_CHECKS.native[item.id])) {
+  for (const job of jobs(workflows.native).filter((item) => item.id === "pr-acceptance")) {
     assert.match(job.condition, /^always\(\) && /, job.id);
-    // PR acceptance has one step; a client result reads this attempt's jobs, decides and uploads the record it wrote.
-    const heads = job.text.split("\n      - ").slice(1).map((step) => step.split("\n")[0]);
-    if (job.id === "pr-acceptance") assert.equal(heads.length, 1, job.id);
-    else assert.deepEqual(heads.map((head) => head.replace(/^name: Require .+$/, "name: Require")), ["uses: actions/checkout@v7",
-      "uses: actions/setup-node@v7", "name: Read this attempt's jobs", "name: Require", "uses: actions/upload-artifact@v7"], job.id);
+    assert.equal(job.text.split("\n      - ").slice(1).length, 1);
     // Dependencies that a pull request run skips by design, such as the provider check, keep that result. A client
     // result needs the scope only for its selection; PR acceptance also requires the scope to succeed.
     const executed = job.needs.filter((id) => planned.get(id).runs && (id !== "scope" || job.id === "pr-acceptance"));
@@ -455,87 +448,6 @@ test("the release result reads every attempt and marks a failed read instead of 
   assert.equal(await readFile(join(api, "attempt-3.json"), "utf8"), '[{"total_count":1,"jobs":[{"id":1}]}]');
 });
 
-test("each client result reads only this attempt's jobs, and a provider-only run uploads no record", { skip: process.platform === "win32" }, async (t) => {
-  const results = jobs(workflows.native).filter((job) => ["cursor-app-result", "workbuddy-result"].includes(job.id));
-  assert.equal(results.length, 2);
-  for (const job of results) {
-    assert.match(job.text, /^    timeout-minutes: 5\n    permissions:\n      contents: read\n      actions: read\n    steps:\n/m, job.id);
-  }
-  // Every client result checks out the repository without credentials, sets up Node and reads the listing alike.
-  const shared = new Set(results.map((job) => job.text.split("\n      - ").slice(1, 4).join("\n      - ")));
-  assert.equal(shared.size, 1);
-  const [checkout, setup, listing] = [...shared][0].split("\n      - ");
-  assert.equal(checkout, "uses: actions/checkout@v7\n        with:\n          persist-credentials: false");
-  assert.equal(setup, "uses: actions/setup-node@v7\n        with:\n          node-version-file: .node-version\n          package-manager-cache: false");
-  assert.match(listing, /^          GH_TOKEN: \$\{\{ github\.token \}\}$/m);
-  const script = listing.split("\n        run: |\n")[1].split("\n").map((line) => line.slice(10)).join("\n");
-  const root = await mkdtemp(join(tmpdir(), "client-api-"));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  for (const [status, file, content] of [[0, "attempt-3.json", '[{"total_count":1,"jobs":[{"id":1}]}]'], [1, "attempt-3.failed", ""]]) {
-    const temp = await mkdtemp(join(root, "runner-"));
-    // A stand-in for gh that records its arguments and writes a page even when the query fails.
-    const gh = `gh() { printf '%s\\n' "$@" > "$RUNNER_TEMP/gh-args"; printf '[{"total_count":1,"jobs":[{"id":1}]}]'; return ${status}; }`;
-    const run = spawnSync("/bin/bash", ["-e", "-o", "pipefail", "-c", `${gh}\n${script}`], { cwd: temp, encoding: "utf8", timeout: 5_000,
-      env: { PATH: "/usr/bin:/bin", HOME: temp, RUNNER_TEMP: temp, GITHUB_REPOSITORY: "memorax-ai/memorax-code",
-        GITHUB_RUN_ID: "999", GITHUB_RUN_ATTEMPT: "3" } });
-    assert.equal(run.status, 0, run.stderr);
-    assert.deepEqual((await readFile(join(temp, "gh-args"), "utf8")).trimEnd().split("\n"),
-      ["api", "--paginate", "--slurp", "repos/memorax-ai/memorax-code/actions/runs/999/attempts/3/jobs?per_page=100"]);
-    assert.deepEqual(await readdir(join(temp, "client-api")), [file]);
-    assert.equal(await readFile(join(temp, "client-api", file), "utf8"), content);
-  }
-  // Only a provider-only run, which classifies no cell, skips the upload.
-  const plans = SCENARIOS.native.map(([label, scenario]) => [label, scenario, plan(workflows.native, scenario)]);
-  for (const job of results) {
-    const upload = job.text.split("\n      - ").find((step) => step.startsWith("uses: actions/upload-artifact@v7\n"));
-    const condition = upload.match(/^        if: (.+)$/m)?.[1];
-    assert.ok(condition, job.id);
-    for (const [label, scenario, planned] of plans.filter(([, , planned]) => planned.get(job.id).runs)) {
-      assert.equal(Boolean(evaluate(condition, context(scenario))), scenario.inputs?.mode !== "provider-only", `${job.id}: ${label}`);
-    }
-  }
-});
-
-// The real job listing and client matrices of compatibility monitor run 40853420771, attempt 1, which
-// client-result.test.mjs describes.
-const MONITOR = new URL("./fixtures/client-result/", import.meta.url);
-
-test("on the compatibility monitor each client result classifies this attempt's cells and uploads the record it wrote", { skip: process.platform === "win32" }, async (t) => {
-  const root = await mkdtemp(join(tmpdir(), "client-results-"));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  await mkdir(join(root, "client-api"));
-  await copyFile(new URL("40853420771-1.json", MONITOR), join(root, "client-api", "attempt-1.json"));
-  const matrices = JSON.parse(await readFile(new URL("matrices.json", MONITOR), "utf8"))["40853420771"];
-  const scenario = { ...schedule, runId: 40853420771 };
-  const planned = needsOf(plan(workflows.native, scenario));
-  // The package and release jobs publish that run's matrices; its Codex and WorkBuddy matrices failed.
-  const needs = { ...planned,
-    package: { result: "success", outputs: { ...planned.package.outputs, ...Object.fromEntries(["codex", "opencode", "claude",
-      "codebuddy", "cursor"].map((client) => [`${client}-matrix`, JSON.stringify(matrices[client])])) } },
-    "workbuddy-releases": { result: "success", outputs: { matrix: JSON.stringify(matrices.workbuddy), coverage: "Synthetic release coverage." } },
-    install: { result: "failure", outputs: {} }, "workbuddy-native": { result: "failure", outputs: {} } };
-  const env = { GITHUB_EVENT_NAME: "schedule", GITHUB_RUN_ID: "40853420771", GITHUB_RUN_ATTEMPT: "1" };
-  for (const [client, id] of Object.entries(CLIENT_RESULTS).filter(([client]) => ["cursor", "workbuddy"].includes(client))) {
-    const job = jobs(workflows.native).find((item) => item.id === id);
-    const jobNeeds = Object.fromEntries(job.needs.map((need) => [need, needs[need]]));
-    const { status, summary } = runResult(root, job, scenario, jobNeeds, "monitor");
-    // The step gives the classification this client's matrix, this attempt's listing and the run, and exits with its verdict.
-    const record = JSON.parse(await readFile(join(root, "client-result", `client-result-${client}-attempt1.json`), "utf8"));
-    assert.deepEqual([record.client, record.basis, record.listing, record.cells.length], [client, "cells", "COMPLETE", 7], id);
-    assert.deepEqual(record, decide({ client, needs: jobNeeds, apiDir: join(root, "client-api"), env }), id);
-    assert.equal(status, record.verdict === "PASS" ? 0 : 1, id);
-    // The step summary ends with the classification, one row per cell.
-    assert.ok((await readFile(summary, "utf8")).endsWith(render(record)), id);
-    // The upload step uploads that record under an attempt-qualified name.
-    const upload = job.text.split("\n      - ").find((step) => step.startsWith("uses: actions/upload-artifact@v7\n"));
-    const field = (key) => upload.match(new RegExp(`^          ${key}: (.+)$`, "m"))?.[1];
-    const scope = { github: { run_attempt: 1 }, runner: { temp: root } };
-    assert.equal(expand(field("name"), scope), `client-result-${client}-attempt1`, id);
-    assert.equal(expand(field("path"), scope), join(root, "client-result", `client-result-${client}-attempt1.json`), id);
-    assert.deepEqual([field("if-no-files-found"), field("retention-days")], ["warn", "30"], id);
-  }
-});
-
 function runBlocks(source) {
   const blocks = [], lines = source.split("\n");
   for (let index = 0; index < lines.length; index += 1) {
@@ -566,14 +478,14 @@ test("the scope job selects clients only for a pull request, from its merge comm
   assert.deepEqual([...new Set(gates)].sort(), [...CLIENTS, "platform", "active-transition"].sort());
 });
 
-test("the Tests job runs these workflow contracts, the scope selection, the pinned acceptance manifest, the result classification, the acceptance refresh and the native auto recheck tests", () => {
+test("the Tests job runs these workflow contracts, the scope selection, the pinned acceptance manifest, unified results, the acceptance refresh, L2 and radar tests", () => {
   const tests = jobs(workflows.ci).find((job) => job.id === "tests").text;
   assert.match(tests, /^        run: node --test scripts\/ci\/shared\/workflow-scenarios\.test\.mjs$/m);
   assert.match(tests, /^        run: node --test scripts\/ci\/shared\/native-scope\.test\.mjs$/m);
   assert.match(tests, /^        run: node --test scripts\/ci\/shared\/client-acceptance\.test\.mjs$/m);
-  assert.match(tests, /^        run: node --test scripts\/ci\/shared\/client-result\.test\.mjs$/m);
+  for (const file of ["acceptance-result", "acceptance-job-attempts", "desktop-acceptance", "l2-workflow", "compat-radar-workflow", "compat-radar-issues"]) assert.ok(tests.includes(`scripts/ci/shared/${file}.test.mjs`));
   assert.match(tests, /^        run: node --test scripts\/ci\/shared\/client-acceptance-refresh\.test\.mjs$/m);
-  assert.match(tests, /^        run: node --test scripts\/ci\/shared\/native-auto-recheck\.test\.mjs$/m);
+
 });
 
 test("CI contracts run independently of package and scope, and the package-only path does no native work", () => {
@@ -636,12 +548,6 @@ test("L1 consumes one artifact by ID, uploads on failure, and verifies all-attem
   assert.match(result, /acceptance-result\.mjs verify --expected/);
   assert.match(result, /if \[\[ "\$MATRIX_RESULT" != success \]\]/);
   assert.ok(all.find((job) => job.id === "release-result").needs.includes("platform-result"));
-});
-test("automatic native rechecks remain disabled while the manual diagnostic is read-only", async () => {
-  const source = await read("native-auto-recheck.yml");
-  assert.deepEqual(Object.keys(triggers(source)), ["workflow_dispatch"]);
-  assert.doesNotMatch(source, /actions: write|--method POST|rerun-failed-jobs/);
-  assert.match(source, /actions: read/);
 });
 
 

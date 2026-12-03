@@ -56,7 +56,7 @@ test("every uploaded artifact is attempt-qualified and every package reader uses
   // evidence and version report; six client result records; the release record; L1 and non-blocking latest reports;
   // first-failure evidence for release latest probes; WorkBuddy unified acceptance and first-failure evidence.
   // Refresh now belongs to the separate radar workflow.
-  assert.equal(uploads.length, 19);
+  assert.equal(uploads.length, 17);
   for (const upload of uploads) assert.match(upload, /^          name: .*\$\{\{ github\.run_attempt \}\}$/m);
   assert.doesNotMatch(source, /overwrite:/);
   const downloads = source.split("uses: actions/download-artifact@v8\n").slice(1).map((item) => item.split("\n      - ")[0]);

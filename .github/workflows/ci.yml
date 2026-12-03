@@ -63,12 +63,23 @@ jobs:
         run: node --test scripts/ci/shared/native-scope.test.mjs
       - name: Verify the pinned client acceptance manifest
         run: node --test scripts/ci/shared/client-acceptance.test.mjs
-      - name: Verify native result classification
-        run: node --test scripts/ci/shared/client-result.test.mjs
+      - name: Verify unified results and execution attempts
+        run: node --test scripts/ci/shared/acceptance-result.test.mjs scripts/ci/shared/acceptance-job-attempts.test.mjs
       - name: Verify the client acceptance refresh
         run: node --test scripts/ci/shared/client-acceptance-refresh.test.mjs
-      - name: Verify the native auto recheck decision
-        run: node --test scripts/ci/shared/native-auto-recheck.test.mjs
+      - name: Verify L2 and compatibility radar contracts
+        run: node --test scripts/ci/shared/l2-workflow.test.mjs scripts/ci/shared/compat-radar-workflow.test.mjs scripts/ci/shared/compat-radar-issues.test.mjs
+      - name: Verify desktop acceptance gates and workflow retirement
+        shell: bash
+        run: |
+          test_root="$(mktemp -d)"
+          trap 'rm -rf "$test_root"' EXIT
+          mkdir -p "$test_root/user" "$test_root/tmp"
+          yaml_module="$(node -p "require.resolve('./scripts/ci/node_modules/yaml')")"
+          env -i PATH="$PATH" HOME="$test_root/user" \
+            MEMORAX_CODE_HOME="$test_root/state" TMPDIR="$test_root/tmp" \
+            GITHUB_ACTIONS="$GITHUB_ACTIONS" WORKBUDDY_YAML_MODULE="$yaml_module" \
+            node --test scripts/ci/shared/desktop-acceptance.test.mjs
       - name: Run the existing regression suite and architecture lint gates
         shell: bash
         run: |

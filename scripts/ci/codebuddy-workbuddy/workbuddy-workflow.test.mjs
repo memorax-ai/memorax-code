@@ -121,7 +121,6 @@ test("WorkBuddy consumes the shared candidate package and keeps one aggregate re
   for (const [event, mode, expected] of [
     ["pull_request", undefined, "WorkBuddy functional result"],
     ["push", undefined, "WorkBuddy functional result (main push)"],
-    ["schedule", undefined, "WorkBuddy functional result (compatibility monitor)"],
     ["workflow_dispatch", "release-acceptance", "WorkBuddy functional result (release-acceptance)"],
     ["workflow_dispatch", "workbuddy-download-diagnostic", "WorkBuddy functional result (workbuddy-download-diagnostic)"],
   ]) {
@@ -132,14 +131,14 @@ test("WorkBuddy consumes the shared candidate package and keeps one aggregate re
   assert.match(result, /^    needs: \[scope, package, workbuddy-releases, workbuddy-native\]$/m);
   assert.match(result, /PACKAGE_RESULT: \$\{\{ needs\.package\.result \}\}/);
   assert.match(result, /RELEASES_RESULT: \$\{\{ needs\.workbuddy-releases\.result \}\}/);
-  assert.match(result, /WORKBUDDY_RESULT: \$\{\{ needs\.workbuddy-native\.result \}\}/);
+  assert.match(result, /MATRIX_RESULT: \$\{\{ needs\.workbuddy-native\.result \}\}/);
   assert.match(result, /WORKBUDDY_COVERAGE: \$\{\{ needs\.workbuddy-releases\.outputs\.coverage \}\}/);
   for (const id of ["workbuddy-releases", "workbuddy-result"]) {
     assert.doesNotMatch(job(id), /continue-on-error:/);
   }
 });
 
-test("blocking WorkBuddy cells never tolerate a deferred failure", () => {
+test("blocking WorkBuddy cells never tolerate a failure", () => {
   assert.doesNotMatch(job("workbuddy-native"), /^ *continue-on-error:/m);
   assert.doesNotMatch(source.split("\njobs:\n")[0], /^  schedule:/m);
 });
@@ -323,48 +322,6 @@ for (const scenario of ["baseline", "latest", "baseline runtime mismatch", "prod
   });
 }
 
-test("WorkBuddy aggregate reports actual coverage and rejects unsuccessful dependencies or missing coverage", { skip: process.platform === "win32" }, async () => {
-  const step = job("workbuddy-result").split("      - name: Require the package, release resolution and every WorkBuddy cell to pass\n");
-  assert.equal(step.length, 2);
-  const body = step[1].split("\n      - ")[0].match(/^        run: \|\n([\s\S]*)$/m)?.[1];
-  assert.ok(body);
-  const script = body.split("\n").map((line) => line.slice(10)).join("\n");
-  const root = await mkdtemp(join(tmpdir(), "workbuddy-workflow-"));
-  const summaryPath = join(root, "summary.md");
-  try {
-    const results = ["success", "failure", "cancelled", "skipped"];
-    // The release resolution is varied only with the other dependencies passing; skipped native cells cover its usual effect.
-    const combinations = [...results.flatMap((packageResult) => results.map((nativeResult) => [packageResult, "success", nativeResult])),
-      ...results.slice(1).map((releasesResult) => ["success", releasesResult, "success"])];
-    for (const [packageResult, releasesResult, nativeResult] of combinations) {
-      for (const coverage of ["All official latest releases resolved.",
-        "Coverage degraded: Windows latest 5.7.6.40409493 not tested (winget manifest missing); selected 5.6.2.39298511.", ""]) {
-        await writeFile(summaryPath, "");
-        // Outside the compatibility monitor the cell classification keeps the matrix result.
-        const result = spawnSync("/bin/bash", ["-e", "-o", "pipefail", "-c", script], {
-          cwd: fileURLToPath(new URL("../../../", import.meta.url)), encoding: "utf8", timeout: 5_000,
-          env: { PATH: `${dirname(process.execPath)}:/usr/bin:/bin`, HOME: root, RUNNER_TEMP: root, GITHUB_STEP_SUMMARY: summaryPath,
-            GITHUB_EVENT_NAME: "pull_request", GITHUB_RUN_ID: "1", GITHUB_RUN_ATTEMPT: "1",
-            NEEDS_JSON: JSON.stringify({ package: { result: packageResult }, "workbuddy-releases": { result: releasesResult },
-              "workbuddy-native": { result: nativeResult } }),
-            PACKAGE_RESULT: packageResult, RELEASES_RESULT: releasesResult, WORKBUDDY_RESULT: nativeResult, WORKBUDDY_COVERAGE: coverage },
-        });
-        assert.ifError(result.error);
-        const passes = [packageResult, releasesResult, nativeResult].every((item) => item === "success") && coverage;
-        assert.equal(result.status, passes ? 0 : 1,
-          `package=${packageResult}, releases=${releasesResult}, native=${nativeResult}, coverage=${coverage}: ${result.stderr}`);
-        const summary = await readFile(summaryPath, "utf8");
-        assert.ok(summary.includes(coverage || "Coverage unavailable."));
-        assert.ok(summary.includes(`Package: **${packageResult}**`));
-        assert.ok(summary.includes(`WorkBuddy releases: **${releasesResult}**`));
-        assert.ok(summary.includes(`WorkBuddy matrix: **${nativeResult}**`));
-        assert.doesNotMatch(summary, /Verified baseline\/latest/);
-      }
-    }
-  } finally {
-    await rm(root, { recursive: true, force: true });
-  }
-});
 
 
 test("native WorkBuddy contracts also load the locked YAML parser", () => {

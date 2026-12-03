@@ -1,11 +1,16 @@
 # Native CI Failure Register
 
-This register lists the failure signatures of the
-[native client functional workflow](../.github/workflows/macos-codex-install.yml):
-where each first appeared, where the same signature recurred, how it was
-rechecked, and its status. The rules for maintaining it are in the contributor
-guide's [Native CI Failure Register](../CONTRIBUTING.md#native-ci-failure-register)
-section.
+## Historical archive — no longer maintained
+
+The manual failure register, `registered-signatures.json`, `deferred` state
+machine, ten-run closing counter, and automatic `workflow_run` recheck workflow
+were retired with layered acceptance (L0–L3). Current acceptance uses unified
+JSON result gates, bounded step-local download retries with warnings and summary
+entries, sanitized first-failure evidence artifacts, and deduplicated `compat`
+Issues. See [current retry and emergency rules](../../CONTRIBUTING.md#native-ci-retries-and-platform-emergencies).
+
+The entries and column definitions below preserve the historical observations
+and rules. Their statuses and closing counters are not current release gates.
 
 Entries name runs, attempts, jobs, and artifacts only. Logs, reports, and input
 records stay in the run's job logs and artifacts; local paths, credentials,
@@ -40,7 +45,7 @@ listed.
   sightings, and restarts the closing-rule count like any other sighting.
 - **Rechecks**: job-level rechecks of the failure and their results. A recheck
   requested by the
-  [native auto recheck](../.github/workflows/native-auto-recheck.yml) workflow
+  retired native auto recheck workflow
   is marked automatic; the sighting that caused it is added to Later sightings
   from the run's `auto-recheck-decision-<run>-attempt1` artifact at the next
   update of this register, together with the recheck's result.
@@ -51,7 +56,7 @@ listed.
   - `mitigated #PR`: the pull request changed the harness or the product for
     this signature;
   - `deferred <version>`: the client version is held back in the `deferred`
-    list of the [client acceptance manifest](../scripts/ci/shared/client-acceptance.json);
+    list of the [client acceptance manifest](../../scripts/ci/shared/client-acceptance.json);
   - `closed: not seen since <date> over 10 runs`: closed under the closing
     rule below, where `<date>` is the date of the last sighting.
 
