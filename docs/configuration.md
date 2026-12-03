@@ -846,7 +846,7 @@ api_key = "your-api-key"
 | `endpoint` | `MEMORAX_CODE_MEMORAX_ENDPOINT` | `https://platform.memoraxai.com` |
 | `user_id` | `MEMORAX_CODE_MEMORAX_USER_ID` | required username |
 | `api_key` | `MEMORAX_CODE_MEMORAX_API_KEY` | required; setup writes it |
-| `timeout_ms` | `MEMORAX_CODE_MEMORAX_TIMEOUT_MS` | `5000` ms |
+| `timeout_ms` | `MEMORAX_CODE_MEMORAX_TIMEOUT_MS` | `5000` ms for Search; `30000` ms for Add when unset (override Add separately with `MEMORAX_CODE_MEMORAX_ADD_TIMEOUT_MS`) |
 
 The environment override takes precedence over the saved endpoint, followed by
 the packaged default. After selecting that value, MemoraX Code maps the legacy
@@ -1106,6 +1106,18 @@ The 12000 ceiling matches the server's default `MEMORY.INPUT_MAX_LENGTH`. Set
 `max_message_chars` lower if your server uses a lower limit. Only explicit code
 uses code chunks and their existing retry behavior. Automatic writeback always
 uses default mode, independently of explicit Add's configured mode.
+
+For **Codex** and **Claude Code**, enabled automatic writeback on `auto` and
+`code` routes also attaches a bounded, redacted `coding_context` payload (up to
+2 MiB compact UTF-8 JSON) to the same Add request, carrying completed-turn text
+and tool calls/outputs without reasoning/thinking blocks. There is no separate
+collection toggle: disabling automatic writeback disables `coding_context`
+attachment as well. Under `auto`, attachments never split a QA batch into extra
+Add requests (turns that exceed the remaining 2 MiB budget omit their
+attachment while keeping QA intact), and allowlisted attachment-specific HTTP
+413/422 rejections degrade once to a QA-only retry. The other supported clients
+(CodeBuddy CLI, WorkBuddy, DeepSeek Harness, OpenCode, Trae, Cursor, Qoder, and
+Antigravity) currently perform QA-only automatic writeback.
 
 `memorax-cli add --messages-file /path/to/messages.json --type semantic
 --reason 'User requested storing the report.'` reads an explicit JSON array of

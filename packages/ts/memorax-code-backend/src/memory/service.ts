@@ -1,5 +1,8 @@
 import { createAutomaticMemoryWritebackRuntime } from "./automatic-writeback.js";
 import { recordWritebackRejection } from "./background-diagnostics.js";
+import type { CodingSessionTurnReader } from "../coding-sessions/contracts.js";
+import { readCodexArchiveSource } from "../clients/codex/rollout-turn.js";
+import { readClaudeArchiveSource } from "../clients/claude/transcript-turn.js";
 import {
   createCodexMemoryHookRuntime,
   type CodexMemoryHookRuntimeOptions,
@@ -69,10 +72,20 @@ export function createMemoryService(options: MemoryServiceOptions = {}): MemoryS
     diagnosticLogger: options.diagnosticLogger,
     env: options.env,
   });
+  const readCodingSessionTurn: CodingSessionTurnReader = async (ref) => {
+    switch (ref.client) {
+      case "codex":
+        return await readCodexArchiveSource(ref);
+      case "claude-code":
+        return await readClaudeArchiveSource(ref);
+    }
+    return undefined;
+  };
   const automaticWriteback = createAutomaticMemoryWritebackRuntime({
     memoraxCodeHome: options.memoraxCodeHome,
     diagnosticLogger: options.diagnosticLogger,
     queueQuotaNotice: pendingQuotaNotice.queue,
+    readCodingSessionTurn,
   });
   const repositoryMemorySession = createRepositoryMemorySessionRuntime({
     onScopeUpgrade: automaticWriteback.discardForScopeUpgrade,
@@ -88,6 +101,7 @@ export function createMemoryService(options: MemoryServiceOptions = {}): MemoryS
   });
   const codexHook = createCodexMemoryHookRuntime({
     ...options,
+    captureCodingTurns: true,
     searchGuidance,
     pendingQuotaNotice,
     repositoryMemorySession,
@@ -95,6 +109,7 @@ export function createMemoryService(options: MemoryServiceOptions = {}): MemoryS
   });
   const claudeHook = createClaudeMemoryHookRuntime({
     ...options,
+    captureCodingTurns: true,
     searchGuidance,
     pendingQuotaNotice,
     repositoryMemorySession,

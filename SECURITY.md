@@ -262,6 +262,23 @@ or explicitly labelled local observation times. An aligned source-label array
 in Add metadata distinguishes them; it contains no transcript paths or trace
 identifiers. See [timestamp semantics](docs/configuration.md#automatic-writeback-timestamps).
 
+For **Codex** and **Claude Code**, enabled automatic writeback on `auto` and
+`code` routes also attaches a bounded, redacted `coding_context` payload (at
+most 2 MiB compact UTF-8 JSON) to the same `POST /v1/memories/add` request. The
+attachment contains selected completed-turn text and tool calls/outputs in
+native order, and excludes reasoning/thinking blocks, raw transcript paths, and
+trace provenance. Before upload, it applies the shared automatic-writeback
+credential detector, replaces the current user's home directory prefix with
+`[REDACTED:LOCAL_PATH]`, replaces binary payloads (`input_file.file_data`,
+`input_image`, `Buffer`, and inline binary Data URIs) with
+`[BINARY_CONTENT_OMITTED]`, and normalizes lone UTF-16 surrogates. Non-home
+local paths and unrecognized formats may remain. `coding_context` is stripped
+before local observability/trace recording, and disabling automatic writeback
+also disables `coding_context` attachment. All other supported clients
+(CodeBuddy CLI, WorkBuddy, DeepSeek Harness, OpenCode, Trae, Cursor, Qoder, and
+Antigravity) currently send QA-only automatic writeback without
+`coding_context`.
+
 Automatic writeback bounds and redacts each selected message before hashing,
 buffering, chunking, observability, or network dispatch. For auto, work, and
 dialogue, the local detector may inspect text beyond the cutoff to identify a

@@ -358,9 +358,12 @@ and retained traces containing it as sensitive.
 Active memory operations send their query or selected content to MemoraX.
 Automatic writeback sends selected user instructions and the matching final
 Agent response from trusted workspace turns after removing the final-answer
-memory-impact disclosure, then extracts and stores reusable memory. It
-does not upload the complete retained client trace artifact or local trace
-path.
+memory-impact disclosure, then extracts and stores reusable memory. For Codex
+and Claude Code, enabled automatic writeback also attaches redacted turn text
+and tool call/output summaries (`coding_context`, up to 2 MiB, excluding
+reasoning blocks) to the same Add request; other supported clients currently
+send QA-only writeback. Automatic writeback does not upload the complete
+retained client trace artifact or local trace path.
 
 QA writeback preserves available native timestamps and labels observation-time
 fallbacks; see [message timestamps](docs/configuration.md#automatic-writeback-timestamps).

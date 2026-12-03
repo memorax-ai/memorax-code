@@ -1050,3 +1050,123 @@ test("MemoraX adapter preserves supported empty Search and asynchronous Add ackn
     }
   }
 });
+
+test("MemoraX adapter validates codingContext on auto/code routes, redacts observedAddPayload, and enforces Python 2 MiB size", async () => {
+  const scope = testRepositoryScope();
+  const baseEnv = {
+    MEMORAX_CODE_MEMORAX_ENDPOINT: "http://memorax.test",
+    MEMORAX_CODE_MEMORAX_API_KEY: "test-key",
+    MEMORAX_CODE_MEMORAX_USER_ID: "user-1",
+    MEMORAX_CODE_MEMORY_WRITEBACK_ENABLED: "true",
+  };
+  const validAttachment = {
+    schema_version: 1,
+    redaction_version: 1,
+    batch_id: "b".repeat(64),
+    client: "codex",
+    session_id: "sess-adapter",
+    repository_slug: scope.repositorySlug,
+    turns: [{ turn_id: "t-1", turn_index: 1, closed_at: "2026-12-03T06:00:00.000Z", item_count: 2 }],
+    items: [
+      { type: "message", role: "user", content: [{ type: "input_text", text: "Hello" }] },
+      { type: "message", role: "assistant", phase: "final_answer", content: [{ type: "output_text", text: "Hi" }] },
+    ],
+  };
+
+  // Auto route succeeds and observedAddPayload strips coding_context while keeping media redaction.
+  const observed = [];
+  const sent = [];
+  const okRes = await invokeMemoraxMemoryProvider(
+    { sessionId: "sess-adapter", prompt: "Hello" },
+    {
+      operation: "writeback",
+      context: {
+        idempotencyKey: "k-auto",
+        contentType: "auto",
+        mode: "default",
+        messages: [
+          {
+            role: "user",
+            content: [
+              { type: "text", text: "Check image" },
+              { type: "input_image", image_url: "data:image/png;base64,SECRETBASE64DATA" },
+            ],
+          },
+          { role: "assistant", content: "Checked" },
+        ],
+      },
+    },
+    {
+      env: baseEnv,
+      repositoryScope: scope,
+      observabilitySource: "codex_hook_writeback",
+      observability: { recordEvent: (ev) => observed.push(ev) },
+      codingContext: validAttachment,
+      fetchImpl: async (_url, init) => {
+        sent.push(JSON.parse(String(init.body)));
+        return new Response(JSON.stringify({ success: true, data: { task_id: "t-1", status: "accepted" } }));
+      },
+    },
+  );
+  assert.equal(okRes.ok, true);
+  assert.equal(sent[0].coding_context.batch_id, validAttachment.batch_id);
+  assert.equal("coding_context" in observed[0].request.payload, false);
+  assert.doesNotMatch(JSON.stringify(observed[0].request.payload), /SECRETBASE64DATA/);
+
+  // Non-auto/code route (dialogue) rejects coding_context before HTTP.
+  const badRoute = await invokeMemoraxMemoryProvider(
+    { sessionId: "sess-adapter", prompt: "Hello" },
+    {
+      operation: "writeback",
+      context: {
+        idempotencyKey: "k-dialogue",
+        contentType: "dialogue",
+        mode: "default",
+        messages: [{ role: "user", content: "Hello" }, { role: "assistant", content: "Hi" }],
+      },
+    },
+    {
+      env: baseEnv,
+      repositoryScope: scope,
+      observabilitySource: "codex_hook_writeback",
+      codingContext: validAttachment,
+      fetchImpl: async () => { throw new Error("must not reach HTTP"); },
+    },
+  );
+  assert.equal(badRoute.ok, false);
+  assert.equal(badRoute.errorCode, "MEMORAX_CODING_SESSION_ATTACHMENT_NOT_ALLOWED");
+
+  // Python 2 MiB boundary: JS JSON.stringify < 2 MiB, Python canonical_json_bytes > 2 MiB due to 1e-7 -> 1e-07.
+  const manyFloats = Array.from({ length: 260_000 }, () => 1e-7);
+  const floatAttachment = {
+    ...validAttachment,
+    turns: [{ turn_id: "t-1", turn_index: 1, closed_at: "2026-12-03T06:00:00.000Z", item_count: 3 }],
+    items: [
+      ...validAttachment.items,
+      { type: "tool_search_call", arguments: { values: manyFloats, pad: "p".repeat(650_000) } },
+    ],
+  };
+  const jsSize = Buffer.byteLength(JSON.stringify(floatAttachment), "utf8");
+  assert.ok(jsSize < 2 * 1024 * 1024, `expected jsSize < 2 MiB, got ${jsSize}`);
+  const oversizedRes = await invokeMemoraxMemoryProvider(
+    { sessionId: "sess-adapter", prompt: "Hello" },
+    {
+      operation: "writeback",
+      context: {
+        idempotencyKey: "k-float",
+        contentType: "auto",
+        mode: "default",
+        messages: [{ role: "user", content: "Hello" }, { role: "assistant", content: "Hi" }],
+      },
+    },
+    {
+      env: baseEnv,
+      repositoryScope: scope,
+      observabilitySource: "codex_hook_writeback",
+      codingContext: floatAttachment,
+      fetchImpl: async () => { throw new Error("oversized Python payload must not reach HTTP"); },
+    },
+  );
+  assert.equal(oversizedRes.ok, false);
+  assert.equal(oversizedRes.errorCode, "MEMORAX_CODING_SESSION_BATCH_TOO_LARGE");
+});

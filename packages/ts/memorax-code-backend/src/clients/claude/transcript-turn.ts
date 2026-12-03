@@ -1,5 +1,14 @@
 import { readFile } from "node:fs/promises";
 import { parseNativeMessageTimestamp } from "../../shared/message-time.js";
+import {
+  codingEventText,
+  codingToolOutputText,
+  type CodingSessionNativeSource,
+  type CodingSessionSourceTurn,
+  type ResponseItem,
+} from "../../coding-sessions/coding-turn.js";
+import type { NativeCodingSessionTurnRef } from "../../coding-sessions/contracts.js";
+import { readNativeTranscriptSnapshot } from "../../shared/native-transcript-snapshot.js";
 import type { TraceTurnActivity, TraceTurnTokenUsage } from "../../trace/store.js";
 
 type JsonRecord = Record<string, unknown>;
@@ -29,6 +38,17 @@ export type ClaudeTranscriptTurnFailureReason =
 
 export type ClaudeTranscriptTurnResult =
   | { ok: true; turn: ClaudeTranscriptTurn }
+  | { ok: false; reason: ClaudeTranscriptTurnFailureReason; error?: string };
+
+export type ClaudeCodingSessionTurn = ClaudeTranscriptTurn & {
+  nativeUserUuid: string;
+  items: ResponseItem[];
+  closedAt?: string;
+  source?: CodingSessionNativeSource;
+};
+
+export type ClaudeCodingSessionTurnResult =
+  | { ok: true; turn: ClaudeCodingSessionTurn }
   | { ok: false; reason: ClaudeTranscriptTurnFailureReason; error?: string };
 
 export type ClaudeInterruptedTranscriptTurn = ClaudeTranscriptTurn & {
@@ -65,6 +85,93 @@ export async function readClaudeTranscriptTurn(input: {
   return claudeTranscriptTurnFromJsonLines(transcript, input);
 }
 
+export async function readClaudeWritebackTurn(input: {
+  transcriptPath: string;
+  sessionId: string;
+  promptId: string;
+  endBytes?: number;
+  captureCodingItems?: boolean;
+  onArchiveSkipped?: (reason: string) => void;
+}): Promise<ClaudeTranscriptTurnResult | ClaudeCodingSessionTurnResult> {
+  try {
+    const snapshot = await readNativeTranscriptSnapshot(input);
+    const result = resolveClaudeCompletedTurn(
+      snapshot.text,
+      { sessionId: input.sessionId, promptId: input.promptId },
+      input.captureCodingItems === true,
+      input.onArchiveSkipped,
+    );
+    return result.ok && "items" in result.turn
+      ? {
+        ok: true,
+        turn: {
+          ...result.turn,
+          source: { transcriptPath: input.transcriptPath, endBytes: snapshot.endBytes },
+        },
+      }
+      : result;
+  } catch (error) {
+    return {
+      ok: false,
+      reason: "transcript_unavailable",
+      error: error instanceof Error ? error.message : String(error),
+    };
+  }
+}
+
+export async function readClaudeCodingSessionTurn(input: {
+  transcriptPath: string;
+  sessionId: string;
+  promptId?: string;
+  nativeUserUuid?: string;
+  endBytes?: number;
+}): Promise<ClaudeCodingSessionTurnResult> {
+  try {
+    const snapshot = await readNativeTranscriptSnapshot(input);
+    const result = claudeCodingSessionTurnFromJsonLines(snapshot.text, input);
+    return result.ok
+      ? {
+        ok: true,
+        turn: {
+          ...result.turn,
+          source: { transcriptPath: input.transcriptPath, endBytes: snapshot.endBytes },
+        },
+      }
+      : result;
+  } catch (error) {
+    return {
+      ok: false,
+      reason: "transcript_unavailable",
+      error: error instanceof Error ? error.message : String(error),
+    };
+  }
+}
+
+export async function readClaudeArchiveSource(
+  ref: NativeCodingSessionTurnRef,
+): Promise<CodingSessionSourceTurn | undefined> {
+  if (ref.client !== "claude-code") return undefined;
+  const result = await readClaudeCodingSessionTurn({
+    ...ref.source,
+    sessionId: ref.sessionId,
+    nativeUserUuid: ref.turnId,
+  });
+  if (!result.ok || result.turn.nativeUserUuid !== ref.turnId || result.turn.sessionTurnIndex !== ref.turnIndex) {
+    return undefined;
+  }
+  return { ...ref, items: result.turn.items };
+}
+
+export function claudeCodingSessionTurnFromJsonLines(
+  transcript: string,
+  input: { sessionId: string; promptId?: string; nativeUserUuid?: string },
+): ClaudeCodingSessionTurnResult {
+  const result = resolveClaudeCompletedTurn(transcript, input, true);
+  if (!result.ok) return result;
+  if (!("items" in result.turn)) return { ok: false, reason: "turn_ambiguous" };
+  return { ok: true, turn: result.turn };
+}
+
 export async function readClaudeInterruptedTranscriptTurn(input: {
   transcriptPath: string;
   sessionId: string;
@@ -87,16 +194,35 @@ export function claudeTranscriptTurnFromJsonLines(
   transcript: string,
   input: { sessionId: string; promptId: string },
 ): ClaudeTranscriptTurnResult {
+  return resolveClaudeCompletedTurn(transcript, input, false);
+}
+
+function resolveClaudeCompletedTurn(
+  transcript: string,
+  input: { sessionId: string; promptId?: string; nativeUserUuid?: string },
+  captureCodingItems: boolean,
+  onArchiveSkipped?: (reason: string) => void,
+): ClaudeTranscriptTurnResult | ClaudeCodingSessionTurnResult {
   const requested = requestedTranscriptRecords(transcript, input.sessionId);
   if (!requested.ok) return requested;
   const records = requested.records;
 
+  const targetNativeUuid = input.nativeUserUuid ? stringValue(input.nativeUserUuid) : undefined;
+  const targetPromptId = input.promptId ? stringValue(input.promptId) : undefined;
+  if (!targetNativeUuid && !targetPromptId) return { ok: false, reason: "turn_not_found" };
+
   const promptRecords = records.filter((record) => (
-    promptIdFromRecord(record) === input.promptId && isInteractiveUserRecord(record)
+    isInteractiveUserRecord(record)
+    && (targetNativeUuid
+      ? stringValue(record.uuid) === targetNativeUuid
+      : promptIdFromRecord(record) === targetPromptId)
   ));
   if (promptRecords.length === 0) return { ok: false, reason: "turn_not_found" };
-  const sessionTurnIndex = interactivePromptIndex(records, input.promptId);
-  const recordsByUuid = indexRecordsByUuid(records);
+
+  const resolvedPromptId = targetPromptId ?? promptIdFromRecord(promptRecords[0]!);
+  if (!resolvedPromptId) return { ok: false, reason: "turn_not_found" };
+  const sessionTurnIndex = interactivePromptIndex(records, resolvedPromptId);
+  const { recordsByUuid, conflictingUuids } = indexRecordsByUuidChecked(records);
 
   const candidates: Array<{
     branch: ClaudePromptBranch;
@@ -115,7 +241,11 @@ export function claudeTranscriptTurnFromJsonLines(
       ambiguousBranch = true;
       continue;
     }
-    if (branch.promptId === input.promptId && branch.userPrompt) {
+    const promptRecord = branch.records[branch.records.length - 1];
+    const matchesTarget = targetNativeUuid
+      ? Boolean(promptRecord && stringValue(promptRecord.uuid) === targetNativeUuid)
+      : branch.promptId === targetPromptId;
+    if (matchesTarget && branch.userPrompt) {
       const usage = aggregateClaudeUsage(branch.assistantMessages);
       candidates.push({
         branch,
@@ -136,18 +266,50 @@ export function claudeTranscriptTurnFromJsonLines(
   }
   const candidate = terminalCandidates[0];
   if (candidate?.assistantReply && sessionTurnIndex !== undefined) {
+    const promptRecord = candidate.branch.records[candidate.branch.records.length - 1];
+    const terminalRecord = candidate.branch.records[0];
+    const nativeUserUuid = promptRecord ? stringValue(promptRecord.uuid) : undefined;
+    const baseTurn: ClaudeTranscriptTurn = {
+      sessionId: input.sessionId,
+      promptId: resolvedPromptId,
+      sessionTurnIndex,
+      userPrompt: candidate.userPrompt,
+      assistantReply: candidate.assistantReply,
+      ...(candidate.branch.userTimestamp === undefined ? {} : { userTimestamp: candidate.branch.userTimestamp }),
+      ...(candidate.assistantTimestamp === undefined ? {} : { assistantTimestamp: candidate.assistantTimestamp }),
+      activities: candidate.activities,
+      ...(candidate.usage ? { usage: candidate.usage } : {}),
+    };
+    if (!captureCodingItems) return { ok: true, turn: baseTurn };
+
+    // Fail closed for archive attachments only when the user record identity is
+    // missing, conflicting, or repeated under the same promptId.
+    const distinctPromptUuids = new Set(
+      promptRecords
+        .filter((record) => visibleUserPrompt(record))
+        .map((record) => stringValue(record.uuid))
+        .filter((uuid): uuid is string => Boolean(uuid)),
+    );
+    if (!nativeUserUuid
+      || conflictingUuids.has(nativeUserUuid)
+      || (!targetNativeUuid && distinctPromptUuids.size > 1)) {
+      onArchiveSkipped?.("ambiguous_user_identity");
+      return { ok: true, turn: baseTurn };
+    }
+    const items = completedClaudeResponseItems(candidate.branch, records, recordsByUuid, conflictingUuids);
+    if (!items.some((item) => item.type === "message" && item.role === "user")
+      || !items.some((item) => item.type === "message" && item.role === "assistant" && item.phase === "final_answer")) {
+      onArchiveSkipped?.("incomplete_archive_items");
+      return { ok: true, turn: baseTurn };
+    }
+    const closedAt = terminalRecord ? transcriptRecordTimestamp(terminalRecord) : undefined;
     return {
       ok: true,
       turn: {
-        sessionId: input.sessionId,
-        promptId: input.promptId,
-        sessionTurnIndex,
-        userPrompt: candidate.userPrompt,
-        assistantReply: candidate.assistantReply,
-        ...(candidate.branch.userTimestamp === undefined ? {} : { userTimestamp: candidate.branch.userTimestamp }),
-        ...(candidate.assistantTimestamp === undefined ? {} : { assistantTimestamp: candidate.assistantTimestamp }),
-        activities: candidate.activities,
-        ...(candidate.usage ? { usage: candidate.usage } : {}),
+        ...baseTurn,
+        nativeUserUuid,
+        items,
+        ...(closedAt ? { closedAt } : {}),
       },
     };
   }
@@ -251,6 +413,24 @@ function indexRecordsByUuid(records: JsonRecord[]): Map<string, JsonRecord> {
     if (uuid) indexed.set(uuid, record);
   }
   return indexed;
+}
+
+function indexRecordsByUuidChecked(records: JsonRecord[]): {
+  recordsByUuid: Map<string, JsonRecord>;
+  conflictingUuids: Set<string>;
+} {
+  const recordsByUuid = new Map<string, JsonRecord>();
+  const conflictingUuids = new Set<string>();
+  for (const record of records) {
+    const uuid = stringValue(record.uuid);
+    if (!uuid) continue;
+    const previous = recordsByUuid.get(uuid);
+    if (previous && JSON.stringify(previous) !== JSON.stringify(record)) {
+      conflictingUuids.add(uuid);
+    }
+    recordsByUuid.set(uuid, record);
+  }
+  return { recordsByUuid, conflictingUuids };
 }
 
 function requestedSessionRecords(
@@ -449,6 +629,175 @@ function interruptedAssistantReply(assistantMessages: JsonRecord[]): string {
     textSegments.push(text);
   }
   return textSegments.join("\n\n");
+}
+
+function isSystemPromptRecord(record: JsonRecord): boolean {
+  if (record.type !== "user") return false;
+  const origin = isRecord(record.origin) ? record.origin : undefined;
+  return stringValue(origin?.kind)?.toLowerCase() === "task-notification"
+    || stringValue(record.promptSource ?? record.prompt_source)?.toLowerCase() === "system";
+}
+
+function completedClaudeResponseItems(
+  branch: ClaudePromptBranch,
+  records: JsonRecord[],
+  recordsByUuid: Map<string, JsonRecord>,
+  conflictingUuids: Set<string>,
+): ResponseItem[] {
+  const items: ResponseItem[] = [];
+  const terminalRecord = branch.records[0];
+  const promptRecord = branch.records[branch.records.length - 1]!;
+  const startIndex = records.indexOf(promptRecord);
+  const endIndex = terminalRecord ? records.indexOf(terminalRecord) : -1;
+  if (startIndex < 0 || endIndex < startIndex) return [];
+  const turnRecords = records.slice(startIndex, endIndex + 1);
+  const toolResults = completedClaudeToolResults(branch, turnRecords, recordsByUuid, conflictingUuids);
+  const selectedRecords = new Set(branch.records);
+  for (const result of toolResults.values()) {
+    if (result) selectedRecords.add(result.record);
+  }
+  for (const record of records) {
+    if (!selectedRecords.has(record)) continue;
+    if (record === promptRecord) {
+      const blocks = archiveMessageTextBlocks(record);
+      if (blocks.length > 0) {
+        items.push({ type: "message", role: "user", content: blocks.map((text) => ({ type: "input_text", text })) });
+      }
+      continue;
+    }
+    if (visibleUserPrompt(record)) continue;
+    if (record.isSidechain === true || record.isMeta === true
+      || record.isCompactSummary === true || record.isVisibleInTranscriptOnly === true) continue;
+    const message = isRecord(record.message) ? record.message : undefined;
+    if (!message || !Array.isArray(message.content)) {
+      if (message?.role === "assistant" && typeof message.content === "string") {
+        const content = visibleMessageText(message.content);
+        if (content) {
+          items.push({
+            type: "message",
+            role: "assistant",
+            phase: record === terminalRecord ? "final_answer" : "commentary",
+            content: [{ type: "output_text", text: message.content }],
+          });
+        }
+      }
+      continue;
+    }
+    if (message.role === "assistant") {
+      let finalContent: { type: "output_text"; text: string }[] = [];
+      const flushFinalText = () => {
+        if (finalContent.length === 0) return;
+        items.push({ type: "message", role: "assistant", phase: "final_answer", content: finalContent });
+        finalContent = [];
+      };
+      for (const block of message.content) {
+        if (!isRecord(block)) continue;
+        if (block.type === "text" && typeof block.text === "string") {
+          if (record === terminalRecord) finalContent.push({ type: "output_text", text: block.text });
+          else if (nonBlankString(block.text)) {
+            items.push({
+              type: "message",
+              role: "assistant",
+              phase: "commentary",
+              content: [{ type: "output_text", text: block.text }],
+            });
+          }
+          continue;
+        }
+        if (block.type !== "tool_use") continue;
+        const callId = stringValue(block.id);
+        const tool = stringValue(block.name);
+        if (!callId || !tool) continue;
+        flushFinalText();
+        items.push({ type: "function_call", call_id: callId, name: tool, arguments: codingEventText(block.input) });
+      }
+      flushFinalText();
+      continue;
+    }
+    if (message.role !== "user") continue;
+    for (const block of message.content) {
+      if (!isRecord(block) || block.type !== "tool_result") continue;
+      const callId = stringValue(block.tool_use_id);
+      const result = callId ? toolResults.get(callId) : undefined;
+      if (!callId || !result || result.record !== record) continue;
+      items.push({ type: "function_call_output", call_id: callId, output: result.output });
+      toolResults.delete(callId);
+    }
+  }
+  return items;
+}
+
+function completedClaudeToolResults(
+  branch: ClaudePromptBranch,
+  records: JsonRecord[],
+  recordsByUuid: Map<string, JsonRecord>,
+  conflictingUuids: Set<string>,
+): Map<string, { record: JsonRecord; output: string } | undefined> {
+  const calls = new Map<string, JsonRecord | undefined>();
+  const selectedRecords = new Set(branch.records);
+  const positions = new Map(records.map((record, index) => [record, index]));
+  for (const record of branch.records) {
+    const message = assistantMessageFromRecord(record);
+    if (!Array.isArray(message?.content)) continue;
+    for (const block of message.content) {
+      if (!isRecord(block) || block.type !== "tool_use" || !stringValue(block.name)) continue;
+      const callId = stringValue(block.id);
+      if (callId) calls.set(callId, calls.has(callId) ? undefined : record);
+    }
+  }
+  const results = new Map<string, { record: JsonRecord; output: string } | undefined>();
+  for (const [position, record] of records.entries()) {
+    if (record.type !== "user" || visibleUserPrompt(record) || isSystemPromptRecord(record)
+      || record.isSidechain === true || record.isMeta === true
+      || record.isCompactSummary === true || record.isVisibleInTranscriptOnly === true) continue;
+    const message = isRecord(record.message) ? record.message : undefined;
+    if (message?.role !== "user" || !Array.isArray(message.content)) continue;
+    const parentUuid = stringValue(record.parentUuid) ?? stringValue(record.parent_uuid);
+    const parent = parentUuid ? recordsByUuid.get(parentUuid) : undefined;
+    if (!parent) continue;
+    const resultBranch = promptBranch(parent, recordsByUuid);
+    for (const block of message.content) {
+      if (!isRecord(block) || block.type !== "tool_result") continue;
+      const callId = stringValue(block.tool_use_id);
+      const call = callId ? calls.get(callId) : undefined;
+      if (!callId || !call || (!selectedRecords.has(record)
+        && (positions.get(call) ?? position) >= position)) continue;
+      const callIndex = resultBranch.records.indexOf(call);
+      if (resultBranch.ambiguous || callIndex < 0
+        || resultBranch.records[resultBranch.records.length - 1] !== branch.records[branch.records.length - 1]
+        || resultBranch.records.slice(0, callIndex).some((ancestor) => (
+          ancestor.isSidechain === true || ancestor.isMeta === true
+          || ancestor.isCompactSummary === true || ancestor.isVisibleInTranscriptOnly === true
+          || (ancestor.type === "assistant" && !selectedRecords.has(ancestor))
+        ))) continue;
+      const uuid = stringValue(record.uuid);
+      if (uuid && conflictingUuids.has(uuid)) {
+        results.set(callId, undefined);
+        continue;
+      }
+      const output = codingToolOutputText(typeof block.is_error === "boolean"
+        ? { content: block.content, is_error: block.is_error }
+        : block.content);
+      if (!results.has(callId)) results.set(callId, { record, output });
+      else {
+        const previous = results.get(callId);
+        if (previous?.output !== output) results.set(callId, undefined);
+        else if (selectedRecords.has(record) && !selectedRecords.has(previous.record)) {
+          results.set(callId, { record, output });
+        }
+      }
+    }
+  }
+  return results;
+}
+
+function archiveMessageTextBlocks(record: JsonRecord): string[] {
+  const message = isRecord(record.message) ? record.message : undefined;
+  const content = message?.content;
+  if (typeof content === "string") return [content];
+  return Array.isArray(content) ? content.flatMap((block) => (
+    isRecord(block) && block.type === "text" && typeof block.text === "string" ? [block.text] : []
+  )) : [];
 }
 
 function transcriptRecordTimestamp(record: JsonRecord): string | undefined {
