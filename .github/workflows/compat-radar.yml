@@ -84,7 +84,8 @@ jobs:
           INCLUDE_MACOS: ${{ inputs.include_macos || false }}
           INCLUDE_WEEKLY: ${{ inputs.include_weekly || github.event.schedule == '17 21 * * 0' }}
         run: |
-          export WORKBUDDY_YAML_MODULE="$(node -p "require.resolve('./scripts/ci/node_modules/yaml')")"
+          WORKBUDDY_YAML_MODULE="$(node -p "require.resolve('./scripts/ci/node_modules/yaml')")"
+          export WORKBUDDY_YAML_MODULE
           node scripts/ci/shared/compat-radar-plan.mjs resolve "$RUNNER_TEMP/radar-inputs"
       - uses: actions/upload-artifact@v7
         with:
@@ -136,7 +137,8 @@ jobs:
         run: |
           set -- dist/npm/tarballs/memorax-memorax-code-*.tgz
           [[ "$#" -eq 1 && -f "$1" && ! -L "$1" ]] || exit 1
-          export PACKAGE_SHA256="$(sha256sum "$1" | cut -d ' ' -f 1)"
+          PACKAGE_SHA256="$(sha256sum "$1" | cut -d ' ' -f 1)"
+          export PACKAGE_SHA256
           export PACKAGE_ARTIFACT_NAME="memorax-code-package-attempt$GITHUB_RUN_ATTEMPT"
           version="$(tar -xOf "$1" package/package.json | node -e 'let s="";process.stdin.on("data",c=>s+=c).on("end",()=>console.log(JSON.parse(s).version))')"
           printf 'sha256=%s\nversion=%s\nready=true\n' "$PACKAGE_SHA256" "$version" >> "$GITHUB_OUTPUT"
@@ -269,7 +271,6 @@ jobs:
       PLUGIN_SOURCE: ${{ inputs.plugin_source || 'main' }}
       CLIENT_INTEGRITY: ${{ matrix.integrity }}
       CLIENT_SHASUM: ${{ matrix.shasum }}
-      MEMORAX_CI_EVIDENCE_DIR: ${{ runner.temp }}/native-evidence/suites
     steps:
       - uses: actions/checkout@v7
         with:
@@ -288,6 +289,7 @@ jobs:
           TARGET: ${{ matrix.client }}
           CLIENT_VERSION: ${{ matrix.version }}
           REPO_MEMORY: ${{ matrix.repoMemoryIncluded }}
+          MEMORAX_CI_EVIDENCE_DIR: ${{ runner.temp }}/native-evidence/suites
         run: |
           args=()
           if [[ "$REPO_MEMORY" == true ]]; then args+=(--include-repo-memory); fi
@@ -323,7 +325,6 @@ jobs:
       PACKAGE_SHA256: ${{ needs.package.outputs.package-sha256 }}
       PACKAGE_ARTIFACT_NAME: ${{ needs.package.outputs.package-artifact-name }}
       PLUGIN_SOURCE: ${{ inputs.plugin_source || 'main' }}
-      MEMORAX_CI_EVIDENCE_DIR: ${{ runner.temp }}/native-evidence/suites
     steps:
       - uses: actions/checkout@v7
         with:
@@ -428,6 +429,8 @@ jobs:
         id: native-posix
         if: runner.os != 'Windows'
         shell: bash
+        env:
+          MEMORAX_CI_EVIDENCE_DIR: ${{ runner.temp }}/native-evidence/suites
         run: |
           node scripts/ci/codebuddy-workbuddy/workbuddy-e2e.mjs dist/npm/tarballs "$WORKBUDDY_BUNDLED_COMMAND" "$WORKBUDDY_RUNTIME_VERSION" --profile probe --include-repo-memory --report "$RUNNER_TEMP/native.json"
       - name: Verify shared Windows user PATH cleanup
@@ -441,6 +444,7 @@ jobs:
         env:
           TEMP: ${{ runner.temp }}
           TMP: ${{ runner.temp }}
+          MEMORAX_CI_EVIDENCE_DIR: ${{ runner.temp }}/native-evidence/suites
         run: |
           & node scripts/ci/codebuddy-workbuddy/workbuddy-e2e.mjs dist/npm/tarballs $env:WORKBUDDY_BUNDLED_COMMAND $env:WORKBUDDY_RUNTIME_VERSION --profile probe --include-repo-memory --report "$env:RUNNER_TEMP/native.json"
           if ($LASTEXITCODE -ne 0) { throw 'WorkBuddy native suites failed; isolated state retained.' }

@@ -544,7 +544,6 @@ jobs:
       PACKAGE_ARTIFACT_NAME: ${{ needs.package.outputs.package-artifact-name }}
       ACCEPTANCE_RUN_ID: ${{ github.run_id }}
       ACCEPTANCE_ATTEMPT: ${{ github.run_attempt }}
-      MEMORAX_CI_EVIDENCE_DIR: ${{ runner.temp }}/native-evidence/suites
     steps:
       - uses: actions/checkout@v7
         with:
@@ -739,6 +738,7 @@ jobs:
         env:
           TEMP: ${{ runner.temp }}
           TMP: ${{ runner.temp }}
+          MEMORAX_CI_EVIDENCE_DIR: ${{ runner.temp }}/native-evidence/suites
         run: |
           & node scripts/ci/codebuddy-workbuddy/workbuddy-e2e.mjs dist/npm/tarballs $env:WORKBUDDY_BUNDLED_COMMAND $env:WORKBUDDY_RUNTIME_VERSION --profile "${{ matrix.profile }}" --report "$env:RUNNER_TEMP/workbuddy-native-acceptance/result.json"
           if ($LASTEXITCODE -ne 0) { throw 'WorkBuddy native suites failed; isolated state retained.' }
@@ -1284,7 +1284,6 @@ jobs:
       PLUGIN_SOURCE: main
       CLIENT_INTEGRITY: ${{ matrix.integrity }}
       CLIENT_SHASUM: ${{ matrix.shasum }}
-      MEMORAX_CI_EVIDENCE_DIR: ${{ runner.temp }}/native-evidence/suites
     steps:
       - uses: actions/checkout@v7
         with:
@@ -1303,6 +1302,7 @@ jobs:
           TARGET: ${{ matrix.client }}
           CLIENT_VERSION: ${{ matrix.version }}
           REPO_MEMORY: ${{ matrix.repoMemoryIncluded }}
+          MEMORAX_CI_EVIDENCE_DIR: ${{ runner.temp }}/native-evidence/suites
         run: |
           args=()
           if [[ "$REPO_MEMORY" == true ]]; then args+=(--include-repo-memory); fi

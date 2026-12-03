@@ -146,7 +146,15 @@ test("WorkBuddy weekly runtime probes include the bundled worker and only Linux 
 
 test("blocking WorkBuddy preserves report provenance, first-failure evidence and CI cleanup warnings on both shells", () => {
   const job = native.jobs["workbuddy-native"], posix = job.steps.find((step) => step.id === "native-posix"), windows = job.steps.find((step) => step.id === "native-windows");
-  assert.equal(job.env.MEMORAX_CI_EVIDENCE_DIR, "${{ runner.temp }}/native-evidence/suites");
+  assert.equal(job.env.MEMORAX_CI_EVIDENCE_DIR, undefined);
+  assert.equal(windows.env.MEMORAX_CI_EVIDENCE_DIR, "${{ runner.temp }}/native-evidence/suites");
+  for (const [name, workflow] of [["macos-codex-install.yml", native], ["compat-radar.yml", radar]]) {
+    for (const [jobId, def] of Object.entries(workflow.jobs ?? {})) {
+      for (const [key, value] of Object.entries(def.env ?? {})) {
+        assert.doesNotMatch(String(value), /\$\{\{[^}]*\brunner\./, `${name}:${jobId}.env.${key} must not reference runner context at job level`);
+      }
+    }
+  }
   for (const key of ["ACCEPTANCE_LAYER", "ACCEPTANCE_OS", "ACCEPTANCE_CHANNEL", "CANDIDATE_SHA", "PACKAGE_SHA256", "PACKAGE_ARTIFACT_NAME", "ACCEPTANCE_RUN_ID", "ACCEPTANCE_ATTEMPT", "GITHUB_ACTIONS", "GITHUB_STEP_SUMMARY"]) {
     assert.ok(posix.run.includes(`${key}="$${key}"`), key);
   }
