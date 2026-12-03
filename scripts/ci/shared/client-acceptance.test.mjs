@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { CHANNELS, MANIFEST, deduplicateMatrix, npmMatrix, macosSerialPlan, pinNodeVersions, readAcceptance, readNodeVersions, runCli, validateAcceptance, validateNodeVersions, verifyNpm } from "./client-acceptance.mjs";
+import { CHANNELS, MANIFEST, deduplicateMatrix, npmMatrix, macosSerialPlan, pinNodeVersions, readAcceptance, readNodeVersions, runCli, validateAcceptance, validateNodeVersions, validateProvenance, verifyNpm } from "./client-acceptance.mjs";
 
 const SCRIPT = fileURLToPath(new URL("./client-acceptance.mjs", import.meta.url));
 const ROOT = new URL("../../../", import.meta.url);
@@ -139,29 +139,25 @@ test("a missing, extra or malformed Node pin fails before any lookup, and so doe
 
 test("a missing client, channel or record, an unreadable manifest and an invalid entry all fail", async (t) => {
   const root = await temporary(t);
-  const run = Object.keys(manifest.runs).at(-1);
   const cases = [
     ["codex", "{", "CLIENT_ACCEPTANCE_UNREADABLE"],
-    ["codex", (m) => { m.schemaVersion = 2; }, "CLIENT_ACCEPTANCE_INVALID"],
+    ["codex", (m) => { m.schemaVersion = 1; }, "CLIENT_ACCEPTANCE_INVALID"],
     ["codex", (m) => { delete m.clients.codex; }, "CLIENT_ACCEPTANCE_CLIENT_MISSING"],
     ["toString", () => {}, "CLIENT_ACCEPTANCE_CLIENT_MISSING"],
     ["codex", (m) => { delete m.clients.codex.accepted; }, "CLIENT_ACCEPTANCE_CHANNEL_MISSING"],
     ["cursor", (m) => { m.clients.cursor.baseline = null; }, "CLIENT_ACCEPTANCE_CHANNEL_MISSING"],
     ["workbuddy", (m) => { m.clients.workbuddy.accepted.platforms = {}; }, "CLIENT_ACCEPTANCE_CHANNEL_MISSING"],
     ...[...NPM, "cursor", "workbuddy"].map((client) => [client, (m) => { m.clients[client].unknown = {}; }, "CLIENT_ACCEPTANCE_INVALID"]),
-    // Each pinned version cites a recorded run that passed it.
+    ...["runs", "gaps"].map((key) => ["codex", (m) => { m[key] = {}; }, "CLIENT_ACCEPTANCE_INVALID"]),
+    ["codex", (m) => { m.clients.codex.deferred = []; }, "CLIENT_ACCEPTANCE_INVALID"],
     ["codex", (m) => { m.clients.codex.accepted.acceptance = []; }, "CLIENT_ACCEPTANCE_INVALID"],
-    ["codex", (m) => { m.clients.codex.accepted.acceptance = [{ run, result: "failed", failed: ["windows-2025, Node 24"] }]; },
-      "CLIENT_ACCEPTANCE_INVALID"],
-    ["codex", (m) => { m.clients.codex.accepted.acceptance[0].run = "1/1"; }, "CLIENT_ACCEPTANCE_INVALID"],
-    ["codex", (m) => { m.clients.codex.accepted.acceptance[0].failed = ["ubuntu-24.04, Node 24"]; }, "CLIENT_ACCEPTANCE_INVALID"],
-    ["cursor", (m) => { m.clients.cursor.accepted.acceptance[0].run = "1/1"; }, "CLIENT_ACCEPTANCE_INVALID"],
-    ["workbuddy", (m) => { m.clients.workbuddy.accepted.platforms["darwin-arm64"].acceptance = []; }, "CLIENT_ACCEPTANCE_INVALID"],
-    ["workbuddy", (m) => { m.clients.workbuddy.deferred = [{ ...m.clients.workbuddy.deferred[0], runs: ["1/1"] }]; },
-      "CLIENT_ACCEPTANCE_INVALID"],
-    ["codex", (m) => { m.runs[run].head = "main"; }, "CLIENT_ACCEPTANCE_INVALID"],
-    ["codex", (m) => { m.runs.latest = m.runs[run]; }, "CLIENT_ACCEPTANCE_INVALID"],
-    ["codex", (m) => { m.gaps = ["line\nbreak"]; }, "CLIENT_ACCEPTANCE_INVALID"],
+    ...["codex", "cursor", "workbuddy"].flatMap((client) => [
+      undefined, {}, { candidateSha: "main" }, { candidateSha: ["a".repeat(40)] }, { candidateSha: "a".repeat(40) + "\n" }, { platforms: [] }, { platforms: ["ubuntu-24.04", "ubuntu-24.04"] },
+      { platforms: ["unverified"] }, { reportSource: "" }, { reportSource: "run:1/1\nprivate" }, { reportSource: "https://user:secret@example.invalid" }, { unknown: true },
+    ].map((patch) => [client, (m) => {
+      const entry = client === "workbuddy" ? m.clients[client].accepted.platforms["darwin-arm64"] : m.clients[client].accepted;
+      entry.provenance = patch === undefined ? undefined : Object.keys(patch).length ? { ...entry.provenance, ...patch } : {};
+    }, "CLIENT_ACCEPTANCE_INVALID"])),
     // npm entries name the exact package, registry, version and integrity.
     ["codex", (m) => { m.clients.codex.accepted.tag = "latest"; }, "CLIENT_ACCEPTANCE_INVALID"],
     ["codex", (m) => { m.clients.codex.package = "@openai/codex-fork"; }, "CLIENT_ACCEPTANCE_INVALID"],
@@ -244,4 +240,46 @@ test("non-macOS matrices and the ordered serial plan partition every CLI accepte
   assert.deepEqual(macosSerialPlan({ selectedClients: ["codebuddy", "codex"] }).map((row) => row.client), ["codex", "codebuddy"]);
   assert.throws(() => macosSerialPlan({ selectedClients: ["cursor"] }));
   assert.throws(() => npmMatrix("codex", readAcceptance("codex"), manifest.node, { osScope: "unknown" }));
+});
+
+test("Schema v2 enforces embedded provenance without the historical ledger or desktop Cursor pins, and accepts future promotions", async (t) => {
+  assert.equal(manifest.schemaVersion, 2);
+  assert.deepEqual(Object.keys(manifest).sort(), ["clients", "node", "schemaVersion"]);
+  for (const client of NPM) {
+    for (const channel of CHANNELS) {
+      const provenance = validateProvenance(manifest.clients[client][channel].provenance);
+      assert.deepEqual(provenance.platforms, PLATFORMS, `${client}.${channel}`);
+    }
+  }
+  for (const channel of CHANNELS) {
+    assert.deepEqual(Object.keys(manifest.clients.cursor[channel].platforms), ["linux-x64"]);
+    assert.deepEqual(validateProvenance(manifest.clients.cursor[channel].provenance).platforms, ["ubuntu-24.04"]);
+    for (const [platform, os] of [["linux-x64-deb", "ubuntu-24.04"], ["darwin-arm64", "macos-15"], ["win32-x64-user", "windows-2025"]]) {
+      assert.deepEqual(validateProvenance(manifest.clients.workbuddy[channel].platforms[platform].provenance).platforms, [os]);
+    }
+  }
+  assert.doesNotMatch(JSON.stringify(manifest), /"(?:runs|gaps|deferred|acceptance)":/);
+  // Future promotions update version, integrity, shasum and provenance without breaking Schema v2 contracts.
+  const root = await temporary(t);
+  const promoted = structuredClone(manifest);
+  promoted.clients.codex.accepted = {
+    version: "99.0.0",
+    integrity: `sha512-${"A".repeat(86)}==`,
+    shasum: "c".repeat(40),
+    provenance: { candidateSha: "d".repeat(40), platforms: PLATFORMS, reportSource: "run:9876543210/1" },
+  };
+  const file = join(root, "promoted.json");
+  await writeFile(file, JSON.stringify(promoted));
+  const accepted = readAcceptance("codex", file).accepted;
+  assert.equal(accepted.version, "99.0.0");
+  assert.deepEqual(validateProvenance(accepted.provenance).platforms, PLATFORMS);
+});
+
+test("Node-only consumers reject retired manifest schema and ledger fields", async (t) => {
+  const root = await temporary(t);
+  for (const patch of [{ schemaVersion: 1 }, { runs: {} }, { gaps: [] }]) {
+    const file = join(root, "manifest.json");
+    await writeFile(file, JSON.stringify({ ...manifest, ...patch }));
+    assert.throws(() => readNodeVersions(file), { code: "CLIENT_ACCEPTANCE_INVALID" });
+  }
 });

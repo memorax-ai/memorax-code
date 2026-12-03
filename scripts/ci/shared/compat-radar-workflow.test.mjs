@@ -151,8 +151,8 @@ test("blocking WorkBuddy preserves report provenance, first-failure evidence and
     assert.ok(posix.run.includes(`${key}="$${key}"`), key);
   }
   assert.ok(posix.run.includes('MEMORAX_CI_EVIDENCE_DIR="$RUNNER_TEMP/native-evidence/suites"'));
-  assert.ok(posix.run.includes('--report "$RUNNER_TEMP/workbuddy-acceptance/result.json"'));
-  assert.ok(windows.run.includes('--report "$env:RUNNER_TEMP/workbuddy-acceptance/result.json"'));
+  assert.ok(posix.run.includes('--report "$RUNNER_TEMP/workbuddy-native-acceptance/result.json"'));
+  assert.ok(windows.run.includes('--report "$env:RUNNER_TEMP/workbuddy-native-acceptance/result.json"'));
   for (const prefix of ["workbuddy-acceptance-", "native-evidence-workbuddy-"]) {
     const step = job.steps.find((step) => step.with?.name?.startsWith(prefix));
     assert.equal(step.if, "always()"); assert.match(step.with.name, /attempt\$\{\{ github.run_attempt \}\}/);

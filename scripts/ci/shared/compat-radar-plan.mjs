@@ -3,6 +3,7 @@ import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { validateReport } from "./acceptance-result.mjs";
+import { normalizeWorkbuddyReport } from "../codebuddy-workbuddy/workbuddy-acceptance.mjs";
 import { NPM_CLIENTS } from "./ci-evidence.mjs";
 import { readNodeVersions } from "./client-acceptance.mjs";
 import { retryDownload } from "./download-retry.mjs";
@@ -50,16 +51,6 @@ export function radarExpected(inventory, source) {
   if (inventory.cursor) units.push({ layer: "L3", target: "cursor", os: "ubuntu-24.04", node: readNodeVersions()["24"],
     channel: "latest", profile: "full", expectedVersion: inventory.cursor.latest["linux-x64"].version });
   return { schemaVersion: 1, ...source, clients: inventory.clients, units };
-}
-export function normalizeWorkbuddyReport(report, bundle, release) {
-  validateReport(report);
-  const actual = String(bundle.sha256).toLowerCase(), reference = String(release.sha256).toLowerCase();
-  const status = actual === reference ? "match" : release.platform === "linux-x64-deb" ? "warning" : "mismatch";
-  if (!/^[a-f0-9]{64}$/.test(actual) || !/^[a-f0-9]{64}$/.test(reference) || status === "mismatch"
-    || bundle.desktopVersion !== release.desktopVersion || report.expectedVersion !== bundle.runtimeVersion
-    || (report.status === "passed" && report.actualVersion !== bundle.runtimeVersion)) throw new Error("WORKBUDDY_REPORT_PROVENANCE_MISMATCH");
-  // The adjacent WorkBuddy version report retains both actual and reference SHA-256.
-  return validateReport({ ...report, expectedVersion: release.desktopVersion, actualVersion: report.actualVersion ? release.desktopVersion : null });
 }
 
 export async function downloadPublished(directory) {

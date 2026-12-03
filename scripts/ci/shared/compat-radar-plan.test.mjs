@@ -1,6 +1,7 @@
+import { normalizeWorkbuddyReport } from "../codebuddy-workbuddy/workbuddy-acceptance.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
-import { resolveRadar, radarExpected, normalizeWorkbuddyReport } from "./compat-radar-plan.mjs";
+import { resolveRadar, radarExpected } from "./compat-radar-plan.mjs";
 import { NPM_CLIENTS } from "./ci-evidence.mjs";
 import { readNodeVersions } from "./client-acceptance.mjs";
 import { retryDownload } from "./download-retry.mjs";

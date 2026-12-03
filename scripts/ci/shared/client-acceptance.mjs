@@ -1,7 +1,7 @@
 // Pinned client acceptance inputs for pull requests. client-acceptance.json records each native client's baseline and its
-// most recently accepted version: per platform the download source, the SHA-256 or npm integrity, and the runs that
-// accepted them. A pull request installs exactly these inputs; the compatibility monitor and release acceptance keep
-// resolving official latest releases, and an accepted version changes only through a reviewed update of the manifest.
+// most recently accepted version: download source, SHA-256 or npm integrity, and minimal verification provenance.
+// Pull requests and blocking release gates install these inputs; the radar and non-blocking release observation resolve
+// official latest releases. An accepted version changes only through a reviewed update of the manifest.
 // A missing entry, an unreadable manifest or an integrity mismatch fails the run: nothing falls back to a latest lookup.
 import { execFile } from "node:child_process";
 import { appendFileSync, readFileSync } from "node:fs";
@@ -20,8 +20,7 @@ const NODE_FLOOR = { codex: "20", opencode: "20", claude: "22", codebuddy: "20" 
 const NODE_MAJORS = ["20", "22", "24"];
 const LABELS = { codex: "Codex", opencode: "OpenCode", claude: "Claude Code", codebuddy: "CodeBuddy Code" };
 const PLATFORMS = ["ubuntu-24.04", "macos-15", "windows-2025"];
-const RUN = /^[1-9]\d{0,15}\/[1-9]\d{0,3}$/;
-const DATE = /^\d{4}-\d{2}-\d{2}$/;
+const CLIENTS = [...Object.keys(NPM_CLIENTS), "cursor", "workbuddy"];
 
 function fail(code) { throw Object.assign(new Error(code), { code }); }
 function check(value, code = "CLIENT_ACCEPTANCE_INVALID") { if (!value) fail(code); }
@@ -30,27 +29,21 @@ const only = (value, keys) => isObject(value) && Object.keys(value).every((key) 
 const text = (value) => typeof value === "string" && value.length > 0 && value.length <= 400 && !/[\0-\x1f]/.test(value);
 const npmClient = (client) => typeof client === "string" && Object.hasOwn(NPM_CLIENTS, client);
 
-function validRun(run) {
-  return only(run, ["event", "pullRequest", "head", "date", "rerun"]) && ["pull_request", "schedule", "workflow_dispatch"].includes(run.event)
-    && (run.event === "pull_request" ? Number.isSafeInteger(run.pullRequest) && run.pullRequest > 0 : run.pullRequest === undefined)
-    && /^[a-f0-9]{40}$/.test(run.head ?? "") && DATE.test(run.date ?? "") && [undefined, "single-job", "all-jobs"].includes(run.rerun);
-}
-
-// Every pinned version cites at least one run that passed it; failed cells and rechecks stay on record.
-function validRecords(records, runs) {
-  return Array.isArray(records) && records.every((record) => only(record, ["run", "result", "failed", "note"])
-    && typeof record.run === "string" && Object.hasOwn(runs, record.run)
-    && (record.result === "passed" ? record.failed === undefined
-      : record.result === "failed" && Array.isArray(record.failed) && record.failed.length > 0 && record.failed.every(text))
-    && (record.note === undefined || text(record.note))) && records.some((record) => record.result === "passed");
+export function validateProvenance(value) {
+  check(only(value, ["candidateSha", "platforms", "reportSource"])
+    && typeof value.candidateSha === "string" && value.candidateSha.length === 40 && /^[a-f0-9]{40}$/.test(value.candidateSha)
+    && Array.isArray(value.platforms) && value.platforms.length > 0
+    && new Set(value.platforms).size === value.platforms.length && value.platforms.every((os) => PLATFORMS.includes(os))
+    && text(value.reportSource) && /^run:[1-9]\d{0,15}\/[1-9]\d{0,3}$/.test(value.reportSource));
+  return value;
 }
 
 function validateNpm(client, section) {
-  check(only(section, ["package", "registry", ...CHANNELS, "deferred"]) && section.package === NPM_CLIENTS[client]
+  check(only(section, ["package", "registry", ...CHANNELS]) && section.package === NPM_CLIENTS[client]
     && section.registry === REGISTRY);
   for (const channel of CHANNELS) {
     const entry = section[channel];
-    check(only(entry, ["version", "integrity", "shasum", "acceptance"]) && /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(entry.version ?? "")
+    check(only(entry, ["version", "integrity", "shasum", "provenance"]) && /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(entry.version ?? "")
       && /^sha512-[A-Za-z0-9+/]{86}==$/.test(entry.integrity ?? "") && /^[a-f0-9]{40}$/.test(entry.shasum ?? ""));
   }
   if (section.accepted.version === section.baseline.version) {
@@ -73,32 +66,52 @@ export function readAcceptance(client, file = MANIFEST) {
 }
 
 export function validateAcceptance(client, manifest) {
-  check(isObject(manifest) && manifest.schemaVersion === 1 && isObject(manifest.runs) && isObject(manifest.clients)
-    && Object.entries(manifest.runs).every(([key, run]) => RUN.test(key) && validRun(run))
-    && (manifest.gaps === undefined || (Array.isArray(manifest.gaps) && manifest.gaps.every(text))));
-  check(typeof client === "string" && Object.hasOwn(manifest.clients, client) && isObject(manifest.clients[client]),
-    "CLIENT_ACCEPTANCE_CLIENT_MISSING");
+  check(only(manifest, ["schemaVersion", "node", "clients"]) && manifest.schemaVersion === 2 && isObject(manifest.clients));
+  validateNodeVersions(manifest);
+  check(typeof client === "string" && CLIENTS.includes(client) && Object.hasOwn(manifest.clients, client)
+    && isObject(manifest.clients[client]), "CLIENT_ACCEPTANCE_CLIENT_MISSING");
+  check(Object.keys(manifest.clients).length === CLIENTS.length && CLIENTS.every((name) => Object.hasOwn(manifest.clients, name)));
   const section = manifest.clients[client];
   for (const channel of CHANNELS) check(Object.hasOwn(section, channel) && isObject(section[channel]), "CLIENT_ACCEPTANCE_CHANNEL_MISSING");
-  // WorkBuddy versions differ per platform, so each platform carries its own acceptance records.
-  const entries = client === "workbuddy" ? CHANNELS.flatMap((channel) => {
-    check(isObject(section[channel].platforms) && Object.keys(section[channel].platforms).length > 0, "CLIENT_ACCEPTANCE_CHANNEL_MISSING");
-    return Object.values(section[channel].platforms);
-  }) : CHANNELS.map((channel) => section[channel]);
-  for (const entry of entries) check(validRecords(entry?.acceptance, manifest.runs));
-  check(section.deferred === undefined || (Array.isArray(section.deferred) && section.deferred.every((item) =>
-    only(item, ["version", "platforms", "date", "runs", "reason"]) && text(item.version) && text(item.reason) && DATE.test(item.date ?? "")
-    && (item.platforms === undefined || (Array.isArray(item.platforms) && item.platforms.every(text)))
-    && Array.isArray(item.runs) && item.runs.every((run) => typeof run === "string" && Object.hasOwn(manifest.runs, run)))));
   if (npmClient(client)) validateNpm(client, section);
-  else check(only(section, [...CHANNELS, "deferred"]));
+  else check(only(section, CHANNELS));
+  for (const channel of CHANNELS) {
+    const entry = section[channel];
+    if (client === "workbuddy") {
+      const platforms = { "linux-x64-deb": "ubuntu-24.04", "darwin-arm64": "macos-15", "win32-x64-user": "windows-2025" };
+      check(only(entry, ["platforms"]) && isObject(entry.platforms) && Object.keys(entry.platforms).length > 0, "CLIENT_ACCEPTANCE_CHANNEL_MISSING");
+      check(Object.keys(entry.platforms).length === 3 && Object.keys(platforms).every((key) => Object.hasOwn(entry.platforms, key)));
+      for (const [platform, value] of Object.entries(entry.platforms)) {
+        check(only(value, ["desktop", "runtime", "note", "provenance"])
+          && only(value.desktop, ["version", "url", "sha256", "observedSha256"]) && /^\d+\.\d+\.\d+\.\d+$/.test(value.desktop.version ?? "")
+          && text(value.desktop.url) && /^[a-f0-9]{64}$/.test(value.desktop.sha256 ?? "")
+          && (value.desktop.observedSha256 === undefined || /^[a-f0-9]{64}$/.test(value.desktop.observedSha256))
+          && only(value.runtime, ["version"]) && /^\d+\.\d+\.\d+$/.test(value.runtime.version ?? "")
+          && (value.note === undefined || text(value.note)));
+        validateProvenance(value.provenance);
+        check(value.provenance.platforms.length === 1 && value.provenance.platforms[0] === platforms[platform]);
+      }
+    } else {
+      if (client === "cursor") {
+        check(only(entry, ["version", "commitSha", "platforms", "provenance"]) && /^\d+\.\d+\.\d+$/.test(entry.version ?? "")
+          && /^[a-f0-9]{40}$/.test(entry.commitSha ?? "") && only(entry.platforms, ["linux-x64"]) && Object.hasOwn(entry.platforms, "linux-x64"));
+        const release = entry.platforms["linux-x64"];
+        check(only(release, ["url", "sha256", "hashSource", "debVersion", "size"]) && text(release.url)
+          && /^[a-f0-9]{64}$/.test(release.sha256 ?? "") && ["observed-sha256", "official-apt-sha256"].includes(release.hashSource)
+          && text(release.debVersion) && (release.size === undefined || Number.isSafeInteger(release.size) && release.size > 0));
+      }
+      validateProvenance(entry.provenance);
+    }
+  }
   return freeze(section);
 }
 
 // The exact Node release of each major, for every run that builds a native matrix, not only pull requests. Jobs outside the
 // matrices read the root .node-version, which equals the pinned 24 release.
 export function readNodeVersions(file = MANIFEST) {
-  return validateNodeVersions(readManifest(file));
+  const manifest = readManifest(file), versions = validateNodeVersions(manifest);
+  check(only(manifest, ["schemaVersion", "node", "clients"]) && manifest.schemaVersion === 2 && isObject(manifest.clients));
+  return versions;
 }
 
 export function validateNodeVersions(manifest) {
