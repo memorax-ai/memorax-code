@@ -5,8 +5,9 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { collectCandidate, compareStable, decideRelease, npmPublication, PACKAGE_NAME, readAttempts, REQUIRED_JOBS, runCli } from "./release-acceptance.mjs";
+import { collectCandidate, compareStable, decideRelease, npmPublication, PACKAGE_NAME, readAttempts, REQUIRED_JOBS, renderRecord, supportScopes, runCli } from "./release-acceptance.mjs";
 
+import { observationJobName } from "./acceptance-job-attempts.mjs";
 const skip = process.platform === "win32";
 const temporary = (t, prefix) => {
   const root = mkdtempSync(join(tmpdir(), prefix));
@@ -261,8 +262,8 @@ test("a releasable candidate passes only with every job and the exact package ve
     [["baseline+latest", "5.5.6.38337834", "2.137.1", "download.codebuddy.cn", 1], ["fallback", "5.6.2.39298511", "2.147.0", "download.codebuddy.cn", 1]]);
   assert.match(record.clients.workbuddy.coverage, /^Coverage degraded/);
   assert.deepEqual(record.run.attempts, [{ attempt: 1, status: "COMPLETE", unsuccessfulJobs: [] }]);
-  assert.equal(record.publish.length, 5);
-  assert.match(record.publish[2], /^npm publish memorax-memorax-code-0\.1\.20\.tgz --access public --tag latest$/);
+  assert.equal(record.publish.length, 6);
+  assert.match(record.publish[3], /^npm publish memorax-memorax-code-0\.1\.20\.tgz --access public --tag latest$/);
   assert.equal(record.run.url, "https://github.com/memorax-ai/memorax-code/actions/runs/999");
 });
 
@@ -516,5 +517,110 @@ test("the record CLI reads every attempt and exits 0 only for a passing releasab
       { attempt: 2, status: "COMPLETE", unsuccessfulJobs: [] }]);
     assert.match(readFileSync(summary, "utf8"), code ? /does not accept the candidate for delivery/ : /Publish the accepted file manually/);
     assert.match(readFileSync(summary, "utf8"), /Attempts: 1 COMPLETE, 2 COMPLETE/);
+  }
+});
+
+
+test("release latest failures, cancellation and absent observations never change the blocking verdict", { skip }, (t) => {
+  for (const result of ["success", "failure", "cancelled", "skipped"]) {
+    const run = acceptedRun(t);
+    run.needs["release-latest-observation"] = { result };
+    run.needs["release-latest-resolve"] = { result: "success", outputs: { matrix: JSON.stringify({ include: [
+      { client: "codex", os: "windows-2025", nodeVersion: "24.22.1", version: "0.170.0" },
+    ] }) } };
+    run.attempts[0].jobs.push({ name: observationJobName({ target: "codex", os: "windows-2025", node: "24.22.1", profile: "probe", expectedVersion: "0.170.0" }, "release"),
+      ...ranAt(10, 100), conclusion: result });
+    const latest = join(run.root, "latest"); mkdirSync(latest);
+    const report = { schemaVersion: 1, layer: "L3", target: "codex", os: "windows-2025", node: "24.22.1", channel: "latest", profile: "probe",
+      expectedVersion: "0.170.0", actualVersion: "0.170.0", candidateSha: SHA, packageSha256: run.sha256,
+      packageArtifactName: "memorax-code-package-attempt1", runId: "999", attempt: 1, status: "failed", cleanupConfirmed: true,
+      firstFailure: { stage: "native", code: "NATIVE_CHECK_FAILED", message: "Check failed." }, durationMs: 10,
+      checks: [{ stage: "native", status: "failed", durationMs: 10, code: "NATIVE_CHECK_FAILED" }], pluginSource: "main" };
+    if (result === "failure") writeFileSync(join(latest, "report.json"), JSON.stringify(report));
+    const record = run.decide({ latestReportsDir: latest });
+    assert.equal(record.verdict, "PASS", result);
+    assert.equal(record.latestObservation.blocking, false);
+    assert.equal(record.latestObservation.status, "attention");
+    assert.equal(record.latestObservation.cells[0].status, result === "failure" ? "failed" : "incomplete");
+    assert.match(renderRecord(record), /Latest observation \(non-blocking\)/);
+    assert.match(renderRecord(record), /Review open compat Issues before publishing/);
+  }
+});
+
+test("declared baseline and accepted support keeps exact OS, minimum Node and desktop boundaries", { skip }, (t) => {
+  const cli = [
+    ...["ubuntu-24.04", "macos-15", "windows-2025"].map((os) => ({ version: "1.2.3", os, node: "24", nodeVersion: "24.22.1", channel: "accepted", profile: "full" })),
+    ...["24.22.1", "20.20.2"].map((nodeVersion) => ({ version: "1.0.0", os: "ubuntu-24.04", nodeVersion, channel: "baseline", profile: "probe" })),
+  ];
+  const scopes = supportScopes({ codex: cli, claude: cli.map((cell) => cell.nodeVersion === "20.20.2" ? { ...cell, nodeVersion: "22.22.2" } : cell),
+    workbuddy: { cells: [
+      { desktopVersion: "5.6.2.39298511", os: "ubuntu-24.04", nodeVersion: "24.22.1", channel: "accepted", profile: "probe" },
+      { desktopVersion: "5.6.2.39298511", os: "windows-2025", nodeVersion: "24.22.1", channel: "accepted", profile: "probe" },
+      { desktopVersion: "5.5.6.38337834", os: "ubuntu-24.04", nodeVersion: "20.20.2", channel: "baseline", profile: "probe" },
+    ] }, cursor: [{ version: "3.21.18", os: "ubuntu-24.04", nodeVersion: "24.22.1", channel: "accepted", profile: "probe" }] });
+  assert.deepEqual(scopes.codex.baseline.map((cell) => [cell.os, cell.node, cell.profile]),
+    [["ubuntu-24.04", "24.22.1", "probe"], ["ubuntu-24.04", "20.20.2", "probe"]]);
+  assert.deepEqual(scopes.claude.baseline.map((cell) => cell.node), ["24.22.1", "22.22.2"]);
+  assert.deepEqual(scopes.codex.accepted.map((cell) => cell.os), ["ubuntu-24.04", "macos-15", "windows-2025"]);
+  assert.deepEqual(scopes.workbuddy.accepted.map((cell) => cell.os), ["ubuntu-24.04", "windows-2025"]);
+  assert.deepEqual(scopes.cursor.baseline, []);
+  const record = acceptedRun(t).decide(); record.supported = scopes;
+  assert.match(renderRecord(record), /Representative Linux and Windows bundled runtime, not GUI or macOS runtime/);
+  assert.match(renderRecord(record), /15-minute isolated macOS and Windows desktop checklist/);
+  assert.doesNotMatch(renderRecord(record), /codex baseline:.*(?:macos-15|windows-2025)/);
+});
+
+
+function releaseObservationFixture(run) {
+  const rows = ["codex", "claude", "opencode", "codebuddy"].flatMap((client) => ["ubuntu-24.04", "windows-2025", "macos-15"].map((os) => ({
+    client, os, nodeVersion: "24.22.1", version: "99.0.0", profile: "probe" })));
+  run.needs["release-latest-resolve"] = { result: "success", outputs: { matrix: JSON.stringify({ include: rows }) } };
+  const reports = rows.map((row) => ({ schemaVersion: 1, layer: "L3", target: row.client, os: row.os, node: row.nodeVersion,
+    expectedVersion: row.version, actualVersion: row.version, channel: "latest", profile: row.profile,
+    candidateSha: SHA, packageSha256: run.sha256, packageArtifactName: "memorax-code-package-attempt1", runId: "999", attempt: 1,
+    status: "passed", cleanupConfirmed: true, firstFailure: null, checks: [{ stage: "native", status: "passed", code: "OK", durationMs: 1 }],
+    durationMs: 1, pluginSource: "main" }));
+  const directory = join(run.root, "latest"); mkdirSync(directory);
+  reports.forEach((report, index) => {
+    writeFileSync(join(directory, `${index}-attempt1.json`), JSON.stringify(report));
+    run.attempts[0].jobs.push({ name: observationJobName(report, "release"), ...ranAt(10, 100 + index), conclusion: "success" });
+  });
+  return { reports, directory };
+}
+
+test("release observations retain genuine partial-rerun greens but never inherit a cancelled or crashed rerun", { skip }, (t) => {
+  for (const conclusion of ["success", "cancelled", "failure", null]) {
+    const run = acceptedRun(t), { reports, directory } = releaseObservationFixture(run);
+    const rerunName = observationJobName(reports[1], "release");
+    const second = listing(2, run.attempts[0].jobs.map((job) => job.name === rerunName
+      ? { ...job, ...ranAt(20, 999), conclusion } : job));
+    run.attempts.push(second);
+    if (conclusion === "success") writeFileSync(join(directory, "1-attempt2.json"), JSON.stringify({ ...reports[1], attempt: 2 }));
+    const record = run.decide({ latestReportsDir: directory, env: { ...ENV, GITHUB_RUN_ATTEMPT: "2" } });
+    assert.equal(record.verdict, "PASS");
+    assert.equal(record.latestObservation.cells[0].status, "passed");
+    assert.equal(record.latestObservation.cells[0].attempt, 1);
+    assert.equal(record.latestObservation.cells[1].status, conclusion === "success" ? "passed" : "incomplete");
+    assert.equal(record.latestObservation.cells[1].attempt, 2);
+    assert.equal(record.latestObservation.status, conclusion === "success" ? "passed" : "attention");
+  }
+});
+
+test("malformed non-blocking reports cannot change passing release evidence or the CLI exit code", { skip }, async (t) => {
+  for (const malformed of ["null", "17", '"private-output-canary"', "[]", "{invalid JSON"]) {
+    const run = acceptedRun(t), { directory } = releaseObservationFixture(run);
+    writeFileSync(join(directory, "malformed.json"), malformed);
+    const record = run.decide({ latestReportsDir: directory });
+    assert.equal(record.verdict, "PASS"); assert.equal(record.acceptance.status, "PASS");
+    assert.equal(record.latestObservation.status, "incomplete");
+    assert.equal(record.latestObservation.reason, "OBSERVATION_EVIDENCE_INVALID_OR_UNREADABLE");
+    assert.ok(!JSON.stringify(record.latestObservation).includes("private-output-canary"));
+    const api = join(run.root, "api"); mkdirSync(api);
+    writeFileSync(join(api, "artifact.json"), JSON.stringify(run.artifact));
+    const jobs = run.attempts[0].jobs.map((job, index) => ({ ...job, id: index + 1, run_id: 999, run_attempt: 1 }));
+    writeFileSync(join(api, "attempt-1.json"), JSON.stringify([{ total_count: jobs.length, jobs }]));
+    const code = await runCli(["record", "--package-dir", run.packageDir, "--workbuddy-reports", run.reports, "--latest-reports", directory,
+      "--api-dir", api, "--output", join(run.root, "record.json")], { ...ENV, NEEDS_JSON: JSON.stringify(run.needs) });
+    assert.equal(code, 0);
   }
 });

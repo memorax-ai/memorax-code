@@ -7,6 +7,10 @@ import { appendFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFile
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 
+import { readReports, validateReport } from "./acceptance-result.mjs";
+import { lastRunAttempt, readAttempts, observationResult } from "./acceptance-job-attempts.mjs";
+export { readListing, readAttempts } from "./acceptance-job-attempts.mjs";
+
 export const PACKAGE_NAME = "@memorax/memorax-code";
 const REGISTRY_URL = `https://registry.npmjs.org/${PACKAGE_NAME.replace("/", "%2F")}`;
 // Release acceptance supports stable versions only; a valid prerelease or build version is refused, never compared.
@@ -200,44 +204,14 @@ function verifyPackage({ outputs, candidate, packageDir, artifact, runId }, fail
 }
 
 // The job name the workflow gives each WorkBuddy cell; the attempts API identifies cells only by name.
-export const workbuddyJobName = (row) => `WorkBuddy native (${row.os}, Node ${row.node}, ${row.release?.channel}, ${row.release?.desktopVersion})`;
-
-const TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/;
-
-// A job's execution in one listing: its start time and runner. A job carried into a later attempt keeps both, and every
-// job that runs gets its own runner. Undefined when the listing does not hold the job; null when it holds the job but
-// does not identify one execution of it.
-function executionIn(jobs, name) {
-  const matches = jobs.filter((job) => job.name === name);
-  if (!matches.length) return undefined;
-  const [job] = matches;
-  if (matches.length !== 1 || !Number.isSafeInteger(job.runner_id) || job.runner_id < 1 || !TIMESTAMP.test(job.started_at ?? "")
-    || jobs.filter((other) => other.runner_id === job.runner_id).length !== 1) return null;
-  return `${job.started_at} ${job.runner_id}`;
-}
-
-// The attempt in which a cell last ran: the earliest attempt from which the latest listing's execution was carried.
-// Without every attempt's complete listing, or when a listing holds the cell without identifying its execution, the
-// attempt is unknown.
-function lastRunAttempt(name, attempts) {
-  if (!attempts.length || attempts.some((entry) => entry.status !== "COMPLETE")) return null;
-  const executions = attempts.map((entry) => executionIn(entry.jobs ?? [], name));
-  let index = executions.length - 1;
-  if (!executions[index]) return null;
-  while (index > 0 && executions[index - 1] !== undefined) {
-    if (executions[index - 1] === null) return null;
-    if (executions[index - 1] !== executions[index]) break;
-    index -= 1;
-  }
-  return attempts[index].attempt;
-}
+export const workbuddyJobName = (row) => `WorkBuddy native (${row.os}, Node ${row.node}, ${row.release?.channel}, ${row.release?.desktopVersion}${row.profile ? `, ${row.profile}` : ""})`;
 
 // Each cell's report must come from the attempt in which the cell last ran: a cell that did not run again keeps its
 // earlier report, and a cell that ran again never falls back to an older one.
 function workbuddyCells(rows, reportsDir, attempts, env, fail, incomplete) {
   return (rows ?? []).map((row) => {
     const release = row.release ?? {};
-    const cell = { os: row.os, node: row.node, channel: release.channel, desktopVersion: release.desktopVersion,
+    const cell = { os: row.os, node: row.node, nodeVersion: row.nodeVersion, profile: row.profile, channel: release.channel, desktopVersion: release.desktopVersion,
       runtimeVersion: null, arch: null, source: null, sha256: null, attempt: null, report: null };
     const attempt = lastRunAttempt(workbuddyJobName(row), attempts);
     if (!attempt) {
@@ -273,7 +247,41 @@ function workbuddyCells(rows, reportsDir, attempts, env, fail, incomplete) {
   });
 }
 
-export function decideRelease({ needs, packageDir, workbuddyReportsDir, artifact = null, attempts = [], env = process.env }) {
+// Observations never participate in the blocking acceptance verdict. Missing or
+// mismatched evidence remains visibly incomplete rather than borrowing old green.
+export function latestObservation(needs, directory, attempts, env = process.env) {
+  const reminder = "Review open compat Issues before publishing; resolve supported-version regressions and serious writeback, credential or configuration faults.";
+  try {
+    const rows = matrixRows(needs?.["release-latest-resolve"]?.outputs?.matrix) ?? [];
+    const loaded = readReports(directory ?? "");
+    if (loaded.issues.length) throw new Error("OBSERVATION_REPORTS_UNREADABLE");
+    for (const report of loaded.reports) validateReport(report);
+    const outputs = needs?.package?.outputs ?? {};
+    const source = { candidateSha: env.GITHUB_SHA, packageSha256: outputs["package-sha256"],
+      packageArtifactName: outputs["package-artifact-name"], runId: env.GITHUB_RUN_ID, attempt: Number(env.GITHUB_RUN_ATTEMPT), pluginSource: "main" };
+    const cells = rows.map((row) => {
+      const unit = { target: row.client, os: row.os, node: row.nodeVersion, profile: row.profile ?? "probe", expectedVersion: row.version };
+      const observed = observationResult(unit, loaded.reports, attempts, source, "release");
+      return { client: row.client, version: row.version, os: row.os, node: row.nodeVersion,
+        status: observed.status, reason: observed.reason, attempt: observed.attempt };
+    });
+    return { blocking: false, status: cells.length === 12 && cells.every((cell) => cell.status === "passed") ? "passed" : "attention", cells, reminder };
+  } catch {
+    // Observation parsing and reconciliation can never change release eligibility or acceptance.
+    return { blocking: false, status: "incomplete", reason: "OBSERVATION_EVIDENCE_INVALID_OR_UNREADABLE", cells: [], reminder };
+  }
+}
+
+export function supportScopes(clients) {
+  return Object.fromEntries(Object.entries(clients).map(([client, value]) => {
+    const cells = client === "workbuddy" ? value.cells : value;
+    return [client, Object.fromEntries(["baseline", "accepted"].map((channel) => [channel,
+      cells.filter((cell) => cell.channel?.split("+").includes(channel)).map((cell) => ({ version: cell.version ?? cell.desktopVersion,
+        os: cell.os, node: cell.nodeVersion ?? cell.node, profile: cell.profile }))]))];
+  }));
+}
+
+export function decideRelease({ needs, packageDir, workbuddyReportsDir, latestReportsDir, artifact = null, attempts = [], env = process.env }) {
   const issues = { fail: new Set(), incomplete: new Set() };
   const fail = (code) => issues.fail.add(code);
   const incomplete = (code) => issues.incomplete.add(code);
@@ -300,7 +308,7 @@ export function decideRelease({ needs, packageDir, workbuddyReportsDir, artifact
   for (const [name, key] of Object.entries(CLIENTS)) {
     const rows = matrixRows(outputs[`${name}-matrix`]);
     if (!rows) incomplete(`CLIENT_VERSIONS_MISSING:${name}`);
-    clients[name] = (rows ?? []).map((row) => ({ os: row.os, node: row.node, channel: row.channel, version: row[key] }));
+    clients[name] = (rows ?? []).map((row) => ({ os: row.os, node: row.node, ...(row.nodeVersion ? { nodeVersion: row.nodeVersion } : {}), ...(row.profile ? { profile: row.profile } : {}), channel: row.channel, version: row[key] }));
   }
   const workbuddyRows = matrixRows(needs?.["workbuddy-releases"]?.outputs?.matrix);
   if (!workbuddyRows) incomplete("CLIENT_VERSIONS_MISSING:workbuddy");
@@ -322,7 +330,9 @@ export function decideRelease({ needs, packageDir, workbuddyReportsDir, artifact
     package: packageRecord,
     previousRelease: candidate?.previousRelease ?? null, range: candidate?.range ?? null,
     npm: candidate?.npm ?? null, docsBase: candidate?.docsBase ?? null, notes: candidate?.notes ?? [],
-    clients,
+    clients, supported: supportScopes(clients), latestObservation: latestObservation(needs, latestReportsDir, attempts, env),
+    desktopBoundaries: { workbuddy: "Representative Linux and Windows bundled runtime, not GUI or macOS runtime.",
+      cursor: "Linux/Xvfb short probe; complete the 15-minute isolated macOS and Windows desktop checklist before publishing." },
     run: { id: env.GITHUB_RUN_ID, attempt: runAttempt, url: runUrl,
       attempts: attempts.map(({ attempt, status, jobs: list }) => ({ attempt, status,
         unsuccessfulJobs: list ? list.filter((job) => UNSUCCESSFUL.includes(job.conclusion)).map((job) => `${job.name}: ${job.conclusion}`) : null })) },
@@ -330,6 +340,7 @@ export function decideRelease({ needs, packageDir, workbuddyReportsDir, artifact
     publish: verdict !== "PASS" ? [] : [
       `Download ${packageRecord.artifact.name} (artifact ${packageRecord.artifact.id}) from ${runUrl}; do not rebuild.`,
       `Confirm that sha256 of ${packageRecord.file} is ${packageRecord.sha256}.`,
+      "Review open compat Issues and latest observations; complete the isolated Cursor macOS/Windows desktop checklist and attach results to the release PR.",
       `npm publish ${packageRecord.file} --access public --tag latest`,
       `Compare npm view ${PACKAGE_NAME}@${version} dist.integrity dist.shasum with the sha512 and sha1 of the same file.`,
       `Tag v${version} at ${candidate.candidateSha} and attach the same file and its SHA256SUMS to the GitHub Release.`,
@@ -347,7 +358,7 @@ function renderCandidate(record) {
     "Eligibility is recorded separately and does not stop the acceptance jobs.", ""].join("\n");
 }
 
-function renderRecord(record) {
+export function renderRecord(record) {
   const listed = (values) => (values.length ? ` (${values.join(", ")})` : "");
   const warnings = record.clients.workbuddy.cells.filter((cell) => cell.sha256?.status === "warning")
     .map((cell) => `${cell.os} ${cell.channel} Node ${cell.node}`);
@@ -361,6 +372,14 @@ function renderRecord(record) {
     `- WorkBuddy coverage: ${record.clients.workbuddy.coverage ?? "unavailable"}`,
     `- WorkBuddy Linux hash warnings: ${warnings.length ? warnings.join(", ") : "none"}`,
     `- ${record.upgradeCoverage}`, "",
+    "### Verified support scopes", "",
+    ...Object.entries(record.supported).flatMap(([client, channels]) => Object.entries(channels).map(([channel, cells]) =>
+      `- ${client} ${channel}: ${cells.map((cell) => `${cell.version} on ${cell.os}, Node ${cell.node}, ${cell.profile ?? "full"}`).join("; ") || "not verified"}`)),
+    `- ${record.desktopBoundaries.workbuddy}`, `- ${record.desktopBoundaries.cursor}`, "",
+    `### Latest observation (non-blocking): ${record.latestObservation.status}`, "",
+    ...(record.latestObservation.reason ? [record.latestObservation.reason] : []),
+    ...record.latestObservation.cells.map((cell) => `- ${cell.client} ${cell.version} on ${cell.os}, Node ${cell.node}: ${cell.status}`),
+    record.latestObservation.reminder, "",
     record.verdict === "PASS" ? `Publish the accepted file manually:\n\n${record.publish.map((step, index) => `${index + 1}. ${step}`).join("\n")}\n`
       : "This run does not accept the candidate for delivery. Do not publish its package.\n", ""].join("\n");
 }
@@ -373,35 +392,6 @@ function parseOptions(args) {
     options[name] = args[index + 1];
   }
   return options;
-}
-
-// Read one attempt's job listing as a result job wrote it. A failed query, a missing, empty, unreadable or partial
-// listing, or a listing of another run or attempt is reported as such and never read as an attempt without failures.
-export function readListing(apiDir, attempt, runId) {
-  const path = join(apiDir ?? "", `attempt-${attempt}.json`);
-  if (apiDir && existsSync(join(apiDir, `attempt-${attempt}.failed`))) return { status: "QUERY_FAILED", jobs: null };
-  if (!apiDir || !existsSync(path)) return { status: "MISSING", jobs: null };
-  const text = readFileSync(path, "utf8");
-  if (!text.trim()) return { status: "EMPTY", jobs: null };
-  const pages = parseJson(text);
-  if (!Array.isArray(pages) || !pages.length || !pages.every((page) => Array.isArray(page?.jobs) && Number.isSafeInteger(page.total_count))) {
-    return { status: "INVALID", jobs: null };
-  }
-  const jobs = pages.flatMap((page) => page.jobs);
-  const total = pages[0].total_count;
-  if (total < 1 || pages.some((page) => page.total_count !== total)) return { status: "INCOMPLETE", jobs: null };
-  // Every page was read: the listing holds exactly total_count distinct jobs.
-  if (jobs.length !== total || new Set(jobs.map((job) => job?.id)).size !== total) return { status: "INCOMPLETE", jobs: null };
-  if (jobs.some((job) => typeof job?.name !== "string" || job.run_attempt !== attempt || String(job.run_id) !== String(runId))) {
-    return { status: "MISMATCH", jobs: null };
-  }
-  return { status: "COMPLETE", jobs };
-}
-
-export function readAttempts(apiDir, runAttempt, runId) {
-  const attempts = [];
-  for (let attempt = 1; attempt <= runAttempt; attempt += 1) attempts.push({ attempt, ...readListing(apiDir, attempt, runId) });
-  return attempts;
 }
 
 export async function runCli(args, env = process.env) {
@@ -419,7 +409,7 @@ export async function runCli(args, env = process.env) {
     try {
       const artifactPath = options["api-dir"] ? join(options["api-dir"], "artifact.json") : "";
       record = decideRelease({
-        needs: parseJson(env.NEEDS_JSON ?? "") ?? {}, packageDir: options["package-dir"], workbuddyReportsDir: options["workbuddy-reports"],
+        needs: parseJson(env.NEEDS_JSON ?? "") ?? {}, packageDir: options["package-dir"], workbuddyReportsDir: options["workbuddy-reports"], latestReportsDir: options["latest-reports"],
         artifact: artifactPath && existsSync(artifactPath) ? parseJson(readFileSync(artifactPath, "utf8")) : null,
         attempts: readAttempts(options["api-dir"], Number(env.GITHUB_RUN_ATTEMPT), env.GITHUB_RUN_ID), env,
       });

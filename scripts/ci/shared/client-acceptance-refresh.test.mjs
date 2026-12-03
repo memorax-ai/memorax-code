@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { acceptedMatrix as workbuddyMatrix } from "../codebuddy-workbuddy/workbuddy-release-matrix.mjs";
 import { acceptedMatrix as cursorMatrix, acceptedReleases } from "../cursor/cursor-app-release.mjs";
 import { CHANNELS, MANIFEST, readAcceptance, runCli as acceptanceCli } from "./client-acceptance.mjs";
-import { propose, render } from "./client-acceptance-refresh.mjs";
+import { propose, render, decideRadarPromotion, proposeRadar } from "./client-acceptance-refresh.mjs";
 import { CLIENTS, decide } from "./client-result.mjs";
 
 const FIXTURES = fileURLToPath(new URL("./fixtures/", import.meta.url));
@@ -171,9 +171,9 @@ test("each latest version that passed every cell becomes a candidate with what t
       Array(3).fill(expected.clients[client].accepted.version), client);
   }
   assert.deepEqual(cursorMatrix(acceptedReleases(readAcceptance("cursor", file))).include.filter((cell) => cell.channel === "accepted")
-    .map((cell) => [cell.os, cell.cursor]), [["ubuntu-24.04", "3.27.22"], ["macos-15", "3.27.22"], ["windows-2025", "3.27.22"]]);
+    .map((cell) => [cell.os, cell.cursor]), [["ubuntu-24.04", "3.27.22"]]);
   assert.deepEqual(workbuddyMatrix(readAcceptance("workbuddy", file)).include.filter((cell) => cell.release.channel === "accepted")
-    .map((cell) => [cell.os, cell.release.desktopVersion]), [["ubuntu-24.04", "5.6.2.40046327"]]);
+    .map((cell) => [cell.os, cell.release.desktopVersion]), [["ubuntu-24.04", "5.6.2.40046327"], ["windows-2025", BASELINES.workbuddy.baseline.platforms["win32-x64-user"].desktop.version]]);
 
   // The summary has one row per decision.
   const summary = render(refresh).split("\n");
@@ -363,56 +363,113 @@ test("only a broken contract fails the step: it still writes refresh.json and th
   assert.ok(!existsSync(join(output, "client-acceptance.proposed.json")) && !existsSync(join(output, "refresh.json")));
 });
 
-test("only the compatibility monitor runs the refresh, on this attempt's artifacts, and it uploads the proposal without writing anything", () => {
-  const job = WORKFLOW.split("\n  acceptance-refresh:\n")[1].split(/\n  [a-z][a-z0-9-]*:\n/)[0];
-  assert.match(job, /^ {4}if: always\(\) && !cancelled\(\) && github\.event_name == 'schedule' && needs\.ci-contracts\.result == 'success' && needs\.platform-result\.result == 'success'$/m);
-  assert.equal(job.match(/^ {4}needs: \[(.+)\]$/m)?.[1], ["package", "ci-contracts", "platform-result", "workbuddy-releases", "functional-result", "opencode-result",
-    "claude-result", "codebuddy-result", "cursor-app-result", "workbuddy-result"].join(", "));
-  assert.match(job, /^ {4}permissions:\n {6}contents: read\n {4}steps:\n/m);
-  assert.match(job, /^ {10}persist-credentials: false$/m);
-  assert.doesNotMatch(job, /git (?:commit|push)|gh pr|write-all|: write$/m);
-  const steps = job.split("\n      - ").slice(1).map((step) => ({ uses: step.match(/^uses: (\S+)/)?.[1],
-    ...Object.fromEntries([...step.matchAll(/^ {8,10}([A-Za-z_-]+): (.+)$/gm)].map(([, key, value]) => [key, value])) }));
-  const temp = "${{ runner.temp }}/acceptance-refresh-inputs";
-  const downloads = steps.filter((step) => step.uses === "actions/download-artifact@v8");
-  assert.deepEqual(downloads, [
-    { pattern: "client-result-*-attempt${{ github.run_attempt }}", path: `${temp}/client-result`, "merge-multiple": "true" },
-    { name: "native-client-inputs-attempt${{ github.run_attempt }}", path: `${temp}/native-client-inputs` },
-    { name: "cursor-app-releases-attempt${{ github.run_attempt }}", path: `${temp}/cursor-app-releases` },
-    { pattern: "cursor-app-*-latest-*-report-attempt${{ github.run_attempt }}", path: `${temp}/cursor-app-reports` },
-    { pattern: "workbuddy-report-*-attempt${{ github.run_attempt }}", path: `${temp}/workbuddy-reports` },
-  ].map((download) => ({ uses: "actions/download-artifact@v8", "continue-on-error": "true", ...download })));
-  // Every artifact the refresh read in the fixture run is uploaded under that name, and exactly one download fetches it.
-  const uploads = [...WORKFLOW.matchAll(/^ {6}- uses: actions\/upload-artifact@v7\n(?: {8}.*\n)*/gm)]
-    .map(([step]) => `${step.match(/^ {10}name: (.+)$/m)?.[1]} ${step.match(/^ {10}path: (.+)$/m)?.[1]}`);
-  const fill = (template, row) => template.replaceAll("${{ github.run_attempt }}", "1")
-    .replace(/\$\{\{ matrix\.([a-z.]+) \}\}/g, (_, path) => path.split(".").reduce((value, key) => value[key], row));
-  const glob = (pattern) => new RegExp(`^${pattern.replaceAll("${{ github.run_attempt }}", "1").split("*")
-    .map((part) => part.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join("[^/]*")}$`);
-  const latest = (rows, channel) => rows.include.filter((row) => channel(row) === "latest");
-  for (const [template, path, rows] of [
-    ...Object.keys(CLIENTS).map((client) => [`client-result-${client}-attempt\${{ github.run_attempt }}`,
-      `\${{ runner.temp }}/client-result/client-result-${client}-attempt\${{ github.run_attempt }}.json`, [{}]]),
-    ["native-client-inputs-attempt${{ github.run_attempt }}", "${{ runner.temp }}/native-client-inputs.json", [{}]],
-    ["cursor-app-releases-attempt${{ github.run_attempt }}", "${{ runner.temp }}/cursor-app-releases.json", [{}]],
-    ["cursor-app-${{ matrix.os }}-${{ matrix.channel }}-node-${{ matrix.node }}-report-attempt${{ github.run_attempt }}",
-      "${{ runner.temp }}/cursor-app-report/report.json", latest(MATRICES.cursor, (row) => row.channel).filter((row) => row.os !== "ubuntu-24.04")],
-    ["workbuddy-report-${{ matrix.os }}-${{ matrix.release.channel }}-node-${{ matrix.node }}-attempt${{ github.run_attempt }}",
-      "${{ runner.temp }}/workbuddy-report/report.json", latest(RUN.workbuddyMatrix, (row) => row.release.channel)
-        .filter((row) => row.os === "ubuntu-24.04")],
-  ]) {
-    assert.ok(uploads.includes(`${template} ${path}`), template);
-    for (const row of rows) {
-      const name = fill(template, row);
-      if (row.os) assert.ok(Object.hasOwn({ ...RUN.cursorReports, ...RUN.workbuddyReports }, name), name);
-      assert.equal(downloads.filter((download) => (download.name ? fill(download.name, {}) === name : glob(download.pattern).test(name))).length,
-        1, name);
-    }
+test("refresh moves to the dedicated radar and never runs in blocking acceptance", () => {
+  assert.doesNotMatch(WORKFLOW, /^  acceptance-refresh:/m);
+  const radar = readFileSync(new URL("../../../.github/workflows/compat-radar.yml", import.meta.url), "utf8");
+  assert.match(radar, /client-acceptance-refresh\.mjs radar/);
+  assert.match(radar, /needs\.ci-contracts\.result == 'success'/);
+  assert.match(radar, /inputs\.include_macos != true \|\| needs\.platform-result\.result == 'success'/);
+});
+
+import { observationJobName } from "./acceptance-job-attempts.mjs";
+const radarSource = { candidateSha: "a".repeat(40), packageSha256: "b".repeat(64), packageArtifactName: "candidate", runId: "123", attempt: 1, pluginSource: "main" };
+const radarInventory = { version: "99.0.0", integrity: `sha512-${"A".repeat(86)}==`, shasum: "c".repeat(40) };
+const radarReport = (os, patch = {}) => ({ schemaVersion: 1, layer: "L3", target: "codex", os, node: JSON.parse(SOURCE).node["24"],
+  channel: "latest", profile: "probe", expectedVersion: "99.0.0", actualVersion: "99.0.0", ...radarSource, status: "passed",
+  cleanupConfirmed: true, firstFailure: null, durationMs: 10, checks: [{ stage: "native", status: "passed", durationMs: 2, code: "OK" }], ...patch });
+const radarAttempts = (reports) => [{ attempt: 1, status: "COMPLETE", jobs: [...new Set(reports.map((report) => report.os))].map((os, index) => ({
+  name: observationJobName({ target: "codex", os, node: JSON.parse(SOURCE).node["24"], profile: "probe", expectedVersion: "99.0.0" }),
+  runner_id: index + 1, started_at: "2026-12-01T00:00:00Z", conclusion: "success" })) }];
+const radarInput = (reports) => ({ attempts: radarAttempts(reports), client: "codex", section: readAcceptance("codex"), reports, source: radarSource,
+  inventory: radarInventory, ciContracts: "success", platformResult: "success" });
+test("two-OS radar proposals name the missing platform and write no promotable files", (t) => {
+  const reports = ["ubuntu-24.04", "windows-2025"].map((os) => radarReport(os));
+  const decision = decideRadarPromotion(radarInput(reports));
+  assert.equal(decision.decision, "radar-proposal"); assert.deepEqual(decision.pendingPlatforms, ["macos-15"]);
+  assert.match(decision.dispatch, /compat-radar.yml --ref main -f plugin_source=main -f include_macos=true -f expected_sha=a{40}/);
+  const output = scratch(t);
+  writeFileSync(join(output, "client-acceptance.diff"), "stale");
+  const refresh = proposeRadar({ reports, inventory: { codex: radarInventory }, source: radarSource, output, attempts: radarAttempts(reports),
+    platformResult: "skipped", ciContracts: "success" });
+  assert.equal(refresh.changed, false);
+  for (const file of ["client-acceptance.diff", "client-acceptance.proposed.json"]) assert.equal(existsSync(join(output, file)), false);
+});
+test("one frozen three-OS main candidate with successful L1 and contracts produces a validated manifest diff", (t) => {
+  const reports = ["ubuntu-24.04", "windows-2025", "macos-15"].map((os) => radarReport(os));
+  assert.equal(decideRadarPromotion(radarInput(reports)).decision, "candidate");
+  const output = scratch(t);
+  const refresh = proposeRadar({ reports, inventory: { codex: radarInventory }, source: radarSource, output, attempts: radarAttempts(reports),
+    platformResult: "success", ciContracts: "success" });
+  assert.equal(refresh.changed, true);
+  const section = readAcceptance("codex", join(output, "client-acceptance.proposed.json"));
+  assert.equal(section.accepted.version, "99.0.0"); assert.ok(existsSync(join(output, "client-acceptance.diff")));
+});
+for (const [field, value] of [["candidateSha", "d".repeat(40)], ["packageSha256", "d".repeat(64)], ["packageArtifactName", "another"], ["runId", "456"], ["attempt", 2], ["expectedVersion", "98.0.0"]]) {
+  test(`promotion rejects mixed ${field} provenance`, () => {
+    const reports = [radarReport("ubuntu-24.04"), radarReport("windows-2025"), radarReport("macos-15", { [field]: value })];
+    assert.notEqual(decideRadarPromotion(radarInput(reports)).decision, "candidate");
+    assert.ok(decideRadarPromotion(radarInput(reports)).reasons.some((reason) => ["PROVENANCE_MISMATCH", "REPORT_INVALID"].includes(reason)));
+  });
+}
+for (const gate of ["ciContracts", "platformResult"]) for (const status of ["success", "failure", "cancelled", "skipped"]) {
+  test(`promotion requires ${gate} success, not ${status}`, () => {
+    const input = radarInput(["ubuntu-24.04", "windows-2025", "macos-15"].map((os) => radarReport(os)));
+    assert.equal(decideRadarPromotion({ ...input, [gate]: status }).decision === "candidate", status === "success");
+  });
+}
+test("published evidence cannot promote main, and unconfirmed cleanup cannot promote any candidate", () => {
+  const input = radarInput(["ubuntu-24.04", "windows-2025", "macos-15"].map((os) => radarReport(os)));
+  assert.deepEqual(decideRadarPromotion({ ...input, source: { ...radarSource, pluginSource: "published" } }).reasons, ["PLUGIN_SOURCE_NOT_MAIN"]);
+  input.reports[0].cleanupConfirmed = false;
+  assert.deepEqual(decideRadarPromotion(input).reasons, ["REPORT_NOT_PASSED"]);
+});
+
+
+test("partial rerun greens may advise, but never mix attempts into a promotable manifest", () => {
+  const reports = [radarReport("ubuntu-24.04"), radarReport("windows-2025", { actualVersion: null, status: "failed",
+    firstFailure: { stage: "install", code: "INSTALL_FAILED", message: "Check failed." } }), radarReport("windows-2025", { attempt: 2 })];
+  const first = radarAttempts(reports)[0];
+  first.jobs[1].conclusion = "failure";
+  const second = { attempt: 2, status: "COMPLETE", jobs: first.jobs.map((job, index) => index === 1
+    ? { ...job, runner_id: 99, started_at: "2026-12-01T01:00:00Z", conclusion: "success" } : job) };
+  const input = { ...radarInput(reports), source: { ...radarSource, attempt: 2 }, attempts: [first, second] };
+  assert.equal(decideRadarPromotion(input).decision, "radar-proposal");
+  reports.push(radarReport("macos-15"));
+  const mac = radarAttempts([reports.at(-1)])[0].jobs[0]; mac.runner_id = 10;
+  first.jobs.push(mac); second.jobs.push(mac);
+  assert.deepEqual(decideRadarPromotion(input).reasons, ["PROVENANCE_MISMATCH"]);
+});
+
+test("a complete same-attempt rerun can promote after earlier failures without a recorded runtime version", () => {
+  const platforms = ["ubuntu-24.04", "windows-2025", "macos-15"];
+  const reports = platforms.flatMap((os) => [radarReport(os, { actualVersion: null, status: "failed",
+    firstFailure: { stage: "install", code: "INSTALL_FAILED", message: "Check failed." } }), radarReport(os, { attempt: 2 })]);
+  const first = radarAttempts(reports)[0];
+  first.jobs.forEach((job) => { job.conclusion = "failure"; });
+  const second = { attempt: 2, status: "COMPLETE", jobs: first.jobs.map((job, index) => ({ ...job,
+    runner_id: 100 + index, started_at: "2026-12-01T01:00:00Z", conclusion: "success" })) };
+  assert.equal(decideRadarPromotion({ ...radarInput(reports), source: { ...radarSource, attempt: 2 }, attempts: [first, second] }).decision, "candidate");
+});
+
+for (const conclusion of ["cancelled", "failure", null]) test(`a ${conclusion} rerun with no report cannot propose or promote old green`, (t) => {
+  const reports = ["ubuntu-24.04", "windows-2025", "macos-15"].map((os) => radarReport(os));
+  const first = radarAttempts(reports)[0];
+  const second = { attempt: 2, status: "COMPLETE", jobs: first.jobs.map((job, index) => index === 1
+    ? { ...job, runner_id: 99, started_at: "2026-12-01T01:00:00Z", conclusion } : job) };
+  const input = { ...radarInput(reports), source: { ...radarSource, attempt: 2 }, attempts: [first, second] };
+  assert.deepEqual(decideRadarPromotion(input).reasons, ["REPORT_MISSING"]);
+  const output = scratch(t);
+  const result = proposeRadar({ ...input, inventory: { codex: radarInventory }, output });
+  assert.equal(result.changed, false);
+  assert.equal(existsSync(join(output, "client-acceptance.diff")), false);
+  assert.equal(existsSync(join(output, "client-acceptance.proposed.json")), false);
+});
+
+test("promotion requires complete attempt listings and successful actual executions", () => {
+  const reports = ["ubuntu-24.04", "windows-2025", "macos-15"].map((os) => radarReport(os));
+  for (const attempts of [[], [{ attempt: 1, status: "MISSING", jobs: null }]]) {
+    assert.deepEqual(decideRadarPromotion({ ...radarInput(reports), attempts }).reasons, ["JOB_EXECUTION_UNCONFIRMED"]);
   }
-  const propose = steps.find((step) => step.run?.startsWith("node scripts/ci/shared/client-acceptance-refresh.mjs "));
-  assert.deepEqual(propose, { uses: undefined, shell: "bash", WORKBUDDY_MATRIX: "${{ needs.workbuddy-releases.outputs.matrix }}",
-    run: 'node scripts/ci/shared/client-acceptance-refresh.mjs propose --inputs "$RUNNER_TEMP/acceptance-refresh-inputs" --output '
-      + '"$RUNNER_TEMP/acceptance-refresh" --github-summary "$GITHUB_STEP_SUMMARY"' });
-  assert.deepEqual(steps.at(-1), { uses: "actions/upload-artifact@v7", if: "always()", name: "client-acceptance-refresh-attempt${{ github.run_attempt }}",
-    path: "${{ runner.temp }}/acceptance-refresh", "if-no-files-found": "warn", "retention-days": "30" });
+  const input = radarInput(reports); input.attempts[0].jobs[0].conclusion = "cancelled";
+  assert.deepEqual(decideRadarPromotion(input).reasons, ["JOB_NOT_SUCCESSFUL"]);
 });

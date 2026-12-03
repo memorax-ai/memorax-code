@@ -269,15 +269,14 @@ test("a pull request freezes the recorded acceptance releases and fails on a mis
     assert.equal(cell.cursor, releases[cell.release][pinned[cell.os]].version);
     assert.equal(cell.nodeVersion, nodes[cell.node]);
   }
-  assert.deepEqual(include.filter((cell) => cell.node !== "24"), [{ os: "ubuntu-24.04", node: "22", nodeVersion: nodes["22"],
-    cursor: releases.baseline["linux-x64"].version, release: "baseline", channel: "baseline" }]);
-  // An accepted release identical to the baseline runs once per platform.
+  assert.deepEqual(include.map((cell) => [cell.os, cell.node, cell.channel, cell.profile]), [["ubuntu-24.04", "24", "accepted", "probe"]]);
+  assert.deepEqual(acceptedMatrix(releases, { mode: "release" }), acceptedMatrix(releases));
+  assert.deepEqual(acceptedMatrix(releases, { mode: "diagnostic" }).include.map((cell) => [cell.os, cell.profile]),
+    [["ubuntu-24.04", "full"], ["macos-15", "full"], ["windows-2025", "full"]]);
+  assert.throws(() => acceptedMatrix(releases, { mode: "invalid" }));
   const same = structuredClone(section);
   same.accepted = { ...structuredClone(section.baseline), platforms: { ...structuredClone(section.baseline.platforms),
     "linux-x64": { ...section.baseline.platforms["linux-x64"], hashSource: "official-apt-sha256", size: 200 } } };
-  assert.deepEqual(acceptedMatrix(acceptedReleases(same)).include.map((cell) => [cell.os, cell.node, cell.channel]), [
-    ["ubuntu-24.04", "24", "baseline+accepted"], ["ubuntu-24.04", "22", "baseline"], ["macos-15", "24", "baseline+accepted"],
-    ["windows-2025", "24", "baseline+accepted"]]);
   const changed = (value, channel, platform, change) => {
     const copy = structuredClone(value), entry = change(copy[channel].platforms[platform]);
     if (entry === undefined) delete copy[channel].platforms[platform];

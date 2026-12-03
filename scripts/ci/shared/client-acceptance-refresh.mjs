@@ -12,6 +12,9 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { MANIFEST, readAcceptance, readNodeVersions } from "./client-acceptance.mjs";
 import { CLIENTS as RESULTS, defers } from "./client-result.mjs";
+import { observationJobName, observationResult, readAttempts } from "./acceptance-job-attempts.mjs";
+import { readReports, validateReport } from "./acceptance-result.mjs";
+import { validateAcceptance } from "./client-acceptance.mjs";
 import { matrixRows, workbuddyJobName } from "./release-acceptance.mjs";
 
 const SCHEMA = 1;
@@ -231,7 +234,7 @@ function unifiedDiff(before, after, path = MANIFEST_PATH) {
 }
 
 // Every decision with its client and, for WorkBuddy, its platform.
-const decisions = (clients) => Object.entries(clients).flatMap(([client, item]) => (client === "workbuddy"
+const decisions = (clients) => Object.entries(clients).flatMap(([client, item]) => (client === "workbuddy" && item.platforms
   ? Object.entries(item.platforms).map(([platform, decision]) => [client, platform, decision]) : [[client, null, item]]));
 const later = (accepted) => ({ decision: "not-candidate", version: null, accepted, reasons: ["LATER_ATTEMPT"], sources: [] });
 
@@ -297,7 +300,7 @@ export function render(refresh) {
     "| Client | Latest | Accepted | Decision | Reasons |", "| --- | --- | --- | --- | --- |",
     ...all.map(([client, platform, item]) => `| ${client}${platform ? ` ${platform}` : ""} | ${item.version ?? "none"} | ${
       item.accepted ?? "none"} | ${item.decision} | ${[...item.reasons, ...(item.sha256Status ? [`download SHA-256 ${item.sha256Status}`] : [])]
-      .join("; ") || "none"} |`), "", ""].join("\n");
+      .concat(item.pendingPlatforms?.length ? [`pending: ${item.pendingPlatforms.join(", ")}`, item.dispatch ?? ""] : []).join("; ") || "none"} |`), "", ""].join("\n");
 }
 
 function parseOptions(args) {
@@ -311,9 +314,93 @@ function parseOptions(args) {
 }
 
 // Always writes refresh.json and the summary; exits 1 only when this step's own contract breaks.
+// Unified radar evidence deliberately does not reuse the legacy per-job ledger.
+// Every candidate is frozen to one run AND attempt; advisory two-OS greens never
+// create a manifest or diff. Source metadata comes from the resolver inventory.
+export function decideRadarPromotion({ client, section, reports, source, inventory, platformResult, ciContracts, attempts = [] }) {
+  const result = { decision: "not-candidate", version: inventory?.version ?? null, accepted: section.accepted.version ?? null, reasons: [], pendingPlatforms: [] };
+  const reject = (reason) => ({ ...result, reasons: [reason] });
+  if (source.pluginSource !== "main" || reports.some((report) => report?.pluginSource !== "main")) return reject("PLUGIN_SOURCE_NOT_MAIN");
+  if (ciContracts !== "success") return reject("CI_CONTRACTS_NOT_SUCCESSFUL");
+  if (!["codex", "claude", "opencode", "codebuddy"].includes(client)) return reject("DESKTOP_PROMOTION_REQUIRES_RUNTIME_PROVENANCE");
+  if (!inventory || !VERSION[3].test(inventory.version ?? "") || !/^sha512-[A-Za-z0-9+/]{86}==$/.test(inventory.integrity ?? "")
+    || !/^[a-f0-9]{40}$/.test(inventory.shasum ?? "")) return reject("RESOLVED_SOURCE_INVALID");
+  const compared = compareVersion(inventory.version, section.accepted.version, { deferred: section.deferred, parts: 3 });
+  if (compared.decision !== "candidate" || compared.reasons.length) return { ...result, ...compared };
+  const required = Object.keys(RUNNERS), byOs = new Map();
+  for (const report of reports) {
+    try { validateReport(report); } catch { return reject("REPORT_INVALID"); }
+    if (["candidateSha", "packageSha256", "packageArtifactName", "runId"].some((field) => report[field] !== source[field])
+      || report.attempt > source.attempt
+      || report.expectedVersion !== inventory.version) return reject("PROVENANCE_MISMATCH");
+    if (report.layer !== "L3" || report.target !== client || report.channel !== "latest" || report.profile !== "probe"
+      || report.node !== readNodeVersions()["24"] || !required.includes(report.os)) return reject("UNIT_MISMATCH");
+  }
+  for (const os of required) {
+    const unit = { target: client, os, node: readNodeVersions()["24"], profile: "probe", expectedVersion: inventory.version };
+    const planned = reports.some((report) => report.os === os)
+      || attempts.some((entry) => entry.jobs?.some((job) => job.name === observationJobName(unit)));
+    if (!planned) continue;
+    const observed = observationResult(unit, reports, attempts, source);
+    if (observed.status !== "passed") return reject(observed.reason);
+    byOs.set(os, observed.report);
+  }
+  result.pendingPlatforms = required.filter((os) => !byOs.has(os));
+  if (result.pendingPlatforms.length) {
+    if (!["ubuntu-24.04", "windows-2025"].every((os) => byOs.has(os))) return reject("DAILY_PLATFORMS_INCOMPLETE");
+    return { ...result, decision: "radar-proposal", dispatch: `gh workflow run compat-radar.yml --ref main -f plugin_source=main -f include_macos=true -f expected_sha=${source.candidateSha}` };
+  }
+  if ([...byOs.values()].some((report) => report.attempt !== source.attempt)) return reject("PROVENANCE_MISMATCH");
+  if (platformResult !== "success") return reject("PLATFORM_RESULT_NOT_SUCCESSFUL");
+  return { ...result, decision: "candidate" };
+}
+export function proposeRadar({ reports, inventory, source, output, platformResult, ciContracts, attempts = [], manifest = MANIFEST, now = new Date() }) {
+  const original = readFileSync(manifest, "utf8"), proposed = JSON.parse(original), clients = {};
+  const key = `${source.runId}/${source.attempt}`;
+  let changed = false;
+  for (const client of ["codex", "claude", "opencode", "codebuddy"]) {
+    const section = readAcceptance(client, manifest);
+    const decision = decideRadarPromotion({ client, section, reports: reports.filter((item) => item?.target === client),
+      source, inventory: inventory[client], platformResult, ciContracts, attempts });
+    clients[client] = decision;
+    if (decision.decision !== "candidate") continue;
+    const { version, integrity, shasum } = inventory[client];
+    proposed.clients[client].accepted = { version, integrity, shasum, acceptance: [{ run: key, result: "passed" }] };
+    changed = true;
+  }
+  for (const client of ["cursor", "workbuddy"]) {
+    const observed = reports.filter((report) => report?.target === client);
+    if (observed.length) clients[client] = { decision: "not-candidate", version: null, accepted: null,
+      reasons: ["DESKTOP_PROMOTION_REQUIRES_RUNTIME_PROVENANCE"], pendingPlatforms: [] };
+  }
+  mkdirSync(output, { recursive: true });
+  for (const file of ["client-acceptance.proposed.json", "client-acceptance.diff"]) rmSync(join(output, file), { force: true });
+  if (changed) {
+    proposed.runs[key] = { event: "workflow_dispatch", head: source.candidateSha, date: now.toISOString().slice(0, 10) };
+    for (const client of CLIENTS) validateAcceptance(client, proposed);
+    const proposal = serialize(proposed, original);
+    writeFileSync(join(output, "client-acceptance.proposed.json"), proposal);
+    writeFileSync(join(output, "client-acceptance.diff"), unifiedDiff(original, proposal));
+  }
+  const refresh = { schemaVersion: 1, run: { id: source.runId, attempt: source.attempt }, changed, clients };
+  writeFileSync(join(output, "refresh.json"), JSON.stringify(refresh, null, 2) + "\n");
+  return refresh;
+}
+
 export function runCli(args, { env = process.env, now = new Date(), manifest = MANIFEST } = {}) {
   const [command, ...rest] = args;
   const options = parseOptions(rest);
+  if (command === "radar") {
+    const input = JSON.parse(readFileSync(options.inventory, "utf8"));
+    if (env.GITHUB_RUN_ID === input.runId && env.GITHUB_SHA === input.candidateSha) input.attempt = Number(env.GITHUB_RUN_ATTEMPT);
+    const loaded = readReports(options.reports);
+    if (loaded.issues.length) throw new Error("REFRESH_REPORTS_INVALID");
+    const refresh = proposeRadar({ reports: loaded.reports, inventory: input.clients, source: input,
+      output: options.output, platformResult: env.PLATFORM_RESULT, ciContracts: env.CI_CONTRACTS_RESULT,
+      attempts: readAttempts(options["api-dir"], input.attempt, input.runId), manifest, now });
+    if (options["github-summary"]) appendFileSync(options["github-summary"], render(refresh));
+    return 0;
+  }
   if (command !== "propose" || !options.inputs || !options.output) throw new Error(USAGE);
   let refresh;
   try {

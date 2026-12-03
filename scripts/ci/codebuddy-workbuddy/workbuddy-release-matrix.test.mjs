@@ -148,30 +148,22 @@ function acceptedEntry(platform) {
   return { desktop: { version: value.version, url: value.url, sha256: value.sha256hash }, runtime: { version: "2.160.1" } };
 }
 
-test("WorkBuddy pull requests run each platform's recorded baseline and accepted release and retain the Linux minimum Node baseline", () => {
-  // The recorded manifest passes the release validators, and its baselines are the ones pinned in code.
-  const section = readAcceptance("workbuddy");
-  for (const { release } of acceptedMatrix(section).include) assert.deepEqual(validateRelease(release, release.platform), release);
-  for (const platform of platforms) {
-    const rows = acceptedMatrix(section).include.filter((row) => row.node === "24" && row.release.platform === platform);
-    assert.deepEqual(rows[0].release, { ...baselineRelease(platform), channel: rows.length === 1 ? "baseline+accepted" : "baseline" });
-    assert.ok(rows.length === 1 || rows[1].release.channel === "accepted");
-    const { desktop, runtime } = section.accepted.platforms[platform], { release } = rows.at(-1);
-    assert.deepEqual([release.desktopVersion, release.url, release.sha256, release.runtimeVersion],
-      [desktop.version, desktop.url, desktop.sha256, runtime.version]);
-  }
-  for (const updated of [[], ["linux-x64-deb"], ["darwin-arm64", "win32-x64-user"], platforms]) {
-    const { include } = acceptedMatrix(pinnedSection(Object.fromEntries(updated.map((platform) => [platform, acceptedEntry(platform)]))));
-    assert.equal(include.length, 4 + updated.length);
-    for (const row of include) assert.equal(row.nodeVersion, nodes[row.node]);
-    const minimum = include.filter((row) => row.node === "20");
-    assert.equal(minimum.length, 1);
-    assert.equal(minimum[0].os, "ubuntu-24.04");
-    assert.deepEqual(minimum[0].release, baselineRelease("linux-x64-deb"));
-    for (const platform of platforms) {
-      const rows = include.filter((row) => row.node === "24" && row.release.platform === platform);
-      assert.deepEqual(rows.map((row) => row.release.channel), updated.includes(platform) ? ["baseline", "accepted"] : ["baseline+accepted"]);
+test("WorkBuddy PR uses only pinned Linux and Windows accepted probes; release adds Linux baseline minimum Node", () => {
+  for (const section of [readAcceptance("workbuddy"), pinnedSection()]) {
+    const rows = acceptedMatrix(section).include;
+    assert.deepEqual(rows.map((row) => [row.os, row.node, row.profile, row.release.channel]),
+      [["ubuntu-24.04", "24", "probe", "accepted"], ["windows-2025", "24", "probe", "accepted"]]);
+    for (const row of rows) {
+      assert.equal(row.nodeVersion, nodes[row.node]);
+      assert.deepEqual(validateRelease(row.release, row.release.platform), row.release);
+      const { desktop, runtime } = section.accepted.platforms[row.release.platform];
+      assert.deepEqual([row.release.desktopVersion, row.release.url, row.release.sha256, row.release.runtimeVersion],
+        [desktop.version, desktop.url, desktop.sha256, runtime.version]);
     }
+    const release = acceptedMatrix(section, { mode: "release" }).include;
+    assert.deepEqual(release.slice(0, 2), rows);
+    assert.deepEqual(release[2], { os: "ubuntu-24.04", arch: "x64", node: "20", nodeVersion: nodes["20"], profile: "probe", release: baselineRelease("linux-x64-deb") });
+    assert.ok(release.every((row) => row.release.channel !== "latest"));
   }
 });
 
@@ -374,4 +366,31 @@ test("Windows fallback is limited to a missing exact manifest, never transport o
       InstallerUrl: baselineRelease("win32-x64-user").url, InstallerSha256: "a".repeat(64) }] } }]) {
     await assert.rejects(fallbackDiscovery(options).run());
   }
+});
+
+
+test("weekly WorkBuddy radar resolves exactly two latest runtimes and a static macOS package", async () => {
+  const calls = [];
+  const matrix = await resolveLatest({ mode: "radar", fetchText: async (url) => {
+    calls.push(url);
+    const platform = new URL(url).searchParams.get("platform").slice("workbuddy-".length);
+    return JSON.stringify(feed(platform, true));
+  } });
+  assert.equal(calls.length, 3);
+  assert.deepEqual(matrix.include.map((row) => [row.os, row.node, row.profile, row.release.channel]), [
+    ["ubuntu-24.04", "24", "probe", "latest"], ["macos-15", "24", "static-package", "latest"], ["windows-2025", "24", "probe", "latest"],
+  ]);
+});
+
+test("radar refuses a missing latest winget manifest without looking for an older fallback", async () => {
+  const calls = [];
+  await assert.rejects(resolveLatest({ mode: "radar", parseYaml: () => assert.fail("No manifest exists"), fetchText: async (url) => {
+    calls.push(url);
+    if (url.endsWith("/commits/master")) return JSON.stringify({ sha: "a".repeat(40) });
+    if (url.endsWith(".yaml")) throw Object.assign(new Error("Missing manifest"), { status: 404 });
+    const platform = new URL(url).searchParams.get("platform").slice("workbuddy-".length);
+    return JSON.stringify({ ...feed(platform, true), ...(platform === "win32-x64-user" ? { sha256hash: "" } : {}) });
+  } }), { code: "WORKBUDDY_LATEST_WIN32_X64_USER_WINGET_MANIFEST_FAILED" });
+  assert.equal(calls.filter((url) => url.endsWith(".yaml")).length, 1);
+  assert.ok(calls.every((url) => !url.includes("/contents/")));
 });

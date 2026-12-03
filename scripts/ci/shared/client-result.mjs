@@ -15,7 +15,7 @@ import { matrixRows, readListing, workbuddyJobName } from "./release-acceptance.
 const SCHEMA = 1;
 const PASSING = ["passed", "client-release-deferred"];
 const USAGE = "Usage: client-result.mjs decide --client <id> --needs <json> --api-dir <dir> --output <file> [--github-summary <file>]";
-const rowFields = (prefix, key) => ({ name: (row) => `${prefix} ${row.channel} ${row[key]} (${row.os}, Node ${row.node})`,
+const rowFields = (prefix, key) => ({ name: (row) => `${prefix} ${row.channel} ${row[key]} (${row.os}, Node ${row.node}${row.profile ? `, ${row.profile}` : ""})`,
   channel: (row) => row.channel, version: (row) => row[key], platform: () => undefined, deferred: () => false });
 // Each client's matrix job, the job output its matrix comes from, and how the workflow names a cell and reads its channel
 // and version. Only WorkBuddy cells name a release platform and can be marked deferred.

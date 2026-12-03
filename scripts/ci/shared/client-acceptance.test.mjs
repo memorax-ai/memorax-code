@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { CHANNELS, MANIFEST, npmMatrix, pinNodeVersions, readAcceptance, readNodeVersions, runCli, validateAcceptance, validateNodeVersions, verifyNpm } from "./client-acceptance.mjs";
+import { CHANNELS, MANIFEST, deduplicateMatrix, npmMatrix, pinNodeVersions, readAcceptance, readNodeVersions, runCli, validateAcceptance, validateNodeVersions, verifyNpm } from "./client-acceptance.mjs";
 
 const SCRIPT = fileURLToPath(new URL("./client-acceptance.mjs", import.meta.url));
 const ROOT = new URL("../../../", import.meta.url);
@@ -46,39 +46,34 @@ test("the manifest pins a baseline and an accepted release of every native clien
   assert.deepEqual(Object.keys(manifest.clients).sort(), [...NPM, "cursor", "workbuddy"].sort());
 });
 
-// A routine refresh changes only the accepted versions; the baselines move with the code that the latest-resolving steps run.
-test("pinned npm matrices keep the baseline and oldest Node of the steps that resolve latest", () => {
-  const steps = workflow.split("\n      - ");
+test("PR keeps accepted full on three OSes and baseline probe on Ubuntu only", () => {
   for (const client of NPM) {
-    const step = steps.find((item) => item.includes(`\n        id: ${client}-versions\n`));
-    assert.ok(step, client);
-    const baseline = step.match(/^          const baseline = '([^']+)';$/m)?.[1];
-    const floor = step.match(new RegExp(`^          include\\.push\\(\\{ os: 'ubuntu-24\\.04', node: '(\\d+)', ${client}: baseline, channel: 'baseline' \\}\\);$`, "m"))?.[1];
-    assert.ok(baseline && floor, client);
-    // The latest-resolving matrix takes its exact Node releases from the manifest as well.
-    assert.match(step, /^          import \{ pinNodeVersions \} from '\.\/scripts\/ci\/shared\/client-acceptance\.mjs';$/m, client);
-    assert.match(step, /^          appendFileSync\(process\.env\.GITHUB_OUTPUT, `matrix=\$\{JSON\.stringify\(\{ include: pinNodeVersions\(include\) \}\)\}\\n`\);$/m, client);
-    const section = readAcceptance(client);
-    assert.equal(section.baseline.version, baseline, client);
-    assert.deepEqual(npmMatrix(client, section).include[3], { os: "ubuntu-24.04", node: floor, nodeVersion: manifest.node[floor],
-      [client]: baseline, channel: "baseline" });
+    const section = readAcceptance(client), rows = npmMatrix(client, section).include;
+    assert.equal(rows.length, 4);
+    assert.deepEqual(rows.filter((row) => row.channel === "accepted").map((row) => [row.os, row.node, row.profile]),
+      PLATFORMS.map((os) => [os, "24", "full"]));
+    assert.deepEqual(rows.filter((row) => row.channel === "baseline").map((row) => [row.os, row.node, row.profile]), [["ubuntu-24.04", "24", "probe"]]);
+    assert.ok(rows.every((row) => row.nodeVersion === manifest.node[row.node]));
   }
 });
-
-test("an npm client runs its baseline on every platform and its oldest Node, and the accepted version only where it differs", () => {
-  const section = (accepted) => ({ baseline: { version: "1.2.3" }, accepted: { version: accepted } });
-  const node = (major) => ({ node: major, nodeVersion: manifest.node[major] });
-  assert.deepEqual(npmMatrix("claude", section("1.3.0")), { include: [
-    ...PLATFORMS.map((os) => ({ os, ...node("24"), claude: "1.2.3", channel: "baseline" })),
-    { os: "ubuntu-24.04", ...node("22"), claude: "1.2.3", channel: "baseline" },
-    ...PLATFORMS.map((os) => ({ os, ...node("24"), claude: "1.3.0", channel: "accepted" })),
-  ] });
-  assert.deepEqual(npmMatrix("codex", section("1.2.3")), { include: [
-    ...PLATFORMS.map((os) => ({ os, ...node("24"), codex: "1.2.3", channel: "baseline+accepted" })),
-    { os: "ubuntu-24.04", ...node("20"), codex: "1.2.3", channel: "baseline" },
-  ] });
-  for (const client of ["cursor", "workbuddy", "toString"]) {
-    assert.throws(() => npmMatrix(client, section("1.3.0")), { code: "CLIENT_ACCEPTANCE_ARGUMENTS_INVALID" });
+test("release never blocks on latest and retains baseline minimum Node even for identical versions", () => {
+  for (const client of NPM) {
+    const section = structuredClone(readAcceptance(client)); section.accepted = structuredClone(section.baseline);
+    const rows = npmMatrix(client, section, manifest.node, { mode: "release" }).include;
+    assert.equal(rows.length, 5);
+    assert.ok(rows.every((row) => row.channel !== "latest"));
+    assert.deepEqual(rows.filter((row) => row.channel === "baseline").map((row) => [row.os, row.node, row.profile]),
+      [["ubuntu-24.04", "24", "probe"], ["ubuntu-24.04", client === "claude" ? "22" : "20", "probe"]]);
+  }
+  assert.throws(() => npmMatrix("cursor", {}, manifest.node));
+  assert.throws(() => npmMatrix("codex", readAcceptance("codex"), manifest.node, { mode: "invalid" }));
+});
+test("matrix deduplication requires identical version, source, OS, Node and profile", () => {
+  const baseline = { channel: "baseline", os: "ubuntu-24.04", node: "24", profile: "probe", version: "1.2.3", integrity: "sha512-one", shasum: "one" };
+  const source = (row) => [row.version, row.integrity, row.shasum];
+  assert.equal(deduplicateMatrix([baseline, { ...baseline, channel: "accepted" }], source)[0].channel, "baseline+accepted");
+  for (const patch of [{ version: "1.2.4" }, { integrity: "sha512-two" }, { shasum: "two" }, { os: "macos-15" }, { node: "20" }, { profile: "full" }]) {
+    assert.equal(deduplicateMatrix([baseline, { ...baseline, channel: "accepted", ...patch }], source).length, 2);
   }
 });
 
@@ -103,7 +98,7 @@ test("each Node major is pinned to one exact release, and .node-version and the 
 test("every setup-node installs a pinned Node release", async () => {
   const ci = (await readFile(new URL(".github/workflows/ci.yml", ROOT), "utf8")).replaceAll("\r\n", "\n");
   const pinned = (node) => `        with:\n          ${node}\n          package-manager-cache: false\n`;
-  for (const [source, matrix, file] of [[workflow, 7, 16], [ci, 0, 2]]) {
+  for (const [source, matrix, file] of [[workflow, 8, 16], [ci, 0, 2]]) {
     const blocks = source.split(/^      - uses: actions\/setup-node@\S+\n/m).slice(1).map((step) => step.match(/^(?: {8}.*\n)*/)[0]);
     assert.equal(blocks.filter((block) => block === pinned("node-version: ${{ matrix.nodeVersion }}")).length, matrix);
     assert.equal(blocks.filter((block) => block === pinned("node-version-file: .node-version")).length, file);

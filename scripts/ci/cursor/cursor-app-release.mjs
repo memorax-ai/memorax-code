@@ -216,16 +216,12 @@ export function acceptedReleases(section) {
   return Object.freeze(inventory);
 }
 
-export function acceptedMatrix(releases) {
-  const include = [];
-  for (const [os, platform] of acceptedPlatforms) {
-    const baseline = releases.baseline[platform], accepted = releases.accepted[platform];
-    const same = ["version", "commitSha", "url", "sha256", "debVersion"].every((key) => baseline[key] === accepted[key]);
-    include.push({ os, node: "24", cursor: baseline.version, release: "baseline", channel: same ? "baseline+accepted" : "baseline" });
-    if (platform === "linux-x64") include.push({ os, node: "22", cursor: baseline.version, release: "baseline", channel: "baseline" });
-    if (!same) include.push({ os, node: "24", cursor: accepted.version, release: "accepted", channel: "accepted" });
-  }
-  return { include: pinNodeVersions(include) };
+export function acceptedMatrix(releases, { mode = "pr" } = {}) {
+  check(["pr", "release", "diagnostic"].includes(mode), "CURSOR_RELEASE_ARGUMENTS_INVALID");
+  const selected = mode === "diagnostic" ? acceptedPlatforms : acceptedPlatforms.slice(0, 1);
+  return { include: pinNodeVersions(selected.map(([os, platform]) => ({ os, node: "24",
+    cursor: releases.accepted[platform].version, release: "accepted", channel: "accepted",
+    profile: mode === "diagnostic" ? "full" : "probe" }))) };
 }
 
 async function main(args) {
@@ -236,9 +232,9 @@ async function main(args) {
     return;
   }
   if (command === "accepted") {
-    check(args.length === 2 && value.length > 0, "CURSOR_RELEASE_ARGUMENTS_INVALID");
+    check((args.length === 2 || (args.length === 4 && args[2] === "--mode")) && value.length > 0, "CURSOR_RELEASE_ARGUMENTS_INVALID");
     const releases = acceptedReleases(readAcceptance("cursor"));
-    const matrix = acceptedMatrix(releases);
+    const matrix = acceptedMatrix(releases, { mode: args[3] ?? "pr" });
     try { await writeFile(value, JSON.stringify(releases, null, 2) + "\n", { flag: "wx", mode: 0o600 }); }
     catch { fail("CURSOR_RELEASE_FREEZE_FAILED"); }
     const { GITHUB_OUTPUT: output, GITHUB_STEP_SUMMARY: summary } = process.env;
@@ -246,7 +242,7 @@ async function main(args) {
     if (summary) {
       appendFileSync(summary, `Cursor App pinned acceptance inputs: baseline **${releases.baseline["linux-x64"].version}**, `
         + `accepted **${releases.accepted["linux-x64"].version}**; every download must match its pinned SHA-256.\n\n`
-        + `${matrix.include.length} required Linux, macOS and Windows App jobs, including Linux baseline on Node 22. `
+        + `${matrix.include.length} accepted App job(s): ${matrix.include.map((row) => `${row.os}, Node ${row.node}, ${row.profile}`).join("; ")}. `
         + "No latest lookup and no version fallback.\n");
     }
     console.log(JSON.stringify(releases));

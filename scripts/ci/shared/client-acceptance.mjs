@@ -117,13 +117,32 @@ export function pinNodeVersions(include, versions = readNodeVersions()) {
   });
 }
 
-export function npmMatrix(client, section, nodeVersions = readNodeVersions()) {
-  check(npmClient(client), "CLIENT_ACCEPTANCE_ARGUMENTS_INVALID");
-  const { baseline, accepted } = section;
-  const same = accepted.version === baseline.version;
-  const include = PLATFORMS.map((os) => ({ os, node: "24", [client]: baseline.version, channel: same ? "baseline+accepted" : "baseline" }));
-  include.push({ os: "ubuntu-24.04", node: NODE_FLOOR[client], [client]: baseline.version, channel: "baseline" });
-  if (!same) include.push(...PLATFORMS.map((os) => ({ os, node: "24", [client]: accepted.version, channel: "accepted" })));
+// Channel is descriptive, not part of execution identity. The profile and Node
+// release remain distinct even when baseline and accepted name the same source.
+export function deduplicateMatrix(rows, sourceOf) {
+  const unique = new Map();
+  for (const row of rows) {
+    const key = JSON.stringify([sourceOf(row), row.os, row.node, row.profile]);
+    const previous = unique.get(key);
+    if (previous) previous.channel = [...new Set([...previous.channel.split("+"), ...row.channel.split("+")])].sort((a, b) => ["baseline", "accepted", "latest"].indexOf(a) - ["baseline", "accepted", "latest"].indexOf(b)).join("+");
+    else unique.set(key, { ...row });
+  }
+  return [...unique.values()];
+}
+
+export function npmMatrix(client, section, nodeVersions = readNodeVersions(), { mode = "pr" } = {}) {
+  check(npmClient(client) && ["pr", "release", "radar"].includes(mode), "CLIENT_ACCEPTANCE_ARGUMENTS_INVALID");
+  const rows = mode === "radar"
+    ? ["ubuntu-24.04", "windows-2025"].map((os) => ({ os, node: "24", [client]: section.latest.version, channel: "latest", profile: "probe" }))
+    : [
+      ...PLATFORMS.map((os) => ({ os, node: "24", [client]: section.accepted.version, channel: "accepted", profile: "full" })),
+      { os: "ubuntu-24.04", node: "24", [client]: section.baseline.version, channel: "baseline", profile: "probe" },
+      ...(mode === "release" ? [{ os: "ubuntu-24.04", node: NODE_FLOOR[client], [client]: section.baseline.version, channel: "baseline", profile: "probe" }] : []),
+    ];
+  const include = deduplicateMatrix(rows, (row) => {
+    const entry = section[row.channel];
+    return [entry.version, section.package, section.registry, entry.integrity, entry.shasum];
+  });
   return { include: pinNodeVersions(include, nodeVersions) };
 }
 
@@ -143,17 +162,25 @@ export async function verifyNpm(section, { npm = ["npm"] } = {}) {
 }
 
 export async function runCli(args, { env = process.env, npm, file } = {}) {
-  const [command, client] = args;
-  check(command === "npm-matrix" && args.length === 2 && npmClient(client), "CLIENT_ACCEPTANCE_ARGUMENTS_INVALID");
-  const section = readAcceptance(client, file);
+  const [command, client, flag, mode = "pr"] = args;
+  check(command === "npm-matrix" && (args.length === 2 || (args.length === 4 && flag === "--mode")) && ["pr", "release", "radar"].includes(mode) && npmClient(client), "CLIENT_ACCEPTANCE_ARGUMENTS_INVALID");
+  let section = readAcceptance(client, file);
   const nodeVersions = readNodeVersions(file);
-  await verifyNpm(section, { npm });
-  const matrix = npmMatrix(client, section, nodeVersions);
+  if (mode === "radar") {
+    const [file, ...prefix] = npm ?? ["npm"];
+    const { stdout } = await exec(file, [...prefix, "view", `${section.package}@latest`, "version", "dist", "--json", `--registry=${section.registry}`], { timeout: 30_000, maxBuffer: 64 * 1024 });
+    const latest = JSON.parse(stdout);
+    check(/^\d+\.\d+\.\d+$/.test(latest.version) && /^sha512-/.test(latest.dist?.integrity) && /^[a-f0-9]{40}$/.test(latest.dist?.shasum), "CLIENT_ACCEPTANCE_LOOKUP_FAILED");
+    section = { ...section, latest: { version: latest.version, integrity: latest.dist.integrity, shasum: latest.dist.shasum } };
+  } else await verifyNpm(section, { npm });
+  const matrix = npmMatrix(client, section, nodeVersions, { mode });
   if (env.GITHUB_OUTPUT) appendFileSync(env.GITHUB_OUTPUT, `matrix=${JSON.stringify(matrix)}\n`);
   if (env.GITHUB_STEP_SUMMARY) {
-    appendFileSync(env.GITHUB_STEP_SUMMARY, `${LABELS[client]} pinned acceptance inputs: baseline **${section.baseline.version}**, `
-      + `accepted **${section.accepted.version}**; registry integrity verified for both.\n\n`
-      + `${matrix.include.length} required native jobs; no latest lookup and no version fallback.\n`);
+    appendFileSync(env.GITHUB_STEP_SUMMARY, mode === "radar"
+      ? `${LABELS[client]} latest **${section.latest.version}**: ${matrix.include.length} non-blocking Ubuntu/Windows probes.\n`
+      : `${LABELS[client]} pinned acceptance inputs: baseline **${section.baseline.version}**, `
+        + `accepted **${section.accepted.version}**; registry integrity verified for both.\n\n`
+        + `${matrix.include.length} required native jobs; no latest lookup and no version fallback.\n`);
   }
   return matrix;
 }

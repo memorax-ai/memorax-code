@@ -343,7 +343,8 @@ test("each client's cell names and matrix source match its workflow matrix job",
     const template = job.match(/^    name: (.+)$/m)?.[1];
     assert.ok(template, client);
     for (const { [client]: { include } } of Object.values(MATRICES)) {
-      for (const row of include) {
+      for (const original of include) {
+        const row = { ...original, profile: "full" };
         assert.equal(spec.name(row), template.replace(/\$\{\{ matrix\.([a-zA-Z.]+) \}\}/g,
           (_, path) => String(path.split(".").reduce((value, key) => value?.[key], row))), client);
       }

@@ -13,6 +13,7 @@ on:
           - provider-only
           - opencode-initialization-diagnostic
           - workbuddy-download-diagnostic
+          - cursor-desktop-diagnostic
       expected_sha:
         description: Optional full commit SHA the release candidate must equal
         type: string
@@ -21,9 +22,6 @@ on:
     branches: [main]
   push:
     branches: [main]
-  schedule:
-    # Compatibility monitor: the complete native matrix against every client's baseline and latest versions on main.
-    - cron: '17 3 * * *'
 
 permissions:
   contents: read
@@ -99,11 +97,11 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     outputs:
-      codex-matrix: ${{ steps.codex-accepted.outputs.matrix || steps.codex-versions.outputs.matrix }}
-      opencode-matrix: ${{ steps.opencode-accepted.outputs.matrix || steps.opencode-versions.outputs.matrix }}
-      claude-matrix: ${{ steps.claude-accepted.outputs.matrix || steps.claude-versions.outputs.matrix }}
-      codebuddy-matrix: ${{ steps.codebuddy-accepted.outputs.matrix || steps.codebuddy-versions.outputs.matrix }}
-      cursor-matrix: ${{ steps.cursor-accepted.outputs.matrix || steps.cursor-versions.outputs.matrix }}
+      codex-matrix: ${{ steps.codex-accepted.outputs.matrix }}
+      opencode-matrix: ${{ steps.opencode-accepted.outputs.matrix }}
+      claude-matrix: ${{ steps.claude-accepted.outputs.matrix }}
+      codebuddy-matrix: ${{ steps.codebuddy-accepted.outputs.matrix }}
+      cursor-matrix: ${{ steps.cursor-accepted.outputs.matrix }}
       platform-matrix: ${{ steps.platform-matrix.outputs.matrix }}
       package-version: ${{ steps.package-provenance.outputs.version }}
       artifact-ready: ${{ steps.package-check.outputs.artifact-ready }}
@@ -126,162 +124,39 @@ jobs:
         run: node scripts/ci/platform/platform-plan.mjs matrix
       # Client versions are read only for runs whose client matrices consume them. A pull request installs the pinned
       # baseline and accepted versions of the clients it selects from the client acceptance manifest and never queries
-      # latest; the compatibility monitor and release acceptance resolve the official latest release of every client.
+      # latest. Release acceptance adds the effective minimum-Node baseline probe.
       - name: Verify the pinned Codex acceptance versions for this pull request
-        if: github.event_name == 'pull_request' && needs.scope.outputs.codex == 'true'
+        if: (github.event_name == 'pull_request' && needs.scope.outputs.codex == 'true') || inputs.mode == 'release-acceptance'
         id: codex-accepted
-        run: node scripts/ci/shared/client-acceptance.mjs npm-matrix codex
-      - name: Resolve the latest Codex version once for this run
-        if: github.event_name == 'schedule' || inputs.mode == 'release-acceptance'
-        id: codex-versions
-        shell: bash
-        run: |
-          npm view @openai/codex dist-tags.latest --json > "$RUNNER_TEMP/codex-latest.json"
-          node --input-type=module <<'NODE'
-          import { appendFileSync, readFileSync } from 'node:fs';
-          import { pinNodeVersions } from './scripts/ci/shared/client-acceptance.mjs';
-          const baseline = '0.147.0';
-          const latest = JSON.parse(readFileSync(`${process.env.RUNNER_TEMP}/codex-latest.json`, 'utf8'));
-          if (typeof latest !== 'string' || !/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(latest)) {
-            throw new Error('The npm latest tag must resolve to an exact stable Codex version');
-          }
-          const platforms = ['ubuntu-24.04', 'macos-15', 'windows-2025'];
-          const include = platforms.map((os) => ({ os, node: '24', codex: baseline,
-            channel: latest === baseline ? 'baseline+latest' : 'baseline' }));
-          include.push({ os: 'ubuntu-24.04', node: '20', codex: baseline, channel: 'baseline' });
-          if (latest !== baseline) include.push(...platforms.map((os) => ({ os, node: '24', codex: latest, channel: 'latest' })));
-          appendFileSync(process.env.GITHUB_OUTPUT, `matrix=${JSON.stringify({ include: pinNodeVersions(include) })}\n`);
-          appendFileSync(process.env.GITHUB_STEP_SUMMARY,
-            `Codex baseline: **${baseline}**; npm latest resolved for this run: **${latest}**.\n\n` +
-            `${include.length} required installation, native-flow and permission jobs; no version fallback.\n`);
-          NODE
+        env:
+          MATRIX_MODE: ${{ inputs.mode == 'release-acceptance' && 'release' || 'pr' }}
+        run: node scripts/ci/shared/client-acceptance.mjs npm-matrix codex --mode "$MATRIX_MODE"
       - name: Verify the pinned OpenCode acceptance versions for this pull request
-        if: github.event_name == 'pull_request' && needs.scope.outputs.opencode == 'true'
+        if: (github.event_name == 'pull_request' && needs.scope.outputs.opencode == 'true') || inputs.mode == 'release-acceptance'
         id: opencode-accepted
-        run: node scripts/ci/shared/client-acceptance.mjs npm-matrix opencode
-      - name: Resolve the latest OpenCode version once for this run
-        if: github.event_name == 'schedule' || inputs.mode == 'release-acceptance'
-        id: opencode-versions
-        shell: bash
-        run: |
-          npm view opencode-ai dist-tags.latest --json > "$RUNNER_TEMP/opencode-latest.json"
-          node --input-type=module <<'NODE'
-          import { appendFileSync, readFileSync } from 'node:fs';
-          import { pinNodeVersions } from './scripts/ci/shared/client-acceptance.mjs';
-          const baseline = '1.18.18';
-          const latest = JSON.parse(readFileSync(`${process.env.RUNNER_TEMP}/opencode-latest.json`, 'utf8'));
-          if (typeof latest !== 'string' || !/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(latest)) {
-            throw new Error('The npm latest tag must resolve to an exact stable OpenCode version');
-          }
-          const platforms = ['ubuntu-24.04', 'macos-15', 'windows-2025'];
-          const include = platforms.map((os) => ({ os, node: '24', opencode: baseline,
-            channel: latest === baseline ? 'baseline+latest' : 'baseline' }));
-          include.push({ os: 'ubuntu-24.04', node: '20', opencode: baseline, channel: 'baseline' });
-          if (latest !== baseline) include.push(...platforms.map((os) => ({ os, node: '24', opencode: latest, channel: 'latest' })));
-          appendFileSync(process.env.GITHUB_OUTPUT, `matrix=${JSON.stringify({ include: pinNodeVersions(include) })}\n`);
-          appendFileSync(process.env.GITHUB_STEP_SUMMARY,
-            `OpenCode baseline: **${baseline}**; npm latest resolved for this run: **${latest}**.\n\n` +
-            `${include.length} required installation, native-flow and permission jobs; no version fallback.\n`);
-          NODE
+        env:
+          MATRIX_MODE: ${{ inputs.mode == 'release-acceptance' && 'release' || 'pr' }}
+        run: node scripts/ci/shared/client-acceptance.mjs npm-matrix opencode --mode "$MATRIX_MODE"
       - name: Verify the pinned Claude Code acceptance versions for this pull request
-        if: github.event_name == 'pull_request' && needs.scope.outputs.claude == 'true'
+        if: (github.event_name == 'pull_request' && needs.scope.outputs.claude == 'true') || inputs.mode == 'release-acceptance'
         id: claude-accepted
-        run: node scripts/ci/shared/client-acceptance.mjs npm-matrix claude
-      - name: Resolve the latest Claude Code version once for this run
-        if: github.event_name == 'schedule' || inputs.mode == 'release-acceptance'
-        id: claude-versions
-        shell: bash
-        run: |
-          npm view @anthropic-ai/claude-code dist-tags.latest --json > "$RUNNER_TEMP/claude-latest.json"
-          node --input-type=module <<'NODE'
-          import { appendFileSync, readFileSync } from 'node:fs';
-          import { pinNodeVersions } from './scripts/ci/shared/client-acceptance.mjs';
-          const baseline = '2.1.277';
-          const latest = JSON.parse(readFileSync(`${process.env.RUNNER_TEMP}/claude-latest.json`, 'utf8'));
-          if (typeof latest !== 'string' || !/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(latest)) {
-            throw new Error('The npm latest tag must resolve to an exact stable Claude Code version');
-          }
-          const platforms = ['ubuntu-24.04', 'macos-15', 'windows-2025'];
-          const include = platforms.map((os) => ({ os, node: '24', claude: baseline,
-            channel: latest === baseline ? 'baseline+latest' : 'baseline' }));
-          include.push({ os: 'ubuntu-24.04', node: '22', claude: baseline, channel: 'baseline' });
-          if (latest !== baseline) include.push(...platforms.map((os) => ({ os, node: '24', claude: latest, channel: 'latest' })));
-          appendFileSync(process.env.GITHUB_OUTPUT, `matrix=${JSON.stringify({ include: pinNodeVersions(include) })}\n`);
-          appendFileSync(process.env.GITHUB_STEP_SUMMARY,
-            `Claude Code baseline: **${baseline}**; npm latest resolved for this run: **${latest}**.\n\n` +
-            `${include.length} required lifecycle, interruption, native memory, Skill, permission and Repo Memory configuration jobs; no version fallback. Client-specific coverage remains bounded.\n`);
-          NODE
+        env:
+          MATRIX_MODE: ${{ inputs.mode == 'release-acceptance' && 'release' || 'pr' }}
+        run: node scripts/ci/shared/client-acceptance.mjs npm-matrix claude --mode "$MATRIX_MODE"
       - name: Verify the pinned CodeBuddy Code acceptance versions for this pull request
-        if: github.event_name == 'pull_request' && needs.scope.outputs.codebuddy == 'true'
+        if: (github.event_name == 'pull_request' && needs.scope.outputs.codebuddy == 'true') || inputs.mode == 'release-acceptance'
         id: codebuddy-accepted
-        run: node scripts/ci/shared/client-acceptance.mjs npm-matrix codebuddy
-      - name: Resolve the latest CodeBuddy Code version once for this run
-        if: github.event_name == 'schedule' || inputs.mode == 'release-acceptance'
-        id: codebuddy-versions
-        shell: bash
-        run: |
-          npm view @tencent-ai/codebuddy-code dist-tags.latest --json --registry=https://registry.npmjs.org/ > "$RUNNER_TEMP/codebuddy-latest.json"
-          node --input-type=module <<'NODE'
-          import { appendFileSync, readFileSync } from 'node:fs';
-          import { pinNodeVersions } from './scripts/ci/shared/client-acceptance.mjs';
-          const baseline = '2.159.0';
-          const latest = JSON.parse(readFileSync(`${process.env.RUNNER_TEMP}/codebuddy-latest.json`, 'utf8'));
-          if (typeof latest !== 'string' || !/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(latest)) {
-            throw new Error('The npm latest tag must resolve to an exact stable CodeBuddy Code version');
-          }
-          const platforms = ['ubuntu-24.04', 'macos-15', 'windows-2025'];
-          const include = platforms.map((os) => ({ os, node: '24', codebuddy: baseline,
-            channel: latest === baseline ? 'baseline+latest' : 'baseline' }));
-          include.push({ os: 'ubuntu-24.04', node: '20', codebuddy: baseline, channel: 'baseline' });
-          if (latest !== baseline) include.push(...platforms.map((os) => ({ os, node: '24', codebuddy: latest, channel: 'latest' })));
-          appendFileSync(process.env.GITHUB_OUTPUT, `matrix=${JSON.stringify({ include: pinNodeVersions(include) })}\n`);
-          appendFileSync(process.env.GITHUB_STEP_SUMMARY,
-            `CodeBuddy Code baseline: **${baseline}**; npm latest resolved for this run: **${latest}**.\n\n` +
-            `${include.length} required lifecycle, interruption, native memory, Skill, permission and Repo Memory configuration jobs; no version fallback. WorkBuddy is outside this scope; client-specific coverage remains bounded.\n`);
-          NODE
+        env:
+          MATRIX_MODE: ${{ inputs.mode == 'release-acceptance' && 'release' || 'pr' }}
+        run: node scripts/ci/shared/client-acceptance.mjs npm-matrix codebuddy --mode "$MATRIX_MODE"
       - name: Freeze the pinned Cursor App acceptance releases for this pull request
-        if: github.event_name == 'pull_request' && needs.scope.outputs.cursor == 'true'
+        if: (github.event_name == 'pull_request' && needs.scope.outputs.cursor == 'true') || inputs.mode == 'release-acceptance' || inputs.mode == 'cursor-desktop-diagnostic'
         id: cursor-accepted
-        run: node scripts/ci/cursor/cursor-app-release.mjs accepted "$RUNNER_TEMP/cursor-app-releases.json"
-      - name: Resolve and freeze Cursor App releases once for this run
-        if: github.event_name == 'schedule' || inputs.mode == 'release-acceptance'
-        id: cursor-versions
-        shell: bash
-        run: |
-          node scripts/ci/cursor/cursor-app-release.mjs resolve-linux "$RUNNER_TEMP/cursor-app-releases.json"
-          node --input-type=module <<'NODE'
-          import { appendFileSync, readFileSync } from 'node:fs';
-          import { pinNodeVersions } from './scripts/ci/shared/client-acceptance.mjs';
-          import { validateLinuxRelease } from './scripts/ci/cursor/cursor-app-release.mjs';
-          import { selectCursorMacosRelease } from './scripts/ci/cursor/cursor-app-macos-artifact.mjs';
-          import { selectCursorWindowsRelease } from './scripts/ci/cursor/cursor-app-windows-artifact.mjs';
-          const manifest = JSON.parse(readFileSync(`${process.env.RUNNER_TEMP}/cursor-app-releases.json`, 'utf8'));
-          if (manifest.schemaVersion !== 1) throw new Error('Invalid frozen Cursor release inventory');
-          const baseline = validateLinuxRelease(manifest.baseline['linux-x64'], 'linux-x64');
-          const latest = validateLinuxRelease(manifest.latest['linux-x64'], 'linux-x64');
-          const same = ['version', 'commitSha', 'url', 'sha256', 'debVersion'].every((key) => baseline[key] === latest[key]);
-          const include = [
-            { os: 'ubuntu-24.04', node: '24', cursor: baseline.version, release: 'baseline', channel: same ? 'baseline+latest' : 'baseline' },
-            { os: 'ubuntu-24.04', node: '22', cursor: baseline.version, release: 'baseline', channel: 'baseline' },
-          ];
-          if (!same) include.push({ os: 'ubuntu-24.04', node: '24', cursor: latest.version, release: 'latest', channel: 'latest' });
-          const macosBaseline = selectCursorMacosRelease(manifest, 'baseline');
-          const macosLatest = selectCursorMacosRelease(manifest, 'latest');
-          const sameMacos = ['version', 'commitSha', 'url'].every((key) => macosBaseline[key] === macosLatest[key]);
-          include.push({ os: 'macos-15', node: '24', cursor: macosBaseline.version, release: 'baseline', channel: sameMacos ? 'baseline+latest' : 'baseline' });
-          if (!sameMacos) include.push({ os: 'macos-15', node: '24', cursor: macosLatest.version, release: 'latest', channel: 'latest' });
-          const windowsBaseline = selectCursorWindowsRelease(manifest, 'baseline');
-          const windowsLatest = selectCursorWindowsRelease(manifest, 'latest');
-          const sameWindows = ['version', 'commitSha', 'url'].every((key) => windowsBaseline[key] === windowsLatest[key]);
-          include.push({ os: 'windows-2025', node: '24', cursor: windowsBaseline.version, release: 'baseline', channel: sameWindows ? 'baseline+latest' : 'baseline' });
-          if (!sameWindows) include.push({ os: 'windows-2025', node: '24', cursor: windowsLatest.version, release: 'latest', channel: 'latest' });
-          appendFileSync(process.env.GITHUB_OUTPUT, `matrix=${JSON.stringify({ include: pinNodeVersions(include) })}\n`);
-          appendFileSync(process.env.GITHUB_STEP_SUMMARY,
-            `Cursor App baseline: **${baseline.version}**; desktop latest frozen for this run: **${latest.version}**.\n\n` +
-            `${include.length} required Linux, macOS and Windows App jobs, including Linux baseline on Node 22. No version fallback.\n`);
-          NODE
+        env:
+          MATRIX_MODE: ${{ inputs.mode == 'cursor-desktop-diagnostic' && 'diagnostic' || inputs.mode == 'release-acceptance' && 'release' || 'pr' }}
+        run: node scripts/ci/cursor/cursor-app-release.mjs accepted "$RUNNER_TEMP/cursor-app-releases.json" --mode "$MATRIX_MODE"
       - uses: actions/upload-artifact@v7
-        if: needs.scope.outputs.cursor == 'true' || github.event_name == 'schedule' || inputs.mode == 'release-acceptance'
+        if: needs.scope.outputs.cursor == 'true' || inputs.mode == 'release-acceptance' || inputs.mode == 'cursor-desktop-diagnostic'
         with:
           name: cursor-app-releases-attempt${{ github.run_attempt }}
           path: ${{ runner.temp }}/cursor-app-releases.json
@@ -333,10 +208,10 @@ jobs:
         continue-on-error: true
         shell: bash
         env:
-          CODEX_MATRIX: ${{ steps.codex-accepted.outputs.matrix || steps.codex-versions.outputs.matrix }}
-          OPENCODE_MATRIX: ${{ steps.opencode-accepted.outputs.matrix || steps.opencode-versions.outputs.matrix }}
-          CLAUDE_MATRIX: ${{ steps.claude-accepted.outputs.matrix || steps.claude-versions.outputs.matrix }}
-          CODEBUDDY_MATRIX: ${{ steps.codebuddy-accepted.outputs.matrix || steps.codebuddy-versions.outputs.matrix }}
+          CODEX_MATRIX: ${{ steps.codex-accepted.outputs.matrix }}
+          OPENCODE_MATRIX: ${{ steps.opencode-accepted.outputs.matrix }}
+          CLAUDE_MATRIX: ${{ steps.claude-accepted.outputs.matrix }}
+          CODEBUDDY_MATRIX: ${{ steps.codebuddy-accepted.outputs.matrix }}
           PACKAGE_ONLY: ${{ inputs.mode == 'package-only' }}
           PACKAGE_ARTIFACT_ID: ${{ steps.upload-package.outputs.artifact-id }}
           PACKAGE_ARTIFACT_DIGEST: ${{ steps.upload-package.outputs.artifact-digest }}
@@ -367,7 +242,7 @@ jobs:
   platform:
     name: L1 platform (${{ matrix.os }}, Node ${{ matrix.node }})
     needs: [scope, package]
-    if: always() && !cancelled() && needs.package.result == 'success' && needs.package.outputs.artifact-ready == 'true' && (github.event_name == 'pull_request' && needs.scope.outputs.platform == 'true' || github.event_name == 'schedule' || inputs.mode == 'release-acceptance')
+    if: always() && !cancelled() && needs.package.result == 'success' && needs.package.outputs.artifact-ready == 'true' && (github.event_name == 'pull_request' && needs.scope.outputs.platform == 'true' || inputs.mode == 'release-acceptance')
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     strategy:
@@ -424,7 +299,7 @@ jobs:
   platform-result:
     name: L1 platform result
     needs: [scope, package, platform]
-    if: always() && (github.event_name == 'pull_request' && needs.scope.outputs.platform == 'true' || github.event_name == 'schedule' || inputs.mode == 'release-acceptance')
+    if: always() && (github.event_name == 'pull_request' && needs.scope.outputs.platform == 'true' || inputs.mode == 'release-acceptance')
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -462,9 +337,9 @@ jobs:
           exit "$status"
 
   install:
-    name: Codex ${{ matrix.channel }} ${{ matrix.codex }} (${{ matrix.os }}, Node ${{ matrix.node }})
+    name: Codex ${{ matrix.channel }} ${{ matrix.codex }} (${{ matrix.os }}, Node ${{ matrix.node }}, ${{ matrix.profile }})
     needs: [scope, package]
-    if: always() && !cancelled() && needs.package.outputs.artifact-ready == 'true' && (needs.scope.outputs.codex == 'true' || github.event_name == 'schedule' || inputs.mode == 'release-acceptance')
+    if: always() && !cancelled() && needs.package.outputs.artifact-ready == 'true' && (needs.scope.outputs.codex == 'true' || inputs.mode == 'release-acceptance')
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.package.outputs.codex-matrix) }}
@@ -511,7 +386,7 @@ jobs:
         env:
           CODEX_VERSION: ${{ matrix.codex }}
           MEMORAX_CI_EVIDENCE_DIR: ${{ runner.temp }}/native-evidence/suites
-        run: scripts/ci/codex/codex-install-check.sh dist/npm/tarballs "$CODEX_VERSION"
+        run: scripts/ci/codex/codex-install-check.sh dist/npm/tarballs "$CODEX_VERSION" --profile "${{ matrix.profile }}"
       - name: Verify Windows user PATH cleanup on success, failure and interruption
         if: runner.os == 'Windows'
         shell: pwsh
@@ -524,7 +399,7 @@ jobs:
         env:
           CODEX_VERSION: ${{ matrix.codex }}
           MEMORAX_CI_EVIDENCE_DIR: ${{ runner.temp }}/native-evidence/suites
-        run: ./scripts/ci/codex/codex-install-check.ps1 -TarballDirectory dist/npm/tarballs -CodexVersion $env:CODEX_VERSION
+        run: ./scripts/ci/codex/codex-install-check.ps1 -TarballDirectory dist/npm/tarballs -CodexVersion $env:CODEX_VERSION -Profile "${{ matrix.profile }}"
       - name: Summarize first-failure evidence
         if: always()
         continue-on-error: true
@@ -570,9 +445,9 @@ jobs:
           node scripts/ci/shared/ci-evidence.mjs self-test-status --tap $tap --exit-code $LASTEXITCODE --github-summary $env:GITHUB_STEP_SUMMARY
 
   opencode:
-    name: OpenCode ${{ matrix.channel }} ${{ matrix.opencode }} (${{ matrix.os }}, Node ${{ matrix.node }})
+    name: OpenCode ${{ matrix.channel }} ${{ matrix.opencode }} (${{ matrix.os }}, Node ${{ matrix.node }}, ${{ matrix.profile }})
     needs: [scope, package]
-    if: always() && !cancelled() && needs.package.outputs.artifact-ready == 'true' && (needs.scope.outputs.opencode == 'true' || github.event_name == 'schedule' || inputs.mode == 'release-acceptance')
+    if: always() && !cancelled() && needs.package.outputs.artifact-ready == 'true' && (needs.scope.outputs.opencode == 'true' || inputs.mode == 'release-acceptance')
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.package.outputs.opencode-matrix) }}
@@ -619,7 +494,7 @@ jobs:
         env:
           OPENCODE_VERSION: ${{ matrix.opencode }}
           MEMORAX_CI_EVIDENCE_DIR: ${{ runner.temp }}/native-evidence/suites
-        run: bash scripts/ci/opencode/opencode-install-check.sh dist/npm/tarballs "$OPENCODE_VERSION"
+        run: bash scripts/ci/opencode/opencode-install-check.sh dist/npm/tarballs "$OPENCODE_VERSION" --profile "${{ matrix.profile }}"
       - name: Verify shared Windows user PATH cleanup
         if: runner.os == 'Windows'
         shell: pwsh
@@ -634,7 +509,7 @@ jobs:
           TEMP: ${{ runner.temp }}
           TMP: ${{ runner.temp }}
           MEMORAX_CI_EVIDENCE_DIR: ${{ runner.temp }}/native-evidence/suites
-        run: ./scripts/ci/opencode/opencode-install-check.ps1 -TarballDirectory dist/npm/tarballs -OpenCodeVersion $env:OPENCODE_VERSION
+        run: ./scripts/ci/opencode/opencode-install-check.ps1 -TarballDirectory dist/npm/tarballs -OpenCodeVersion $env:OPENCODE_VERSION -Profile "${{ matrix.profile }}"
       - name: Summarize first-failure evidence
         if: always()
         continue-on-error: true
@@ -680,9 +555,9 @@ jobs:
           node scripts/ci/shared/ci-evidence.mjs self-test-status --tap $tap --exit-code $LASTEXITCODE --github-summary $env:GITHUB_STEP_SUMMARY
 
   claude:
-    name: Claude smoke ${{ matrix.channel }} ${{ matrix.claude }} (${{ matrix.os }}, Node ${{ matrix.node }})
+    name: Claude smoke ${{ matrix.channel }} ${{ matrix.claude }} (${{ matrix.os }}, Node ${{ matrix.node }}, ${{ matrix.profile }})
     needs: [scope, package]
-    if: always() && !cancelled() && needs.package.outputs.artifact-ready == 'true' && (needs.scope.outputs.claude == 'true' || github.event_name == 'schedule' || inputs.mode == 'release-acceptance')
+    if: always() && !cancelled() && needs.package.outputs.artifact-ready == 'true' && (needs.scope.outputs.claude == 'true' || inputs.mode == 'release-acceptance')
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.package.outputs.claude-matrix) }}
@@ -728,7 +603,7 @@ jobs:
         env:
           CLAUDE_VERSION: ${{ matrix.claude }}
           MEMORAX_CI_EVIDENCE_DIR: ${{ runner.temp }}/native-evidence/suites
-        run: bash scripts/ci/claude/claude-install-check.sh dist/npm/tarballs "$CLAUDE_VERSION"
+        run: bash scripts/ci/claude/claude-install-check.sh dist/npm/tarballs "$CLAUDE_VERSION" --profile "${{ matrix.profile }}"
       - name: Verify shared Windows user PATH cleanup
         if: runner.os == 'Windows'
         shell: pwsh
@@ -742,7 +617,7 @@ jobs:
           MEMORAX_CI_EVIDENCE_DIR: ${{ runner.temp }}/native-evidence/suites
           TEMP: ${{ runner.temp }}
           TMP: ${{ runner.temp }}
-        run: ./scripts/ci/claude/claude-install-check.ps1 -TarballDirectory dist/npm/tarballs -ClaudeVersion $env:CLAUDE_VERSION
+        run: ./scripts/ci/claude/claude-install-check.ps1 -TarballDirectory dist/npm/tarballs -ClaudeVersion $env:CLAUDE_VERSION -Profile "${{ matrix.profile }}"
       - name: Summarize first-failure evidence
         if: always()
         continue-on-error: true
@@ -778,9 +653,9 @@ jobs:
         run: node scripts/ci/shared/ci-evidence.mjs export-status --outcome "$UPLOAD_OUTCOME" --artifact-id "$ARTIFACT_ID" --github-summary "$GITHUB_STEP_SUMMARY"
 
   codebuddy:
-    name: CodeBuddy functional ${{ matrix.channel }} ${{ matrix.codebuddy }} (${{ matrix.os }}, Node ${{ matrix.node }})
+    name: CodeBuddy functional ${{ matrix.channel }} ${{ matrix.codebuddy }} (${{ matrix.os }}, Node ${{ matrix.node }}, ${{ matrix.profile }})
     needs: [scope, package]
-    if: always() && !cancelled() && needs.package.outputs.artifact-ready == 'true' && (needs.scope.outputs.codebuddy == 'true' || github.event_name == 'schedule' || inputs.mode == 'release-acceptance')
+    if: always() && !cancelled() && needs.package.outputs.artifact-ready == 'true' && (needs.scope.outputs.codebuddy == 'true' || inputs.mode == 'release-acceptance')
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.package.outputs.codebuddy-matrix) }}
@@ -826,7 +701,7 @@ jobs:
         env:
           CODEBUDDY_VERSION: ${{ matrix.codebuddy }}
           MEMORAX_CI_EVIDENCE_DIR: ${{ runner.temp }}/native-evidence/suites
-        run: bash scripts/ci/codebuddy-workbuddy/codebuddy-install-check.sh dist/npm/tarballs "$CODEBUDDY_VERSION"
+        run: bash scripts/ci/codebuddy-workbuddy/codebuddy-install-check.sh dist/npm/tarballs "$CODEBUDDY_VERSION" --profile "${{ matrix.profile }}"
       - name: Verify shared Windows user PATH cleanup
         if: runner.os == 'Windows'
         shell: pwsh
@@ -840,7 +715,7 @@ jobs:
           MEMORAX_CI_EVIDENCE_DIR: ${{ runner.temp }}/native-evidence/suites
           TEMP: ${{ runner.temp }}
           TMP: ${{ runner.temp }}
-        run: ./scripts/ci/codebuddy-workbuddy/codebuddy-install-check.ps1 -TarballDirectory dist/npm/tarballs -CodeBuddyVersion $env:CODEBUDDY_VERSION
+        run: ./scripts/ci/codebuddy-workbuddy/codebuddy-install-check.ps1 -TarballDirectory dist/npm/tarballs -CodeBuddyVersion $env:CODEBUDDY_VERSION -Profile "${{ matrix.profile }}"
       - name: Summarize first-failure evidence
         if: always()
         continue-on-error: true
@@ -876,9 +751,9 @@ jobs:
         run: node scripts/ci/shared/ci-evidence.mjs export-status --outcome "$UPLOAD_OUTCOME" --artifact-id "$ARTIFACT_ID" --github-summary "$GITHUB_STEP_SUMMARY"
 
   cursor-app:
-    name: Cursor App ${{ matrix.channel }} ${{ matrix.cursor }} (${{ matrix.os }}, Node ${{ matrix.node }})
+    name: Cursor App ${{ matrix.channel }} ${{ matrix.cursor }} (${{ matrix.os }}, Node ${{ matrix.node }}, ${{ matrix.profile }})
     needs: [scope, package]
-    if: always() && !cancelled() && needs.package.outputs.artifact-ready == 'true' && (needs.scope.outputs.cursor == 'true' || github.event_name == 'schedule' || inputs.mode == 'release-acceptance')
+    if: always() && !cancelled() && needs.package.outputs.artifact-ready == 'true' && (needs.scope.outputs.cursor == 'true' || inputs.mode == 'release-acceptance' || inputs.mode == 'cursor-desktop-diagnostic')
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.package.outputs.cursor-matrix) }}
@@ -906,6 +781,7 @@ jobs:
         shell: pwsh
         run: node --test scripts/ci/cursor/cursor-app-windows-check.test.mjs scripts/ci/cursor/cursor-app-windows-installer-diagnostics.test.mjs
       - name: Verify Cursor package lifecycle and saved account
+        if: matrix.profile == 'full'
         shell: bash
         run: |
           set -- dist/npm/tarballs/memorax-memorax-code-*.tgz
@@ -916,6 +792,7 @@ jobs:
         env:
           CURSOR_RELEASE: ${{ matrix.release }}
           CURSOR_NODE: ${{ matrix.node }}
+          CURSOR_PROFILE: ${{ matrix.profile }}
         run: |
           set -- dist/npm/tarballs/memorax-memorax-code-*.tgz
           [[ "$#" -eq 1 && -f "$1" && ! -L "$1" ]] || exit 1
@@ -925,10 +802,12 @@ jobs:
             Windows) entrypoint=scripts/ci/cursor/cursor-app-windows-check.mjs ;;
             *) echo 'Unsupported Cursor App runner.' >&2; exit 1 ;;
           esac
+          profile_args=()
+          if [[ "$RUNNER_OS" == Linux ]]; then profile_args=(--profile "$CURSOR_PROFILE"); fi
           node "$entrypoint" "$1" "$RUNNER_TEMP/cursor-app-report" \
-            "$RUNNER_TEMP/cursor-app-releases/cursor-app-releases.json" "$CURSOR_RELEASE" "$CURSOR_NODE"
+            "$RUNNER_TEMP/cursor-app-releases/cursor-app-releases.json" "$CURSOR_RELEASE" "$CURSOR_NODE" "${profile_args[@]}"
       - uses: actions/upload-artifact@v7
-        if: always()
+        if: always() && matrix.profile == 'full'
         with:
           name: cursor-lifecycle-${{ matrix.os }}-${{ matrix.channel }}-node-${{ matrix.node }}-report-attempt${{ github.run_attempt }}
           path: ${{ runner.temp }}/cursor-lifecycle-report/report.json
@@ -945,7 +824,7 @@ jobs:
   workbuddy-releases:
     name: WorkBuddy releases
     needs: scope
-    if: always() && !cancelled() && (needs.scope.outputs.workbuddy == 'true' || github.event_name == 'schedule' || inputs.mode == 'release-acceptance' || inputs.mode == 'workbuddy-download-diagnostic')
+    if: always() && !cancelled() && (needs.scope.outputs.workbuddy == 'true' || inputs.mode == 'release-acceptance' || inputs.mode == 'workbuddy-download-diagnostic')
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     outputs:
@@ -960,7 +839,7 @@ jobs:
           node-version-file: .node-version
           package-manager-cache: false
       - name: Prepare the isolated release metadata parser
-        if: github.event_name != 'pull_request'
+        if: inputs.mode == 'workbuddy-download-diagnostic'
         shell: bash
         run: |
           deps="$RUNNER_TEMP/workbuddy-release-tools"
@@ -973,28 +852,37 @@ jobs:
       # A pull request that selects WorkBuddy runs the pinned baseline and accepted
       # releases from the client acceptance manifest and never queries the official feeds; other runs resolve latest.
       - name: Read the pinned WorkBuddy acceptance releases for this pull request
-        if: github.event_name == 'pull_request' && needs.scope.outputs.workbuddy == 'true'
+        if: (github.event_name == 'pull_request' && needs.scope.outputs.workbuddy == 'true') || inputs.mode == 'release-acceptance'
         id: accepted
-        run: node scripts/ci/codebuddy-workbuddy/workbuddy-release-matrix.mjs accepted
+        env:
+          MATRIX_MODE: ${{ inputs.mode == 'release-acceptance' && 'release' || 'pr' }}
+        run: node scripts/ci/codebuddy-workbuddy/workbuddy-release-matrix.mjs accepted --mode "$MATRIX_MODE"
       - name: Resolve each platform's latest release once
-        if: github.event_name != 'pull_request'
+        if: inputs.mode == 'workbuddy-download-diagnostic'
         id: releases
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: node scripts/ci/codebuddy-workbuddy/workbuddy-release-matrix.mjs resolve
 
   workbuddy-native:
-    name: WorkBuddy native (${{ matrix.os }}, Node ${{ matrix.node }}, ${{ matrix.release.channel }}, ${{ matrix.release.desktopVersion }})
+    name: WorkBuddy native (${{ matrix.os }}, Node ${{ matrix.node }}, ${{ matrix.release.channel }}, ${{ matrix.release.desktopVersion }}, ${{ matrix.profile }})
     needs: [scope, package, workbuddy-releases]
-    if: always() && !cancelled() && needs.package.outputs.artifact-ready == 'true' && needs.workbuddy-releases.result == 'success' && (needs.scope.outputs.workbuddy == 'true' || github.event_name == 'schedule' || inputs.mode == 'release-acceptance' || inputs.mode == 'workbuddy-download-diagnostic')
+    if: always() && !cancelled() && needs.package.outputs.artifact-ready == 'true' && needs.workbuddy-releases.result == 'success' && (needs.scope.outputs.workbuddy == 'true' || inputs.mode == 'release-acceptance' || inputs.mode == 'workbuddy-download-diagnostic')
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.workbuddy-releases.outputs.matrix) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 35
-    # Only on the compatibility monitor may a cell marked deferred fail without failing the run; its result job still
-    # classifies the cell, and release acceptance still requires every cell to succeed.
-    continue-on-error: ${{ github.event_name == 'schedule' && matrix.release.deferred == true }}
+    env:
+      ACCEPTANCE_LAYER: L2
+      ACCEPTANCE_OS: ${{ matrix.os }}
+      ACCEPTANCE_CHANNEL: ${{ matrix.release.channel }}
+      CANDIDATE_SHA: ${{ github.sha }}
+      PACKAGE_SHA256: ${{ needs.package.outputs.package-sha256 }}
+      PACKAGE_ARTIFACT_NAME: ${{ needs.package.outputs.package-artifact-name }}
+      ACCEPTANCE_RUN_ID: ${{ github.run_id }}
+      ACCEPTANCE_ATTEMPT: ${{ github.run_attempt }}
+      MEMORAX_CI_EVIDENCE_DIR: ${{ runner.temp }}/native-evidence/suites
     steps:
       - uses: actions/checkout@v7
         with:
@@ -1172,7 +1060,12 @@ jobs:
           env -i PATH="$PATH" HOME="$test_root/user" \
             MEMORAX_CODE_HOME="$test_root/state" \
             npm_config_cache="$test_root/npm-cache" TMPDIR="$test_root/tmp" \
-            node scripts/ci/codebuddy-workbuddy/workbuddy-e2e.mjs dist/npm/tarballs "$WORKBUDDY_BUNDLED_COMMAND" "$WORKBUDDY_RUNTIME_VERSION" 0.1.18
+            GITHUB_ACTIONS="$GITHUB_ACTIONS" GITHUB_STEP_SUMMARY="$GITHUB_STEP_SUMMARY" \
+            MEMORAX_CI_EVIDENCE_DIR="$RUNNER_TEMP/native-evidence/suites" \
+            ACCEPTANCE_LAYER="$ACCEPTANCE_LAYER" ACCEPTANCE_OS="$ACCEPTANCE_OS" ACCEPTANCE_CHANNEL="$ACCEPTANCE_CHANNEL" \
+            CANDIDATE_SHA="$CANDIDATE_SHA" PACKAGE_SHA256="$PACKAGE_SHA256" PACKAGE_ARTIFACT_NAME="$PACKAGE_ARTIFACT_NAME" \
+            ACCEPTANCE_RUN_ID="$ACCEPTANCE_RUN_ID" ACCEPTANCE_ATTEMPT="$ACCEPTANCE_ATTEMPT" \
+            node scripts/ci/codebuddy-workbuddy/workbuddy-e2e.mjs dist/npm/tarballs "$WORKBUDDY_BUNDLED_COMMAND" "$WORKBUDDY_RUNTIME_VERSION" 0.1.18 --profile "${{ matrix.profile }}" --report "$RUNNER_TEMP/workbuddy-acceptance/result.json"
       - name: Verify shared Windows user PATH cleanup
         if: runner.os == 'Windows'
         shell: pwsh
@@ -1185,7 +1078,7 @@ jobs:
           TEMP: ${{ runner.temp }}
           TMP: ${{ runner.temp }}
         run: |
-          & node scripts/ci/codebuddy-workbuddy/workbuddy-e2e.mjs dist/npm/tarballs $env:WORKBUDDY_BUNDLED_COMMAND $env:WORKBUDDY_RUNTIME_VERSION 0.1.18
+          & node scripts/ci/codebuddy-workbuddy/workbuddy-e2e.mjs dist/npm/tarballs $env:WORKBUDDY_BUNDLED_COMMAND $env:WORKBUDDY_RUNTIME_VERSION 0.1.18 --profile "${{ matrix.profile }}" --report "$env:RUNNER_TEMP/workbuddy-acceptance/result.json"
           if ($LASTEXITCODE -ne 0) { throw 'WorkBuddy native suites failed; isolated state retained.' }
       - name: Unmount the owned WorkBuddy image
         if: always() && runner.os == 'macOS' && env.WORKBUDDY_IMAGE_ATTACHED == 'true'
@@ -1198,12 +1091,27 @@ jobs:
         shell: bash
         run: |
           printf 'WorkBuddy %s native checks: **%s**.\n\n' "$RUNNER_OS" "$NATIVE_OUTCOME" >> "$GITHUB_STEP_SUMMARY"
-          printf '%s\n' 'Installation, setup interruption, Memory/Skill, four permission cases and Repo Memory worker configuration checks. The two explicit runtime interrupt cases are excluded and remain separate strict manual diagnostics. General runtime interruption, desktop UI and valid Repo Memory generation are not established. This result covers only the selected verified package and current runner; the entire platform, release and Node matrix must pass for an overall result.' >> "$GITHUB_STEP_SUMMARY"
+          printf '%s\n' 'The selected bundled-runtime probe verifies real Hook/Skill discovery, native writeback, user cancellation and same-session recovery, plus real Skill Search/Add. The two strict runtime-interrupt diagnostics remain manual. L1 owns client-independent lifecycle. This is representative Linux/Windows runtime evidence, not desktop GUI or macOS runtime acceptance.' >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: workbuddy-report-${{ matrix.os }}-${{ matrix.release.channel }}-node-${{ matrix.node }}-attempt${{ github.run_attempt }}
           path: ${{ runner.temp }}/workbuddy-report/report.json
+          if-no-files-found: warn
+          retention-days: 30
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: workbuddy-acceptance-${{ matrix.os }}-${{ matrix.release.channel }}-node-${{ matrix.node }}-attempt${{ github.run_attempt }}
+          path: ${{ runner.temp }}/workbuddy-acceptance/result.json
+          if-no-files-found: warn
+          retention-days: 30
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: native-evidence-workbuddy-${{ matrix.os }}-${{ matrix.release.channel }}-node-${{ matrix.node }}-attempt${{ github.run_attempt }}
+          path: ${{ runner.temp }}/native-evidence
           if-no-files-found: warn
           retention-days: 30
 
@@ -1271,7 +1179,7 @@ jobs:
     # select; the compatibility monitor and manual runs add their purpose. Main pushes skip these jobs; the (main push)
     # suffix keeps even their skipped placeholders from carrying a formal name.
     name: ${{ github.event_name == 'pull_request' && 'OpenCode functional result' || format('OpenCode functional result ({0})', github.event_name == 'push' && 'main push' || github.event_name == 'schedule' && 'compatibility monitor' || inputs.mode) }}
-    if: always() && (needs.scope.outputs.opencode == 'true' || github.event_name == 'schedule' || inputs.mode == 'release-acceptance')
+    if: always() && (needs.scope.outputs.opencode == 'true' || inputs.mode == 'release-acceptance')
     needs: [scope, package, opencode]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -1326,7 +1234,7 @@ jobs:
 
   claude-result:
     name: ${{ github.event_name == 'pull_request' && 'Claude native smoke result' || format('Claude native smoke result ({0})', github.event_name == 'push' && 'main push' || github.event_name == 'schedule' && 'compatibility monitor' || inputs.mode) }}
-    if: always() && (needs.scope.outputs.claude == 'true' || github.event_name == 'schedule' || inputs.mode == 'release-acceptance')
+    if: always() && (needs.scope.outputs.claude == 'true' || inputs.mode == 'release-acceptance')
     needs: [scope, package, claude]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -1381,7 +1289,7 @@ jobs:
 
   codebuddy-result:
     name: ${{ github.event_name == 'pull_request' && 'CodeBuddy functional result' || format('CodeBuddy functional result ({0})', github.event_name == 'push' && 'main push' || github.event_name == 'schedule' && 'compatibility monitor' || inputs.mode) }}
-    if: always() && (needs.scope.outputs.codebuddy == 'true' || github.event_name == 'schedule' || inputs.mode == 'release-acceptance')
+    if: always() && (needs.scope.outputs.codebuddy == 'true' || inputs.mode == 'release-acceptance')
     needs: [scope, package, codebuddy]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -1436,7 +1344,7 @@ jobs:
 
   cursor-app-result:
     name: ${{ github.event_name == 'pull_request' && 'Cursor App canary result' || format('Cursor App canary result ({0})', github.event_name == 'push' && 'main push' || github.event_name == 'schedule' && 'compatibility monitor' || inputs.mode) }}
-    if: always() && (needs.scope.outputs.cursor == 'true' || github.event_name == 'schedule' || inputs.mode == 'release-acceptance')
+    if: always() && (needs.scope.outputs.cursor == 'true' || inputs.mode == 'release-acceptance' || inputs.mode == 'cursor-desktop-diagnostic')
     needs: [scope, package, cursor-app]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -1473,8 +1381,7 @@ jobs:
           CURSOR_RESULT: ${{ needs.cursor-app.result }}
           NEEDS_JSON: ${{ toJSON(needs) }}
         run: |
-          printf 'Package: **%s**\n\nCursor App Linux/macOS/Windows matrix: **%s**.\n\nUbuntu 24.04, macOS 15 and Windows 2025, baseline plus the pinned accepted release (pull requests) or official latest (compatibility monitor and release acceptance) on Node 24 and Linux baseline on Node 22. Eleven native App runs per cell cover repeated-prompt follow-up, cross-workspace isolation, App restart/resume, explicit Skill Search/Add, Shell denial, pending-Shell interruption and same-session recovery. A real foreground Hook also delegates a Repo Memory job through native Task: the managed child inherits model selection, claims the job and finishes without a bundle, requiring artifact_validation_failed, no published bundle, exited lease guard and no child automatic Add. Nine completed foreground turns produce exactly nine automatic Adds; the two explicit Skill operations bring the total Memory requests to eleven. Scripted tool requests do not validate model-driven Skill selection or successful Repo Memory generation. macOS and Windows use signature-verified Apps, isolated homes and local fixtures on fresh GitHub-hosted runners, without an additional Seatbelt or WFP prerequisite. Chromium sandboxing remains enabled. This matrix does not validate real login, OS credential-store isolation, hosted models or full functional coverage.\n' "$PACKAGE_RESULT" "$CURSOR_RESULT" >> "$GITHUB_STEP_SUMMARY"
-          printf '\nEvery cell also requires the isolated MemoraX package lifecycle check: fresh/repeat setup, uninstall/reinstall, real previous-version upgrade, download and replacement failure recovery, saved account/configuration retention, and four setup interruption stages: after-config-write, before-backend-start, after-backend-start, saved-account-key-cancel. The setup checkpoints use a real PTY, the existing Backend lock and a test-only Node child gate; retries require no account input and verify complete Cursor integration plus a local saved-account Search. This does not simulate power loss or start the Cursor App.\n' >> "$GITHUB_STEP_SUMMARY"
+          printf 'Package: **%s**\n\nCursor App: **%s**. PR and release run one pinned accepted Linux/Xvfb short probe: native Hook load, completed writeback, real Skill Search/Add and confirmed cancellation with same-session recovery. L1 owns client-independent lifecycle. The weekly radar retains the full Linux protocol suite; explicit desktop diagnosis retains three OSes. Before publishing, attach the isolated macOS and Windows desktop checklist.\n' "$PACKAGE_RESULT" "$CURSOR_RESULT" >> "$GITHUB_STEP_SUMMARY"
           if [[ "$PACKAGE_RESULT" != success ]]; then
             echo '::error::The package job must succeed. Failed, cancelled or skipped dependencies do not pass this check.'
             exit 1
@@ -1495,7 +1402,7 @@ jobs:
     # the compatibility monitor and manual runs add their purpose. Main pushes skip this job; the (main push) suffix keeps
     # even its skipped placeholder from carrying the formal name.
     name: ${{ github.event_name == 'pull_request' && 'WorkBuddy functional result' || format('WorkBuddy functional result ({0})', github.event_name == 'push' && 'main push' || github.event_name == 'schedule' && 'compatibility monitor' || inputs.mode) }}
-    if: always() && (needs.scope.outputs.workbuddy == 'true' || github.event_name == 'schedule' || inputs.mode == 'release-acceptance' || inputs.mode == 'workbuddy-download-diagnostic')
+    if: always() && (needs.scope.outputs.workbuddy == 'true' || inputs.mode == 'release-acceptance' || inputs.mode == 'workbuddy-download-diagnostic')
     needs: [scope, package, workbuddy-releases, workbuddy-native]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -1556,7 +1463,7 @@ jobs:
 
   functional-result:
     name: ${{ github.event_name == 'pull_request' && 'Codex functional result' || github.event_name == 'workflow_dispatch' && inputs.mode == 'provider-only' && 'Codex provider-only result' || format('Codex functional result ({0})', github.event_name == 'push' && 'main push' || github.event_name == 'schedule' && 'compatibility monitor' || inputs.mode) }}
-    if: always() && (needs.scope.outputs.codex == 'true' || github.event_name == 'schedule' || inputs.mode == 'release-acceptance' || inputs.mode == 'provider-only')
+    if: always() && (needs.scope.outputs.codex == 'true' || inputs.mode == 'release-acceptance' || inputs.mode == 'provider-only')
     needs: [scope, package, install, provider]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -1679,64 +1586,6 @@ jobs:
             exit 1
           fi
 
-  acceptance-refresh:
-    # The compatibility monitor proposes the update of scripts/ci/shared/client-acceptance.json that this attempt supports,
-    # for a reviewed pull request: it reads only this attempt's artifacts, never the jobs API, never commits or opens a pull
-    # request, and fails only when its own contract breaks. A missing artifact leaves its client without a candidate.
-    name: Client acceptance refresh (compatibility monitor)
-    if: always() && !cancelled() && github.event_name == 'schedule' && needs.ci-contracts.result == 'success' && needs.platform-result.result == 'success'
-    needs: [package, ci-contracts, platform-result, workbuddy-releases, functional-result, opencode-result, claude-result, codebuddy-result, cursor-app-result, workbuddy-result]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@v7
-        with:
-          node-version-file: .node-version
-          package-manager-cache: false
-      - uses: actions/download-artifact@v8
-        continue-on-error: true
-        with:
-          pattern: client-result-*-attempt${{ github.run_attempt }}
-          path: ${{ runner.temp }}/acceptance-refresh-inputs/client-result
-          merge-multiple: true
-      - uses: actions/download-artifact@v8
-        continue-on-error: true
-        with:
-          name: native-client-inputs-attempt${{ github.run_attempt }}
-          path: ${{ runner.temp }}/acceptance-refresh-inputs/native-client-inputs
-      - uses: actions/download-artifact@v8
-        continue-on-error: true
-        with:
-          name: cursor-app-releases-attempt${{ github.run_attempt }}
-          path: ${{ runner.temp }}/acceptance-refresh-inputs/cursor-app-releases
-      - uses: actions/download-artifact@v8
-        continue-on-error: true
-        with:
-          pattern: cursor-app-*-latest-*-report-attempt${{ github.run_attempt }}
-          path: ${{ runner.temp }}/acceptance-refresh-inputs/cursor-app-reports
-      - uses: actions/download-artifact@v8
-        continue-on-error: true
-        with:
-          pattern: workbuddy-report-*-attempt${{ github.run_attempt }}
-          path: ${{ runner.temp }}/acceptance-refresh-inputs/workbuddy-reports
-      - name: Propose the client acceptance refresh
-        shell: bash
-        env:
-          WORKBUDDY_MATRIX: ${{ needs.workbuddy-releases.outputs.matrix }}
-        run: node scripts/ci/shared/client-acceptance-refresh.mjs propose --inputs "$RUNNER_TEMP/acceptance-refresh-inputs" --output "$RUNNER_TEMP/acceptance-refresh" --github-summary "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v7
-        if: always()
-        with:
-          name: client-acceptance-refresh-attempt${{ github.run_attempt }}
-          path: ${{ runner.temp }}/acceptance-refresh
-          if-no-files-found: warn
-          retention-days: 30
-
   provider:
     if: github.event_name == 'workflow_dispatch' && inputs.mode == 'provider-only'
     runs-on: ubuntu-24.04
@@ -1799,9 +1648,85 @@ jobs:
       candidate-sha: ${{ github.sha }}
       docs-base-sha: ${{ needs.candidate.outputs.docs-base-sha }}
 
+  release-latest-resolve:
+    if: github.event_name == 'workflow_dispatch' && inputs.mode == 'release-acceptance'
+    runs-on: ubuntu-24.04
+    outputs:
+      matrix: ${{ steps.resolve.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - id: resolve
+        env:
+          INCLUDE_MACOS: 'true'
+          RELEASE_DAY: 'true'
+        run: node scripts/ci/shared/compat-radar-plan.mjs resolve "$RUNNER_TEMP/latest-inventory"
+
+  release-latest-observation:
+    name: Latest observation ${{ matrix.client }} ${{ matrix.version }} (${{ matrix.os }}, Node ${{ matrix.nodeVersion }}, ${{ matrix.profile }})
+    needs: [release-latest-resolve, package]
+    if: always() && needs.release-latest-resolve.result == 'success' && needs.package.outputs.artifact-ready == 'true' && inputs.mode == 'release-acceptance'
+    continue-on-error: true
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.release-latest-resolve.outputs.matrix) }}
+    env:
+      ACCEPTANCE_LAYER: L3
+      ACCEPTANCE_OS: ${{ matrix.os }}
+      ACCEPTANCE_CHANNEL: latest
+      CANDIDATE_SHA: ${{ github.sha }}
+      PACKAGE_SHA256: ${{ needs.package.outputs.package-sha256 }}
+      PACKAGE_ARTIFACT_NAME: ${{ needs.package.outputs.package-artifact-name }}
+      PLUGIN_SOURCE: main
+      CLIENT_INTEGRITY: ${{ matrix.integrity }}
+      CLIENT_SHASUM: ${{ matrix.shasum }}
+      MEMORAX_CI_EVIDENCE_DIR: ${{ runner.temp }}/native-evidence/suites
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.nodeVersion }}
+          package-manager-cache: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: ${{ needs.package.outputs.package-artifact-name }}
+          path: dist/npm/tarballs
+      - name: Run the real native probe
+        shell: bash
+        env:
+          TARGET: ${{ matrix.client }}
+          CLIENT_VERSION: ${{ matrix.version }}
+          REPO_MEMORY: ${{ matrix.repoMemoryIncluded }}
+        run: |
+          args=()
+          if [[ "$REPO_MEMORY" == true ]]; then args+=(--include-repo-memory); fi
+          node scripts/ci/shared/native-install-runner.mjs "$TARGET" dist/npm/tarballs "$CLIENT_VERSION" --profile probe "${args[@]}" --report "$RUNNER_TEMP/acceptance.json"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: release-latest-${{ matrix.client }}-${{ matrix.os }}-attempt${{ github.run_attempt }}
+          path: ${{ runner.temp }}/acceptance.json
+          if-no-files-found: warn
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: native-evidence-release-${{ matrix.client }}-${{ matrix.os }}-attempt${{ github.run_attempt }}
+          path: ${{ runner.temp }}/native-evidence
+          if-no-files-found: warn
+          retention-days: 14
+
   release-result:
     name: Release acceptance result
-    needs: [candidate, basic-checks, package, ci-contracts, platform-result, workbuddy-releases, functional-result, opencode-result, claude-result, codebuddy-result, cursor-app-result, workbuddy-result]
+    needs: [candidate, basic-checks, package, ci-contracts, platform-result, workbuddy-releases, functional-result, opencode-result, claude-result, codebuddy-result, cursor-app-result, workbuddy-result, release-latest-resolve, release-latest-observation]
     if: always() && github.event_name == 'workflow_dispatch' && inputs.mode == 'release-acceptance'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -1828,6 +1753,11 @@ jobs:
         with:
           pattern: workbuddy-report-*
           path: ${{ runner.temp }}/workbuddy-reports
+      - uses: actions/download-artifact@v8
+        continue-on-error: true
+        with:
+          pattern: release-latest-*
+          path: ${{ runner.temp }}/latest-observation
       - name: Read the candidate artifact record and every attempt's jobs
         continue-on-error: true
         shell: bash
@@ -1859,7 +1789,7 @@ jobs:
           NEEDS_JSON: ${{ toJSON(needs) }}
         run: |
           node scripts/ci/shared/release-acceptance.mjs record --package-dir "$RUNNER_TEMP/release-candidate" \
-            --workbuddy-reports "$RUNNER_TEMP/workbuddy-reports" --api-dir "$RUNNER_TEMP/release-api" \
+            --latest-reports "$RUNNER_TEMP/latest-observation" --workbuddy-reports "$RUNNER_TEMP/workbuddy-reports" --api-dir "$RUNNER_TEMP/release-api" \
             --output "$RUNNER_TEMP/release-record/release-record.json" --github-summary "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7
         if: always()

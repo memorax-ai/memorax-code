@@ -63,7 +63,7 @@ for (const id of ["workbuddy-releases", "workbuddy-native", "workbuddy-result"])
     for (const [event, mode] of [["pull_request"], ["push"], ["schedule"], ...MODES.map((item) => ["workflow_dispatch", item])]) {
       for (const workbuddy of event === "pull_request" ? ["true", "false", ""] : ["true"]) {
         const expected = event === "pull_request" ? workbuddy === "true"
-          : event === "schedule" || ["release-acceptance", "workbuddy-download-diagnostic"].includes(mode);
+          : ["release-acceptance", "workbuddy-download-diagnostic"].includes(mode);
         assert.equal(selected(condition, { event, mode, workbuddy }), expected, `${event}, mode=${mode}, workbuddy=${workbuddy}`);
       }
     }
@@ -83,8 +83,8 @@ test("a pull request verifies the contracts and reads only the pinned releases i
     assert.equal(selected(resolvesLatest, { event: "pull_request", workbuddy }), false, `workbuddy=${workbuddy}`);
   }
   for (const [event, mode] of [["schedule"], ["workflow_dispatch", "release-acceptance"], ["workflow_dispatch", "workbuddy-download-diagnostic"]]) {
-    assert.equal(selected(readsPinned, { event, mode }), false, `${event}, mode=${mode}`);
-    assert.equal(selected(resolvesLatest, { event, mode }), true, `${event}, mode=${mode}`);
+    assert.equal(selected(readsPinned, { event, mode }), mode === "release-acceptance", `${event}, mode=${mode}`);
+    assert.equal(selected(resolvesLatest, { event, mode }), mode === "workbuddy-download-diagnostic", `${event}, mode=${mode}`);
   }
   const parser = steps.find((step) => step.startsWith("name: Prepare the isolated release metadata parser"));
   assert.equal(selected(parser.match(/^        if: (.+)$/m)[1], { event: "pull_request" }), false);
@@ -103,7 +103,7 @@ test("WorkBuddy consumes the shared candidate package and keeps one aggregate re
   assert.doesNotMatch(releases, /npm-package-check|upload-artifact/);
   assert.match(releases, /^      matrix: \$\{\{ steps\.accepted\.outputs\.matrix \|\| steps\.releases\.outputs\.matrix \}\}$/m);
   assert.match(releases, /^      coverage: \$\{\{ steps\.accepted\.outputs\.coverage \|\| steps\.releases\.outputs\.coverage \}\}$/m);
-  assert.match(releases, /^        run: node scripts\/ci\/codebuddy-workbuddy\/workbuddy-release-matrix\.mjs accepted$/m);
+  assert.match(releases, /run: node scripts\/ci\/codebuddy-workbuddy\/workbuddy-release-matrix\.mjs accepted --mode "\$MATRIX_MODE"/);
   assert.match(releases, /^        run: node scripts\/ci\/codebuddy-workbuddy\/workbuddy-release-matrix\.mjs resolve$/m);
   assert.doesNotMatch(releases, /node --test/);
   assert.match(job("workbuddy-native"), /^    needs: \[scope, package, workbuddy-releases\]$/m);
@@ -111,7 +111,7 @@ test("WorkBuddy consumes the shared candidate package and keeps one aggregate re
   assert.match(job("workbuddy-native"), /^      matrix: \$\{\{ fromJSON\(needs\.workbuddy-releases\.outputs\.matrix\) \}\}$/m);
   assert.match(job("workbuddy-native"), /actions\/download-artifact@v8\n        with:\n          name: \$\{\{ needs\.package\.outputs\.package-artifact-name \}\}\n          path: dist\/npm\/tarballs\n/);
   assert.match(job("workbuddy-native"), /^          node-version: \$\{\{ matrix\.nodeVersion \}\}$/m);
-  assert.match(job("workbuddy-native"), /^    name: WorkBuddy native \(\$\{\{ matrix\.os \}\}, Node \$\{\{ matrix\.node \}\}, \$\{\{ matrix\.release\.channel \}\}, \$\{\{ matrix\.release\.desktopVersion \}\}\)$/m);
+  assert.match(job("workbuddy-native"), /^    name: WorkBuddy native \(\$\{\{ matrix\.os \}\}, Node \$\{\{ matrix\.node \}\}, \$\{\{ matrix\.release\.channel \}\}, \$\{\{ matrix\.release\.desktopVersion \}\}, \$\{\{ matrix\.profile \}\}\)$/m);
   assert.match(job("workbuddy-native"), /RELEASE_JSON: \$\{\{ toJSON\(matrix\.release\) \}\}/);
   assert.doesNotMatch(job("workbuddy-native"), /run:.*\$\{\{ matrix\.release/);
   assert.match(job("workbuddy-native"), /-ReleaseFile \(Join-Path \$env:RUNNER_TEMP 'workbuddy-release\.json'\)/);
@@ -139,21 +139,9 @@ test("WorkBuddy consumes the shared candidate package and keeps one aggregate re
   }
 });
 
-test("only the compatibility monitor lets a WorkBuddy cell marked deferred fail without failing the run", () => {
-  const native = job("workbuddy-native");
-  assert.deepEqual(native.match(/^ *continue-on-error:.*$/gm),
-    ["    continue-on-error: ${{ github.event_name == 'schedule' && matrix.release.deferred == true }}"]);
-  const expression = native.match(/^    continue-on-error: \$\{\{ (.+) \}\}$/m)[1];
-  for (const [event, mode, release, expected] of [
-    ["schedule", undefined, { deferred: true }, true],
-    ["schedule", undefined, {}, false],
-    ["workflow_dispatch", "release-acceptance", { deferred: true }, false],
-    ["workflow_dispatch", "workbuddy-download-diagnostic", { deferred: true }, false],
-    ["pull_request", undefined, {}, false],
-  ]) {
-    assert.equal(runInNewContext(expression, { github: { event_name: event }, inputs: { mode }, matrix: { release } }, { timeout: 100 }),
-      expected, `${event}, mode=${mode}, ${JSON.stringify(release)}`);
-  }
+test("blocking WorkBuddy cells never tolerate a deferred failure", () => {
+  assert.doesNotMatch(job("workbuddy-native"), /^ *continue-on-error:/m);
+  assert.doesNotMatch(source.split("\njobs:\n")[0], /^  schedule:/m);
 });
 
 test("Linux download evidence is retained only for explicit manual diagnosis, including failed acquisition", () => {
@@ -221,12 +209,12 @@ test("each WorkBuddy cell records its verified versions, hashes and run attempt 
       await rm(root, { recursive: true, force: true });
     }
   }
-  const upload = native.split("      - uses: actions/upload-artifact@v7\n").at(-1);
+  const upload = native.split("      - uses: actions/upload-artifact@v7\n").find((step) => /^          name: workbuddy-report-/m.test(step));
   assert.match(upload, /^        if: always\(\)$/m);
   assert.match(upload, /^          name: workbuddy-report-\$\{\{ matrix\.os \}\}-\$\{\{ matrix\.release\.channel \}\}-node-\$\{\{ matrix\.node \}\}-attempt\$\{\{ github\.run_attempt \}\}$/m);
   assert.match(upload, /^          path: \$\{\{ runner\.temp \}\}\/workbuddy-report\/report\.json$/m);
   // The release record finds each cell's job by this name in the attempts API.
-  assert.match(native, /^    name: WorkBuddy native \(\$\{\{ matrix\.os \}\}, Node \$\{\{ matrix\.node \}\}, \$\{\{ matrix\.release\.channel \}\}, \$\{\{ matrix\.release\.desktopVersion \}\}\)$/m);
+  assert.match(native, /^    name: WorkBuddy native \(\$\{\{ matrix\.os \}\}, Node \$\{\{ matrix\.node \}\}, \$\{\{ matrix\.release\.channel \}\}, \$\{\{ matrix\.release\.desktopVersion \}\}, \$\{\{ matrix\.profile \}\}\)$/m);
 });
 
 test("WorkBuddy macOS verifies the selected archive type before common application gates", () => {

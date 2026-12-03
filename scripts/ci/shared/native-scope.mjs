@@ -24,7 +24,9 @@ const TEST = /(?:^|\/)test\/|\.test\.[^/]+$/;
 // canonical Skill ships from the Codex adapter and the Claude adapter links to it, every setup stages the client Hook runtime
 // from the src and runtime-hooks of those two adapters, and adapter-common, the Backend and the npm package serve every
 // client. The CodeBuddy adapter also serves WorkBuddy. Antigravity, DSH, Qoder and Trae have no native matrix in this workflow.
+const RADAR_ONLY = /^(?:scripts\/ci\/shared\/compat-radar-[^/]+\.mjs|scripts\/ci\/codebuddy-workbuddy\/workbuddy-macos-static-check\.[^/]+|\.github\/workflows\/compat-radar\.yml)$/;
 const OWNERS = [
+  [RADAR_ONLY, []],
   [/^scripts\/ci\/platform\//, []],
   [/^scripts\/ci\/shared\/acceptance-result\.mjs$/, []],
   [/^packages\/(?:ts\/memorax-code-(?:codex|claude)-adapter\/(?:skills|src|runtime-hooks)\/|ts\/memorax-code-(?:adapter-common|backend)\/|npm\/memorax-code\/)/, null],
@@ -150,6 +152,7 @@ export function selectClients({ changed, files, read, workflow, readBase, readHe
   };
   const namedBy = (file) => runners.filter((runner) => runner !== file && references(runner).has(file));
   const decisions = changed.map((file) => {
+    if (RADAR_ONLY.test(file)) return { file, clients: [], reason: "radar-only contract" };
     if (file === ACCEPTANCE) return { file, ...acceptanceClients(readBase, readHead) };
     if (CI_DEPENDENCIES.has(file)) return { file, clients: [], reason: "CI test dependencies" };
     if (DOCUMENTATION.test(file)) return { file, clients: [], reason: "documentation" };
@@ -174,7 +177,7 @@ export function selectClients({ changed, files, read, workflow, readBase, readHe
     return { file, clients, reason };
   });
   const platform = decisions.some(({ file, platform: manifestPlatform }) => {
-    if (DOCUMENTATION.test(file) || CI_DEPENDENCIES.has(file)) return false;
+    if (DOCUMENTATION.test(file) || CI_DEPENDENCIES.has(file) || RADAR_ONLY.test(file)) return false;
     if (file === ACCEPTANCE) return manifestPlatform;
     if (TEST.test(file)) return false;
     if (/^scripts\/ci\/codex\/codex-setup-pty(?:-evidence)?\.mjs$/.test(file)) return true;

@@ -95,14 +95,15 @@ for (const [id, client, version] of [["install", "codex", "codex"], ["opencode",
 test("every uploaded artifact is attempt-qualified and every package reader uses the package job outputs", () => {
   const uploads = source.split("uses: actions/upload-artifact@v7\n").slice(1).map((item) => item.split("\n      - ")[0]);
   // Package, Cursor releases and input manifest; four clients' evidence; two Cursor reports; WorkBuddy download
-  // evidence and version report; the six client result records; the release acceptance record; the acceptance refresh
-  // proposal and the new L1 platform report.
-  assert.equal(uploads.length, 20);
+  // evidence and version report; six client result records; the release record; L1 and non-blocking latest reports;
+  // first-failure evidence for release latest probes; WorkBuddy unified acceptance and first-failure evidence.
+  // Refresh now belongs to the separate radar workflow.
+  assert.equal(uploads.length, 23);
   for (const upload of uploads) assert.match(upload, /^          name: .*\$\{\{ github\.run_attempt \}\}$/m);
   assert.doesNotMatch(source, /overwrite:/);
   const downloads = source.split("uses: actions/download-artifact@v8\n").slice(1).map((item) => item.split("\n      - ")[0]);
   const packageReaders = downloads.filter((item) => item.includes("path: dist/npm/tarballs"));
-  assert.equal(packageReaders.length, 7);
+  assert.equal(packageReaders.length, 8);
   for (const item of packageReaders) assert.match(item, /^          name: \$\{\{ needs\.package\.outputs\.package-artifact-name \}\}$/m);
   // The release result reads the same candidate by its exact artifact ID instead of by name.
   const releaseReaders = downloads.filter((item) => item.includes("artifact-ids:"));
@@ -227,7 +228,7 @@ test("wrappers capture the evidence location before isolation and pass it only t
     planned.split(","));
   // Only isolated_suite adds the location, and only when evidence is enabled; npm, the shims and the cleanup never get it.
   assert.equal(shell.split('MEMORAX_CI_EVIDENCE_DIR="$evidence_dir"').length, 2);
-  assert.match(shell, /^isolated_suite\(\) \{\n  if \[\[ -n "\$evidence_dir" \]\]; then isolated env MEMORAX_CI_EVIDENCE_DIR="\$evidence_dir" "\$@"; else isolated "\$@"; fi\n\}$/m);
+  assert.match(shell, /^isolated_suite\(\) \{\n  if \[\[ -n "\$evidence_dir" \]\]; then isolated env MEMORAX_NATIVE_SUITE_RESULT_DIR="\$receipt_dir" GITHUB_ACTIONS="\$github_actions" MEMORAX_CI_EVIDENCE_DIR="\$evidence_dir" "\$@"; else isolated env MEMORAX_NATIVE_SUITE_RESULT_DIR="\$receipt_dir" GITHUB_ACTIONS="\$github_actions" "\$@"; fi\n\}$/m);
   assert.equal((shell.match(/isolated_suite/g) ?? []).length, runners.length + 1);
   assert.match(shell, /^    isolated node "\$repo_root\/scripts\/ci\/codebuddy-workbuddy\/codebuddy-install-cleanup\.mjs" \\$/m);
   const suitesPhase = shell.indexOf("\nledger phase suites\n");

@@ -191,7 +191,7 @@ test("native steps are read from each client's job and every native job must nam
 });
 
 test("this repository's changes select the clients that can be affected", () => {
-  const listed = spawnSync("git", ["ls-files", "-z"], { cwd: ROOT, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+  const listed = spawnSync("git", ["ls-files", "--cached", "--others", "--exclude-standard", "-z"], { cwd: ROOT, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
   assert.equal(listed.status, 0, listed.stderr);
   const read = (file) => readText(join(ROOT, file));
   const changed = [
@@ -465,5 +465,17 @@ test("L1-only files do not select native clients; reused helpers and pure tests 
     const scope = selectClients({ changed: [file], files: [...Object.keys(FILES), file], read: (path) => FILES[path] ?? "", workflow: WORKFLOW_TEXT });
     assert.deepEqual(scope.clients, clients, file);
     assert.equal(scope.platform, platform, file);
+  }
+});
+
+test("radar-only code and workflow changes do not select PR native or platform matrices", () => {
+  for (const file of [".github/workflows/compat-radar.yml", "scripts/ci/shared/compat-radar-plan.mjs", "scripts/ci/shared/compat-radar-issues.test.mjs",
+    "scripts/ci/codebuddy-workbuddy/workbuddy-macos-static-check.mjs", "scripts/ci/codebuddy-workbuddy/workbuddy-macos-static-check.test.mjs"]) {
+    const scope = selectClients({ changed: [file], files: [...Object.keys(FILES), file], read: (path) => FILES[path] ?? "", workflow: WORKFLOW_TEXT });
+    assert.deepEqual(scope.clients, [], file); assert.equal(scope.platform, false, file);
+  }
+  for (const file of ["scripts/ci/shared/native-profile.mjs", "scripts/ci/shared/native-install-runner.mjs", "scripts/ci/shared/isolated-process-support.mjs"]) {
+    const scope = selectClients({ changed: [file], files: [...Object.keys(FILES), file], read: (path) => FILES[path] ?? "", workflow: WORKFLOW_TEXT });
+    assert.deepEqual(scope.clients, CLIENTS, file); assert.equal(scope.platform, true, file);
   }
 });

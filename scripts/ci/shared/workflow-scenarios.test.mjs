@@ -29,12 +29,12 @@ const CLIENT_RESULTS = { codex: "functional-result", opencode: "opencode-result"
   codebuddy: "codebuddy-result", cursor: "cursor-app-result", workbuddy: "workbuddy-result" };
 // The basic checks always execute, so push, manual and called runs keep their names.
 const BASIC_CHECKS = new Set(["tests", "documentation"]);
-const MODES = ["release-acceptance", "package-only", "provider-only", "opencode-initialization-diagnostic", "workbuddy-download-diagnostic"];
+const MODES = ["release-acceptance", "package-only", "provider-only", "opencode-initialization-diagnostic", "workbuddy-download-diagnostic", "cursor-desktop-diagnostic"];
 
 const WORKBUDDY = ["workbuddy-releases", "workbuddy-native", "workbuddy-result"];
 const ACCEPTANCE = ["package", "ci-contracts", "platform", "platform-result", "install", "opencode", "claude", "codebuddy", "cursor-app", "functional-result",
   "opencode-result", "claude-result", "codebuddy-result", "cursor-app-result", ...WORKBUDDY];
-const RELEASE = [...ACCEPTANCE, "candidate", "basic-checks", "release-result"];
+const RELEASE = [...ACCEPTANCE, "candidate", "basic-checks", "release-latest-resolve", "release-latest-observation", "release-result"];
 // Every pull request selects its native clients and reports PR acceptance; package and CI contracts run independently.
 const PULL_REQUEST = ["scope", "pr-acceptance"];
 
@@ -66,13 +66,14 @@ const SCENARIOS = {
       ["package", "ci-contracts", "cursor-app", "cursor-app-result", ...PULL_REQUEST]],
     ["pull request that selects only WorkBuddy", pullRequest(11, false, ["workbuddy"]), ["package", "ci-contracts", ...WORKBUDDY, ...PULL_REQUEST]],
     ["push to main", push, ["package", "ci-contracts"]],
-    ["compatibility monitor", schedule, [...ACCEPTANCE, "acceptance-refresh"]],
+
     ["release acceptance on main", manual({ mode: "release-acceptance", expected_sha: "" }), RELEASE],
     ["release acceptance on a branch", manual({ mode: "release-acceptance", expected_sha: "" }, "refs/heads/feature"), RELEASE],
     ["package-only dispatch", manual({ mode: "package-only", expected_sha: "" }), ["package"]],
     ["provider-only diagnostic", manual({ mode: "provider-only", expected_sha: "" }), ["functional-result", "provider"]],
     ["OpenCode initialization diagnostic", manual({ mode: "opencode-initialization-diagnostic", expected_sha: "" }),
       ["package", "ci-contracts", "opencode-initialization-diagnostic"]],
+    ["Cursor desktop diagnostic", manual({ mode: "cursor-desktop-diagnostic" }), ["package", "ci-contracts", "cursor-app", "cursor-app-result"]],
     ["WorkBuddy download diagnostic", manual({ mode: "workbuddy-download-diagnostic", expected_sha: "" }), ["package", "ci-contracts", ...WORKBUDDY]],
   ],
 };
@@ -157,9 +158,8 @@ test("both workflows run on every pull request to main and every push to main wi
   assert.deepEqual([...call.matchAll(/^      ([a-z-]+):$/gm)].map((match) => match[1]), ["purpose", "candidate-sha", "docs-base-sha"]);
   assert.equal(call.match(/^        type: string\n        required: true$/gm)?.length, 3);
   const native = triggers(workflows.native);
-  assert.deepEqual(Object.keys(native).sort(), ["pull_request", "push", "schedule", "workflow_dispatch"]);
-  // The daily compatibility monitor runs the complete native matrix on main.
-  assert.deepEqual(native.schedule.filter((line) => !/^ *#/.test(line)), ["    - cron: '17 3 * * *'"]);
+  assert.deepEqual(Object.keys(native).sort(), ["pull_request", "push", "workflow_dispatch"]);
+  assert.equal(native.schedule, undefined);
   const dispatch = native.workflow_dispatch.join("\n");
   assert.deepEqual([...dispatch.matchAll(/^      ([a-z_]+):$/gm)].map((match) => match[1]), ["mode", "expected_sha"]);
   // A manual run without a selection is the complete release acceptance, never a diagnostic.
@@ -352,9 +352,9 @@ test("concurrency cancels only an older run of the same purpose and never a rele
 // The package output through which client jobs consume each client's versions, and the package job steps that produce it:
 // one reads the pinned acceptance versions for a pull request, the other asks npm or a desktop release feed for the latest
 // versions. The Cursor release inventory either step freezes is kept as an artifact.
-const LOOKUPS = new Map([["codex-matrix", ["codex-accepted", "codex-versions"]],
-  ["opencode-matrix", ["opencode-accepted", "opencode-versions"]], ["claude-matrix", ["claude-accepted", "claude-versions"]],
-  ["codebuddy-matrix", ["codebuddy-accepted", "codebuddy-versions"]], ["cursor-matrix", ["cursor-accepted", "cursor-versions"]],
+const LOOKUPS = new Map([["codex-matrix", ["codex-accepted"]],
+  ["opencode-matrix", ["opencode-accepted"]], ["claude-matrix", ["claude-accepted"]],
+  ["codebuddy-matrix", ["codebuddy-accepted"]], ["cursor-matrix", ["cursor-accepted"]],
   ["cursor-releases-artifact-name", ["cursor-app-releases-attempt${{ github.run_attempt }}"]]]);
 
 test("the package job reads client versions only when a job consumes them, pinned for a pull request, and always checks the package", () => {
@@ -370,7 +370,7 @@ test("the package job reads client versions only when a job consumes them, pinne
   const runs = (step, scenario, planned = new Map()) => Boolean(evaluate(step.condition ?? "success()", {
     ...context(scenario, needsOf(planned)), success: () => true, steps: { "package-check": { outputs: { "artifact-ready": "true" } } } }));
   const requests = steps.filter((step) => /\bnpm view |dist-tags|cursor-app-release\.mjs resolve-/.test(step.text)).map((step) => step.key);
-  assert.deepEqual(requests, ["codex-versions", "opencode-versions", "claude-versions", "codebuddy-versions", "cursor-versions"]);
+  assert.deepEqual(requests, []);
   const pinned = steps.filter((step) => /client-acceptance\.mjs npm-matrix |cursor-app-release\.mjs accepted /.test(step.text))
     .map((step) => step.key);
   assert.deepEqual(pinned, ["codex-accepted", "opencode-accepted", "claude-accepted", "codebuddy-accepted", "cursor-accepted"]);
@@ -378,7 +378,7 @@ test("the package job reads client versions only when a job consumes them, pinne
   for (const [output, keys] of LOOKUPS) {
     const selected = keys.map((key) => steps.find((item) => item.key === key));
     assert.ok(selected.every(Boolean), output);
-    assert.equal(outputs[output], keys.length === 1 ? keys[0] : `\${{ ${keys.map((key) => `steps.${key}.outputs.matrix`).join(" || ")} }}`, output);
+    assert.equal(outputs[output], keys.length === 1 && !keys[0].endsWith("-accepted") ? keys[0] : `\${{ ${keys.map((key) => `steps.${key}.outputs.matrix`).join(" || ")} }}`, output);
     const consumers = native.filter((job) => job.text.includes(`needs.package.outputs.${output}`)).map((job) => job.id);
     assert.ok(consumers.length, output);
     for (const [label, scenario, planned] of plans) {
@@ -589,15 +589,13 @@ test("CI contracts run independently of package and scope, and the package-only 
 });
 
 
-for (const dependency of ["ci-contracts", "platform-result"]) test(`acceptance refresh requires successful ${dependency} before any proposal or upload`, () => {
-  const refresh = jobs(workflows.native).find((job) => job.id === "acceptance-refresh");
+for (const dependency of ["ci-contracts", "platform-result"]) test(`radar promotion requires successful ${dependency}`, async () => {
+  const refresh = jobs(await read("compat-radar.yml")).find((job) => job.id === "acceptance-refresh");
   assert.ok(refresh.needs.includes(dependency));
-  const needs = needsOf(plan(workflows.native, schedule));
   for (const result of ["success", "failure", "cancelled", "skipped"]) {
-    const allowed = evaluate(refresh.condition, context(schedule, { ...needs, [dependency]: { result } }));
-    assert.equal(allowed, result === "success", result);
+    const needs = { package: { result: "success" }, "ci-contracts": { result: "success" }, "platform-result": { result: "success" }, [dependency]: { result } };
+    assert.equal(evaluate(refresh.condition, context(manual({ include_macos: true }), needs)), result === "success", result);
   }
-  assert.equal(plan(workflows.native, schedule, [dependency]).get("acceptance-refresh").runs, false);
 });
 
 test("L1 has an independent scope and its result is a strict selected-or-skipped PR gate", { skip: process.platform === "win32" }, async (t) => {
