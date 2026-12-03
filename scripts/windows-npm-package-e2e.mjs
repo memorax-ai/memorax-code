@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { dirname, join, resolve } from "node:path";
-import { verifyBackendReplacementState } from "./ci/codex/codex-lifecycle-assertions.mjs";
+import { verifyBackendReplacementState } from "./ci/shared/backend-replacement-assertions.mjs";
 
 main().catch((error) => {
   console.error(`windows_npm_package_e2e_failed: ${safeFailureMessage(error)}`);
@@ -331,6 +331,7 @@ function run(entrypoint, args, childEnv, nodeEntrypoint = true) {
         env: childEnv,
         stdio: ["ignore", "pipe", "pipe"],
         windowsHide: true,
+        timeout: nodeEntrypoint ? 120_000 : 90_000,
       },
     );
     let stdout = "";

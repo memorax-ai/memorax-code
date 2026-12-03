@@ -23,6 +23,9 @@ async function fixture(run) {
       await copyFile(new URL(file, import.meta.url), join(scriptRoot, file));
     }
     await copyFile(new URL("../codex/codex-lifecycle-assertions.mjs", import.meta.url), join(codexScripts, "codex-lifecycle-assertions.mjs"));
+    const sharedScripts = join(root, "scripts", "shared");
+    await mkdir(sharedScripts, { recursive: true });
+    await copyFile(new URL("../shared/backend-replacement-assertions.mjs", import.meta.url), join(sharedScripts, "backend-replacement-assertions.mjs"));
     await writeFile(join(packageRoot, "package.json"), "{}");
     await writeFile(join(packageRoot, "node_modules/smol-toml/package.json"), '{"main":"index.cjs"}');
     await writeFile(join(packageRoot, "node_modules/smol-toml/index.cjs"), "exports.parse = JSON.parse;");
