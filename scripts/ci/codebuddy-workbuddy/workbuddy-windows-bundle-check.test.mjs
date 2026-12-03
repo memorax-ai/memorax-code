@@ -65,7 +65,7 @@ test("Windows acquisition verifies the publisher and extracts the actual complet
     assert.equal(observed[0].outputCount, 1);
     assert.equal(observed[0].validJson, true);
     assert.deepEqual(observed[1].args, ["--disable", "--fail", "--silent", "--show-error", "--location", "--proto", "=https",
-      "--proto-redir", "=https", "--connect-timeout", "30", "--max-time", "600", "--retry", "2", "--retry-max-time", "900",
+      "--proto-redir", "=https", "--connect-timeout", "30", "--max-time", "600",
       "--output", join(destination, "WorkBuddy.exe"), url]);
     assert.equal(observed[2].algorithm, "SHA256");
     assert.equal(observed[5].args.at(-1), "$PLUGINSDIR/app-64.7z");

@@ -1,3 +1,4 @@
+import { removeNativeFixture } from "../shared/native-profile.mjs";
 import { execFile, spawn } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
@@ -191,7 +192,7 @@ export async function createNativeHarness({ packageRoot, claudeCommand, label = 
       try {
         await memoryServer.close();
         await modelServer.close();
-        if (!cleanupError) await rm(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+        if (!cleanupError) await removeNativeFixture(root);
       } catch (error) { cleanupError ??= error; }
       for (const [signal, handler] of signalHandlers) process.off(signal, handler);
     }

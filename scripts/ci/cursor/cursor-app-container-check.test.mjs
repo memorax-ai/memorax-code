@@ -247,7 +247,7 @@ test("container arguments retain all isolation controls without host mounts or p
   assert.ok(args.includes(`type=volume,source=${volume},destination=/artifacts`));
   assert.deepEqual(args.slice(args.indexOf(imageId) + 1), ["xvfb-run", "--auto-servernum", "--server-args=-screen 0 1280x800x24",
     "node", "/opt/check/cursor/cursor-app-native-check.mjs", "/opt/candidate/node_modules/@memorax/memorax-code",
-    "/opt/cursor-app/usr/share/cursor/cursor", "3.21.18", "/opt/probe/node_modules/playwright-core", "/artifacts", "24"]);
+    "/opt/cursor-app/usr/share/cursor/cursor", "3.21.18", "/opt/probe/node_modules/playwright-core", "/artifacts", "24", "--profile", "full"]);
   assert.ok(!args.some((value) => /type=bind|docker\.sock|--privileged|--cap-add|--publish|--no-sandbox/.test(value)));
   assert.throws(() => makeContainerArgs({ runId: "other", imageId, seccompPath: "/owned/profile" }), /CURSOR_CONTAINER_IDENTITY/);
   assert.throws(() => makeContainerArgs({ runId, imageId: "other:latest", seccompPath: "/owned/profile" }), /CURSOR_CONTAINER_IDENTITY/);
@@ -257,7 +257,7 @@ test("container arguments retain all isolation controls without host mounts or p
 test("container arguments pass the selected App and Node versions into the native process", () => {
   const options = { runId, imageId, seccompPath: "/owned/profile", expectedVersion: "3.21.19", nodeMajor: "22" };
   const args = makeContainerArgs(options);
-  assert.deepEqual(args.slice(-4), ["3.21.19", "/opt/probe/node_modules/playwright-core", "/artifacts", "22"]);
+  assert.deepEqual(args.slice(-6), ["3.21.19", "/opt/probe/node_modules/playwright-core", "/artifacts", "22", "--profile", "full"]);
   for (const expectedVersion of ["latest", "3.21.19;echo synthetic", "3.21.19\n"]) {
     assert.throws(() => makeContainerArgs({ ...options, expectedVersion }), /CURSOR_CONTAINER_RELEASE/);
   }
@@ -268,9 +268,10 @@ test("container staging preserves Cursor and Codex relative imports without copy
   const root = await mkdtemp(join(tmpdir(), "cursor-app-staging-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   await stageCursorAppChecks(root);
-  assert.deepEqual((await readdir(root)).sort(), ["codex", "cursor"]);
+  assert.deepEqual((await readdir(root)).sort(), ["codex", "cursor", "shared"]);
   assert.deepEqual(await readdir(join(root, "codex")), ["codex-native-content-check.mjs"]);
   assert.equal((await readdir(join(root, "cursor"))).length, 11);
+  assert.deepEqual(await readdir(join(root, "shared")), ["native-profile.mjs"]);
   const report = await import(pathToFileURL(join(root, "cursor", "cursor-app-report.mjs")));
   assert.equal(typeof report.writeCursorAppProgress, "function");
   const staged = await import(pathToFileURL(join(root, "cursor", "cursor-app-memory-check.mjs")));

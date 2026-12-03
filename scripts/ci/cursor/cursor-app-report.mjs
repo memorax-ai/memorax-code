@@ -29,17 +29,18 @@ const completedCounts = {
 function fail(code) { throw Object.assign(new Error(code), { code }); }
 function check(value, code) { if (!value) fail(code); }
 function count(value) { check(Number.isSafeInteger(value) && value >= 0, "CURSOR_CONTAINER_REPORT"); return value; }
-export function projectCursorAppReport(input, { expectedVersion, nodeMajor = "24", platform = "linux" } = {}) {
+export function projectCursorAppReport(input, { expectedVersion, nodeMajor = "24", platform = "linux", profile = "full" } = {}) {
   check(typeof expectedVersion === "string" && versionPattern.test(expectedVersion), "CURSOR_CONTAINER_RELEASE");
   check(["linux", "darwin", "win32"].includes(platform), "CURSOR_CONTAINER_REPORT");
   check(["22", "24"].includes(nodeMajor), "CURSOR_CONTAINER_NODE");
+  check(["full", "probe"].includes(profile) && (input?.profile ?? "full") === profile, "CURSOR_CONTAINER_PROFILE");
   const nodeVersion = typeof input?.node === "string" && input.node.match(versionPattern);
   check(input && ["PASS", "FAIL"].includes(input.status) && input.client === "cursor"
     && input.kind === "app-native-session-flows" && input.platform === platform
     && nodeVersion && nodeVersion[1] === nodeMajor && (nodeMajor !== "22" || Number(nodeVersion[2]) >= 13)
     && stages.has(input.stage), "CURSOR_CONTAINER_REPORT");
   const report = { status: input.status, client: "cursor", kind: input.kind, platform, node: input.node,
-    stage: input.stage, evidence: {} };
+    stage: input.stage, evidence: {}, ...(input.profile ? { profile } : {}) };
   if (input.version !== undefined) {
     check(input.version === expectedVersion, "CURSOR_CONTAINER_REPORT");
     report.version = input.version;
@@ -97,14 +98,24 @@ export function projectCursorAppReport(input, { expectedVersion, nodeMajor = "24
   if (input.status === "FAIL" && platform === "win32" && input.windowsAppStop !== undefined) {
     report.windowsAppStop = projectCursorAppWindowsStopDiagnostics(input.windowsAppStop);
   }
+  const requiredEvidence = profile === "probe" ? ["agentTransport", "nativeHooks", "exactAutomaticAdd", "skillSearch", "skillAdd", "pendingShellInterrupted", "sameSessionRecovered", "cleanup"] : completedEvidence;
+  const blobCounts = profile === "probe" ? [3, 9, 15, 3] : [3, 6, 3, 9, 15, 21, 4, 3, 4];
+  const counts = profile === "probe" ? {
+    writes: [3, 6, 6, 0, 3], acknowledgements: [3, 6, 6, 0, 3], historyTurns: [0, 1, 2, 0, 0],
+    reads: [0, 3, 9, 0, 0], readResults: [0, 3, 9, 0, 0], execRequests: [0, 3, 3, 1, 0],
+    execResults: [0, 3, 3, 0, 0], execCloses: [0, 3, 3, 0, 0],
+    contextRequests: Array(5).fill(1), contextResults: Array(5).fill(1), contextCloses: Array(5).fill(1),
+  } : completedCounts;
+  const cancelled = profile === "probe" ? [false, false, false, true, false]
+    : [false, false, false, false, false, false, false, true, false, false, false];
   if (report.status === "PASS") check(report.stage === "complete" && report.version === expectedVersion && !report.errorCode && !report.cleanupError && !report.nativeContentError
-    && completedEvidence.every((key) => report.evidence[key] === true)
-    && content?.length === 9 && [3, 6, 3, 9, 15, 21, 4, 3, 4].every((blobs, index) => content[index]?.composerMatched === true
+    && requiredEvidence.every((key) => report.evidence[key] === true)
+    && content?.length === blobCounts.length && blobCounts.every((blobs, index) => content[index]?.composerMatched === true
       && content[index]?.stateMatched === true && content[index]?.blobCount === blobs)
-    && report.agent?.runs === 11 && Object.entries(completedCounts).every(([key, values]) => report.agent[key].length === values.length
+    && report.agent?.runs === cancelled.length && Object.entries(counts).every(([key, values]) => report.agent[key].length === values.length
       && values.every((value, index) => report.agent[key][index] === value))
-    && report.agent.cancelled.length === 11 && [false, false, false, false, false, false, false, true, false, false, false].every((value, index) => report.agent.cancelled[index] === value)
-    && report.agent.errors.length === 0 && report.memoryRequestCount === 11, "CURSOR_CONTAINER_REPORT");
+    && report.agent.cancelled.length === cancelled.length && cancelled.every((value, index) => report.agent.cancelled[index] === value)
+    && report.agent.errors.length === 0 && report.memoryRequestCount === (profile === "probe" ? 6 : 11), "CURSOR_CONTAINER_REPORT");
   return report;
 }
 

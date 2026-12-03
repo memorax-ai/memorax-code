@@ -5,7 +5,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { classifyCursorAppExecution, collectCursorAppNativeReport, writeCursorAppFinalReport, writeCursorAppProgress } from "./cursor-app-report.mjs";
+import { classifyCursorAppExecution, collectCursorAppNativeReport, projectCursorAppReport, writeCursorAppFinalReport, writeCursorAppProgress } from "./cursor-app-report.mjs";
 import { projectCursorAppHookTimeline } from "./cursor-app-hook-diagnostics.mjs";
 
 const expected = { expectedVersion: "3.21.18", nodeMajor: "24", platform: "linux" };
@@ -221,4 +221,35 @@ test("the Hook timeline is kept for final PASS, final FAIL and recovered progres
   assert.equal(garbage.hookTimeline.collection, "failed");
   assert.deepEqual(garbage.hookTimeline.sessions, []);
   assert.equal(JSON.stringify(garbage).includes(privateCanary), false);
+});
+
+
+test("the short Cursor probe requires native content, real Skill tools, confirmed cancellation, recovery and cleanup", () => {
+  const evidence = Object.fromEntries(["agentTransport", "nativeHooks", "exactAutomaticAdd", "skillSearch", "skillAdd",
+    "pendingShellInterrupted", "sameSessionRecovered", "cleanup"].map((key) => [key, true]));
+  evidence.nativeContent = [3, 9, 15, 3].map((blobCount) => ({ composerMatched: true, stateMatched: true, blobCount }));
+  const input = { status: "PASS", client: "cursor", kind: "app-native-session-flows", platform: "linux", node: "24.22.1",
+    version: expected.expectedVersion, profile: "probe", stage: "complete", evidence, memoryRequestCount: 6,
+    agent: { runs: 5, ancillaryRequestCount: 0, unsupportedRpcCount: 0, errors: [],
+      writes: [3, 6, 6, 0, 3], acknowledgements: [3, 6, 6, 0, 3], historyTurns: [0, 1, 2, 0, 0],
+      reads: [0, 3, 9, 0, 0], readResults: [0, 3, 9, 0, 0], execRequests: [0, 3, 3, 1, 0],
+      execResults: [0, 3, 3, 0, 0], execCloses: [0, 3, 3, 0, 0], contextRequests: [1, 1, 1, 1, 1],
+      contextResults: [1, 1, 1, 1, 1], contextCloses: [1, 1, 1, 1, 1], cancelled: [false, false, false, true, false] } };
+  const options = { ...expected, profile: "probe" };
+  assert.equal(projectCursorAppReport(input, options).status, "PASS");
+  for (const key of Object.keys(evidence).filter((key) => key !== "nativeContent")) {
+    const copy = structuredClone(input); delete copy.evidence[key];
+    assert.throws(() => projectCursorAppReport(copy, options), /CURSOR_CONTAINER_REPORT/, key);
+  }
+  for (const change of [
+    (copy) => { copy.agent.cancelled[3] = false; },
+    (copy) => { copy.agent.writes[3] = 3; },
+    (copy) => { copy.agent.execRequests[1] = 0; },
+    (copy) => { copy.memoryRequestCount++; },
+    (copy) => { copy.evidence.nativeContent[0].stateMatched = false; },
+  ]) {
+    const copy = structuredClone(input); change(copy);
+    assert.throws(() => projectCursorAppReport(copy, options), /CURSOR_CONTAINER_REPORT/);
+  }
+  assert.throws(() => projectCursorAppReport(input, expected), /CURSOR_CONTAINER_PROFILE/);
 });

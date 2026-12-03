@@ -78,7 +78,7 @@ test("WorkBuddy entry delegates resolved paths and selected client to the POSIX 
     const result = await run(process.execPath, [entry, "tarballs", "bundle/codebuddy", runtimeVersion]);
     assert.equal(result.code, 0);
     assert.deepEqual(await calls(), [{ command: "bash", args: [wrapper, join(root, "tarballs"), runtimeVersion,
-      "0.1.18", "workbuddy", join(root, "bundle/codebuddy")] }]);
+      "0.1.18", "workbuddy", join(root, "bundle/codebuddy"), "--profile", "full"] }]);
   });
 });
 

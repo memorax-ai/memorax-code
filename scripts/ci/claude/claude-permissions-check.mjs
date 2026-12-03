@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { configureNativeProfile, writeSuiteReceipt } from "../shared/native-profile.mjs";
+const { profile } = configureNativeProfile();
 import { createHash } from "node:crypto";
 import { access, readFile, readdir, realpath } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
@@ -16,7 +18,7 @@ const cases = [
   { id: "user-cancel", decision: "cancel", interrupted: true, writes: false },
   { id: "user-wait-interrupt", interrupted: true, writes: false },
   { id: "user-inflight-interrupt", decision: "allow", inflight: true, interrupted: true, writes: false },
-];
+].filter((entry) => profile === "full" || entry.id === "user-cancel");
 const report = { status: "FAIL", suite: "native_claude_permissions", platform: process.platform,
   paidModelRequests: 0, modelQualityEvaluated: false,
   scope: "Native CLI control protocol, actual tool effects, transcript lineage and automatic writeback",
@@ -204,8 +206,16 @@ try {
   if (cleanupError) {
     report.status = "FAIL";
     report.cleanup = cleanupError.nativeCode ?? "PERMISSION_CLEANUP_FAILED_PRIVATE_OUTPUT_SUPPRESSED";
-  } else report.cleanup = "PASS";
+  } else {
+    report.cleanup = "PASS";
+    if (profile === "probe" && report.status === "PASS") {
+      if (harness.memoryRequests.length !== 1 || canceledContent.some((text) => JSON.stringify(harness.memoryRequests).includes(text))) {
+        report.status = "FAIL"; report.error = "LATE_CANCELLED_TURN_ADD";
+      }
+    }
+  }
 }
+writeSuiteReceipt("claude-permissions-check", report);
 console.log(JSON.stringify(report, null, 2));
 if (report.status !== "PASS") process.exitCode = 1;
 

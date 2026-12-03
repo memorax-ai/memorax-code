@@ -1,6 +1,16 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# Parse optional profiles before legacy positional validation or installation.
+for argument in "$@"; do
+  case "$argument" in
+    --*) exec node "$(dirname "${BASH_SOURCE[0]}")/../shared/native-install-runner.mjs" codebuddy "$@" ;;
+  esac
+done
+if [[ -n "${MEMORAX_ACCEPTANCE_REPORT_PATH:-}" ]]; then
+  exec node "$(dirname "${BASH_SOURCE[0]}")/../shared/native-install-runner.mjs" codebuddy "$@"
+fi
+
 if [[ ( $# -ne 2 && $# -ne 3 && $# -ne 5 ) || ! "$(uname -s)" =~ ^(Darwin|Linux)$ ]]; then
   echo 'Usage (macOS/Linux): bash scripts/ci/codebuddy-workbuddy/codebuddy-install-check.sh TARBALL_DIR RUNTIME_VERSION [PREVIOUS_VERSION [workbuddy BUNDLED_COMMAND]]' >&2
   exit 1
@@ -9,6 +19,8 @@ fi
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 # Capture the evidence location before every command below runs with a cleared environment.
 evidence_dir="${MEMORAX_CI_EVIDENCE_DIR:-}"
+receipt_dir="${MEMORAX_NATIVE_SUITE_RESULT_DIR:-}"
+github_actions="${GITHUB_ACTIONS:-false}"
 evidence_tool="$repo_root/scripts/ci/shared/ci-evidence.mjs"
 tarball_dir="$(cd "$1" && pwd)"
 codebuddy_version="$2"
@@ -86,7 +98,7 @@ ledger() {
 # Only the test runners receive the evidence location; npm, product commands and the wrapper cleanup do not.
 # Without one, as in the WorkBuddy job, the runners keep exactly their previous environment.
 isolated_suite() {
-  if [[ -n "$evidence_dir" ]]; then isolated env MEMORAX_CI_EVIDENCE_DIR="$evidence_dir" "$@"; else isolated "$@"; fi
+  if [[ -n "$evidence_dir" ]]; then isolated env MEMORAX_NATIVE_SUITE_RESULT_DIR="$receipt_dir" GITHUB_ACTIONS="$github_actions" MEMORAX_CI_EVIDENCE_DIR="$evidence_dir" "$@"; else isolated env MEMORAX_NATIVE_SUITE_RESULT_DIR="$receipt_dir" GITHUB_ACTIONS="$github_actions" "$@"; fi
 }
 run_suite() {
   local suite="$1" status=0

@@ -1,11 +1,25 @@
 param(
   [Parameter(Mandatory = $true)][string]$TarballDirectory,
   [Parameter(Mandatory = $true)][ValidatePattern('^\d+\.\d+\.\d+$')][string]$CodexVersion,
-  [ValidatePattern('^\d+\.\d+\.\d+$')][string]$PreviousVersion = '0.1.17'
+  [ValidatePattern('^\d+\.\d+\.\d+$')][string]$PreviousVersion = '0.1.17',
+  [ValidateSet('full', 'probe')][string]$Profile = 'full',
+  [switch]$IncludeRepoMemory,
+  [string]$ReportPath = $env:MEMORAX_ACCEPTANCE_REPORT_PATH
 )
 
 $ErrorActionPreference = 'Stop'
+if ($Profile -eq 'probe' -or $ReportPath -or $IncludeRepoMemory) {
+  $arguments = @('codex', $TarballDirectory, $CodexVersion, $PreviousVersion)
+  $arguments += @('--profile', $Profile)
+  if ($IncludeRepoMemory) { $arguments += '--include-repo-memory' }
+  if ($ReportPath) { $arguments += @('--report', $ReportPath) }
+  & node (Join-Path $PSScriptRoot '../shared/native-install-runner.mjs') @arguments
+  exit $LASTEXITCODE
+}
+
 if (-not $IsWindows) { throw 'This wrapper requires Windows.' }
+$receiptDirectory = $env:MEMORAX_NATIVE_SUITE_RESULT_DIR
+$githubActions = $env:GITHUB_ACTIONS
 $npmCommand = (Get-Command npm.cmd).Source
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '../../..')).Path
 $tarballs = @(Get-ChildItem -LiteralPath $TarballDirectory -Filter 'memorax-memorax-code-*.tgz')
@@ -63,6 +77,8 @@ if ($LASTEXITCODE -ne 0) { throw 'The installed MemoraX Code command shim failed
 if ($LASTEXITCODE -ne 0) { throw 'The installed Codex command shim failed.' }
 # Only the test runners receive the evidence location; npm and product commands above do not.
 if ($CiEvidenceDir) { $env:MEMORAX_CI_EVIDENCE_DIR = $CiEvidenceDir }
+  $env:MEMORAX_NATIVE_SUITE_RESULT_DIR = $receiptDirectory
+  $env:GITHUB_ACTIONS = $githubActions
 Write-CiLedger phase suites
 Write-CiLedger start codex-install-smoke
 & node (Join-Path $repoRoot 'scripts/ci/codex/codex-install-smoke.mjs') `

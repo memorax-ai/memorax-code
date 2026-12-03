@@ -35,9 +35,18 @@ try {
   $owned = $true
 
   $stage = 'WORKBUDDY_BUNDLE_DOWNLOAD_FAILED'
-  & curl.exe --disable --fail --silent --show-error --location `
-    --proto '=https' --proto-redir '=https' --connect-timeout 30 --max-time 600 `
-    --retry 2 --retry-max-time 900 --output $installer $url *> $null
+  for ($attempt = 0; $attempt -le 2; $attempt++) {
+    & curl.exe --disable --fail --silent --show-error --location `
+      --proto '=https' --proto-redir '=https' --connect-timeout 30 --max-time 600 `
+      --output $installer $url *> $null
+    if ($LASTEXITCODE -eq 0) { break }
+    if ($attempt -lt 2) {
+      $message = "WorkBuddy Windows download retry $($attempt + 1)/2."
+      [Console]::Error.WriteLine("::warning::$message")
+      if ($env:GITHUB_STEP_SUMMARY) { Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value "- $message" }
+      Start-Sleep -Seconds ($attempt + 1)
+    }
+  }
   if ($LASTEXITCODE -ne 0) { throw $stage }
   $stage = 'WORKBUDDY_BUNDLE_HASH_MISMATCH'
   if ((Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash -ne $sha256) { throw $stage }

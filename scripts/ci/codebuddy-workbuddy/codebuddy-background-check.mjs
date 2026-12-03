@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { writeSuiteReceipt } from "../shared/native-profile.mjs";
 import { execFile } from "node:child_process";
 import { readFile, readdir, realpath, stat } from "node:fs/promises";
 import { basename, delimiter, dirname, isAbsolute, join, relative } from "node:path";
@@ -191,6 +192,7 @@ if (checksCompleted && report.cleanup === "PASS") {
 Object.assign(report, { foregroundRequests: requests.foreground, backgroundRequests: requests.background,
   modelRequests: harness?.modelRequests.length ?? 0, memoryRequests: harness?.memoryRequests.length ?? 0,
   receiverErrors: harness?.serverErrors ?? [] });
+writeSuiteReceipt("codebuddy-background-check", report);
 console.log(JSON.stringify(report, null, 2));
 if (report.status !== "PASS") process.exitCode = 1;
 

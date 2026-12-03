@@ -1,11 +1,25 @@
 param(
   [Parameter(Mandatory = $true)][string]$TarballDirectory,
   [Parameter(Mandatory = $true)][ValidatePattern('^\d+\.\d+\.\d+$')][string]$ClaudeVersion,
-  [ValidatePattern('^\d+\.\d+\.\d+$')][string]$PreviousVersion = '0.1.18'
+  [ValidatePattern('^\d+\.\d+\.\d+$')][string]$PreviousVersion = '0.1.18',
+  [ValidateSet('full', 'probe')][string]$Profile = 'full',
+  [switch]$IncludeRepoMemory,
+  [string]$ReportPath = $env:MEMORAX_ACCEPTANCE_REPORT_PATH
 )
 
 $ErrorActionPreference = 'Stop'
+if ($Profile -eq 'probe' -or $ReportPath -or $IncludeRepoMemory) {
+  $arguments = @('claude', $TarballDirectory, $ClaudeVersion, $PreviousVersion)
+  $arguments += @('--profile', $Profile)
+  if ($IncludeRepoMemory) { $arguments += '--include-repo-memory' }
+  if ($ReportPath) { $arguments += @('--report', $ReportPath) }
+  & node (Join-Path $PSScriptRoot '../shared/native-install-runner.mjs') @arguments
+  exit $LASTEXITCODE
+}
+
 if (-not $IsWindows) { throw 'This wrapper requires Windows.' }
+$receiptDirectory = $env:MEMORAX_NATIVE_SUITE_RESULT_DIR
+$githubActions = $env:GITHUB_ACTIONS
 $npmCommand = (Get-Command npm.cmd).Source
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '../../..')).Path
 $tarballs = @(Get-ChildItem -LiteralPath $TarballDirectory -File -Filter 'memorax-memorax-code-*.tgz')
@@ -75,6 +89,8 @@ Invoke-WithCodexTestUserPath -Prefix $prefix -Action {
     Write-Output "Claude Code requested: $ClaudeVersion; installed: $ClaudeVersion"
     # Only test runners receive the evidence location after setup.
     if ($CiEvidenceDir) { $env:MEMORAX_CI_EVIDENCE_DIR = $CiEvidenceDir }
+  $env:MEMORAX_NATIVE_SUITE_RESULT_DIR = $receiptDirectory
+  $env:GITHUB_ACTIONS = $githubActions
     Write-CiLedger phase suites
     Write-CiLedger start claude-install-smoke
     & node (Join-Path $repoRoot 'scripts/ci/claude/claude-install-smoke.mjs') `

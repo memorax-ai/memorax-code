@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { configureNativeProfile } from "../shared/native-profile.mjs";
+const { profile } = configureNativeProfile();
 import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
 import { lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
@@ -25,10 +27,10 @@ import { collectCursorAppSkillHookContext } from "./cursor-app-hook-context.mjs"
 
 const [packageRoot, appPath, expectedVersion, playwrightRoot, reportDir, expectedNodeMajor = "24"] = process.argv.slice(2);
 const report = { status: "FAIL", client: "cursor", kind: "app-native-session-flows", platform: process.platform,
-  node: process.versions.node, stage: "preflight", evidence: { nativeContent: [] } };
+  node: process.versions.node, profile, stage: "preflight", evidence: { nativeContent: [] } };
 const prompt = "For this synthetic Cursor acceptance, keep answers concise.\nPreserve this marker: \u8bb0\u5fc6-42.";
 const answer = "I will keep answers concise.\nPreserved marker: \u8bb0\u5fc6-42.";
-const fixtures = [
+const fullFixtures = [
   { prompt, answer },
   { prompt, answer: "This is the second concise reply.\nPreserved marker: \u8bb0\u5fc6-42." },
   { prompt, answer },
@@ -40,6 +42,7 @@ const fixtures = [
   { prompt: "Prepare the synthetic marker command so I can decline its execution.",
     answer: "The command was declined and did not execute.", permission: "deny" },
 ];
+const fixtures = profile === "probe" ? [fullFixtures[0], fullFixtures[4], fullFixtures[5]] : fullFixtures;
 const interruptedFixture = { prompt: "Prepare the synthetic marker command, then wait for approval.",
   answer: "This interrupted run must never complete." };
 const recoveryFixture = { prompt: "Continue this synthetic conversation with a new concise answer.",
@@ -90,7 +93,7 @@ function checkpointReport() {
     if (activeHookTiming) progress.hookTimings = [...(report.hookTimings ?? []),
       projectCursorAppHookTiming(activeHookTiming.snapshot ?? activeHookTiming)].slice(0, 32);
     writeCursorAppProgress(reportDir, progress,
-      { expectedVersion, nodeMajor: expectedNodeMajor, platform: process.platform });
+      { expectedVersion, nodeMajor: expectedNodeMajor, platform: process.platform, profile });
   } catch { /* Diagnostic persistence must not replace the native failure. */ }
 }
 
@@ -408,7 +411,8 @@ function toolSteps(run, results) {
     "CURSOR_APP_SKILL_COMMAND_FAILED");
   let result;
   try { result = JSON.parse(results[2].stdout); } catch { check(false, "CURSOR_APP_SKILL_RESULT_JSON"); }
-  assertSkillMemory(fixture.operation, result, memoryRequests[fixture.operation === "search" ? 4 : 6], fixture.workspaceName);
+  const memoryIndex = turns.length - 1 + turns.slice(0, -1).filter((turn) => turn.operation).length;
+  assertSkillMemory(fixture.operation, result, memoryRequests[memoryIndex], fixture.workspaceName);
 }
 async function stopApp() {
   let closeError;
@@ -1050,55 +1054,65 @@ try {
   await startApp();
   const firstSession = await openSession();
   await runTurn(firstSession);
-  await openSession(firstSession);
-  await runTurn(firstSession);
-  report.evidence.sameSessionFollowup = true;
-  report.stage = "workspace-switch";
-  checkpointReport();
-  await stopApp();
-  await assertProcessesStopped({ includeBackend: false });
-  assertWriteback();
-  workspace = join(root, "project-beta");
-  await mkdir(workspace);
-  await startApp();
-  const secondSession = await openSession();
-  check(secondSession !== firstSession, "CURSOR_APP_SESSION_NOT_ISOLATED");
-  await runTurn(secondSession);
-  report.stage = "app-restart";
-  checkpointReport();
-  const oldApp = app;
-  await stopApp();
-  await assertProcessesStopped({ includeBackend: false });
-  assertWriteback();
-  workspace = firstWorkspace;
-  await startApp();
-  check(app !== oldApp && (oldApp.exitCode !== null || oldApp.signalCode !== null)
-    && app.exitCode === null && app.signalCode === null, "CURSOR_APP_RESTART_IDENTITY");
-  await openSession(firstSession);
-  assertSnapshot(firstSession);
-  assertWriteback();
-  await runTurn(firstSession);
-  report.evidence.appResume = true;
-  await openSession(firstSession);
-  await runTurn(firstSession);
-  await openSession(firstSession);
-  await runTurn(firstSession);
-  assertSnapshot(firstSession);
-  assertSnapshot(secondSession);
-  report.evidence.sessionIsolation = true;
-  report.evidence.workspaceIsolation = true;
+  if (profile === "full") {
+    await openSession(firstSession);
+    await runTurn(firstSession);
+    report.evidence.sameSessionFollowup = true;
+    report.stage = "workspace-switch";
+    checkpointReport();
+    await stopApp();
+    await assertProcessesStopped({ includeBackend: false });
+    assertWriteback();
+    workspace = join(root, "project-beta");
+    await mkdir(workspace);
+    await startApp();
+    const secondSession = await openSession();
+    check(secondSession !== firstSession, "CURSOR_APP_SESSION_NOT_ISOLATED");
+    await runTurn(secondSession);
+    report.stage = "app-restart";
+    checkpointReport();
+    const oldApp = app;
+    await stopApp();
+    await assertProcessesStopped({ includeBackend: false });
+    assertWriteback();
+    workspace = firstWorkspace;
+    await startApp();
+    check(app !== oldApp && (oldApp.exitCode !== null || oldApp.signalCode !== null)
+      && app.exitCode === null && app.signalCode === null, "CURSOR_APP_RESTART_IDENTITY");
+    await openSession(firstSession);
+    assertSnapshot(firstSession);
+    assertWriteback();
+    await runTurn(firstSession);
+    report.evidence.appResume = true;
+    await openSession(firstSession);
+    await runTurn(firstSession);
+    await openSession(firstSession);
+    await runTurn(firstSession);
+    assertSnapshot(firstSession);
+    assertSnapshot(secondSession);
+    report.evidence.sessionIsolation = true;
+    report.evidence.workspaceIsolation = true;
+  } else {
+    await openSession(firstSession);
+    await runTurn(firstSession);
+    await openSession(firstSession);
+    await runTurn(firstSession);
+    assertSnapshot(firstSession);
+  }
   report.evidence.agentTransport = true;
   check((await cli("status")).cursorAdapter?.cursorHooks?.runtimeObserved === true, "CURSOR_APP_HOOK_NOT_OBSERVED");
   report.evidence.nativeHooks = true;
   report.evidence.exactAutomaticAdd = true;
-  const deniedSession = await openSession();
-  denial = { sessionId: deniedSession, marker: join(workspace, "denied-shell-marker") };
-  await runTurn(deniedSession);
+  if (profile === "full") {
+    const deniedSession = await openSession();
+    denial = { sessionId: deniedSession, marker: join(workspace, "denied-shell-marker") };
+    await runTurn(deniedSession);
+  }
   await interruptPendingShell();
   await runTurn(interruption.sessionId, recoveryFixture);
   await assertInterrupted({ recovered: true });
   report.evidence.sameSessionRecovered = true;
-  await runRepoMemoryWorker();
+  if (profile === "full") await runRepoMemoryWorker();
   report.stage = "cleanup";
   checkpointReport();
 } catch (error) {
@@ -1143,18 +1157,21 @@ finally {
   }
   if (!report.errorCode && !report.cleanupError) {
     try {
-      check(turns.length === fixtures.length + 2 && agent.runs.length === fixtures.length + 4
+      check(turns.length === fixtures.length + (profile === "probe" ? 1 : 2) && agent.runs.length === fixtures.length + (profile === "probe" ? 2 : 4)
         && agent.runs.slice(0, fixtures.length).every((run, index) => run.completed
           && run.kvWriteCount === (fixtures[index].operation ? 6 : fixtures[index].permission === "deny" ? 4 : 3)
           && run.kvAckCount === run.kvWriteCount), "CURSOR_APP_FINAL_RUN_COUNT");
       const recovered = agent.runs[interruption.runIndex + 1];
       check(recovered.completed && recovered.kvWriteCount === 3 && recovered.kvAckCount === 3, "CURSOR_APP_FINAL_RUN_COUNT");
       await assertInterrupted({ recovered: true });
-      await assertMarkerAbsent(denial.marker, "CURSOR_APP_PERMISSION_TOOL_EXECUTED");
-      assertRepoMemoryNativeContent();
+      if (profile === "full") {
+        await assertMarkerAbsent(denial.marker, "CURSOR_APP_PERMISSION_TOOL_EXECUTED");
+        assertRepoMemoryNativeContent();
+      }
       assertWriteback();
-      for (const [index, operation] of [[4, "search"], [5, "add"]]) {
-        assertSkillMemory(operation, JSON.parse(agent.runs[index].toolResults[2].stdout), memoryRequests[index === 4 ? 4 : 6], turns[index].workspaceName);
+      for (const [index, operation] of fixtures.map((fixture, index) => [index, fixture.operation]).filter(([, operation]) => operation)) {
+        const memoryIndex = index + fixtures.slice(0, index).filter((fixture) => fixture.operation).length;
+        assertSkillMemory(operation, JSON.parse(agent.runs[index].toolResults[2].stdout), memoryRequests[memoryIndex], turns[index].workspaceName);
       }
     } catch (error) { report.errorCode = safeCode(error); }
   }

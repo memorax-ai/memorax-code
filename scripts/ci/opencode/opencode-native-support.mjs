@@ -1,3 +1,4 @@
+import { removeNativeFixture } from "../shared/native-profile.mjs";
 import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
@@ -381,7 +382,7 @@ export async function createNativeHarness({ packageRoot, openCodeCommand, label 
         cleanupStage = "RECEIVERS";
         await Promise.all([memoryServer.close(), modelServer.close()]);
         cleanupStage = "TEMPORARY_STATE";
-        if (!cleanupError) await rm(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+        if (!cleanupError) await removeNativeFixture(root);
       } catch (error) {
         error.nativeCode ??= `NATIVE_CLEANUP_${cleanupStage}_FAILED`;
         error.cleanupOperation ??= cleanupStage;

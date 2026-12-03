@@ -1,3 +1,6 @@
+import { parseNativeProfile, removeNativeFixture } from "../shared/native-profile.mjs";
+import { retryDownload } from "../shared/download-retry.mjs";
+import { writeNativeReport } from "../shared/native-acceptance-report.mjs";
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { createReadStream, readFileSync } from "node:fs";
@@ -51,12 +54,13 @@ export function cursorAppNodeImage(nodeMajor, baseImages = provenance.baseImages
   return image;
 }
 
-export function makeContainerArgs({ runId, imageId, seccompPath, expectedVersion = provenance.cursor.version, nodeMajor = "24" }) {
+export function makeContainerArgs({ runId, imageId, seccompPath, expectedVersion = provenance.cursor.version, nodeMajor = "24", profile = "full" }) {
   const { name, volume } = resourceNames(runId);
   check(imagePattern.test(imageId), "CURSOR_CONTAINER_IDENTITY");
   check(isAbsolute(seccompPath) && !/[\0\r\n]/.test(seccompPath), "CURSOR_CONTAINER_SECCOMP");
   check(typeof expectedVersion === "string" && versionPattern.test(expectedVersion), "CURSOR_CONTAINER_RELEASE");
   cursorAppNodeImage(nodeMajor);
+  check(["full", "probe"].includes(profile), "CURSOR_CONTAINER_PROFILE");
   return ["create", "--name", name, "--label", `${label}=${runId}`, "--init", "--user", "1000:1000",
     "--network", "none", "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges=true",
     "--security-opt", `seccomp=${seccompPath}`, "--ipc", "private",
@@ -64,12 +68,12 @@ export function makeContainerArgs({ runId, imageId, seccompPath, expectedVersion
     "--mount", `type=volume,source=${volume},destination=/artifacts`, imageId,
     "xvfb-run", "--auto-servernum", "--server-args=-screen 0 1280x800x24", "node", "/opt/check/cursor/cursor-app-native-check.mjs",
     "/opt/candidate/node_modules/@memorax/memorax-code", "/opt/cursor-app/usr/share/cursor/cursor", expectedVersion,
-    "/opt/probe/node_modules/playwright-core", "/artifacts", nodeMajor];
+    "/opt/probe/node_modules/playwright-core", "/artifacts", nodeMajor, "--profile", profile];
 }
 
-export function projectNativeReport(input, { expectedVersion = provenance.cursor.version, nodeMajor = "24", platform = "linux" } = {}) {
+export function projectNativeReport(input, { expectedVersion = provenance.cursor.version, nodeMajor = "24", platform = "linux", profile = "full" } = {}) {
   cursorAppNodeImage(nodeMajor);
-  return projectCursorAppReport(input, { expectedVersion, nodeMajor, platform });
+  return projectCursorAppReport(input, { expectedVersion, nodeMajor, platform, profile });
 }
 
 async function command(file, args, { timeout = 60_000, signal, env = process.env } = {}) {
@@ -166,6 +170,7 @@ export async function stageCursorAppChecks(directory) {
     ["cursor", ["cursor-app-native-check.mjs", "cursor-app-protocol.mjs", "cursor-app-mock-server.mjs", "cursor-app-native-content-check.mjs",
       "cursor-app-memory-check.mjs", "cursor-app-report.mjs", "cursor-app-windows-runtime.mjs", "cursor-app-repo-memory-check.mjs", "cursor-app-diagnostics.mjs", "cursor-app-hook-diagnostics.mjs", "cursor-app-hook-context.mjs"]],
     ["codex", ["codex-native-content-check.mjs"]],
+    ["shared", ["native-profile.mjs"]],
   ]) {
     await mkdir(join(directory, client), { recursive: true });
     for (const name of names) {
@@ -212,7 +217,7 @@ export async function runCursorAppContainerNative(containerId, root, expected, {
   return report;
 }
 
-export async function runContainerCheck(candidatePath, reportPath, { releaseManifest, channel = "baseline", nodeMajor = "24", signal } = {}) {
+export async function runContainerCheck(candidatePath, reportPath, { releaseManifest, channel = "baseline", nodeMajor = "24", profile = "full", signal } = {}) {
   const runId = randomUUID(), names = resourceNames(runId);
   let report = { status: "FAIL", client: "cursor", kind: "app-native-session-flows", stage: "container-preflight", evidence: {} };
   let root, output, dockerStarted = false, cleaned = false, metadata, runDocker = docker;
@@ -223,6 +228,7 @@ export async function runContainerCheck(candidatePath, reportPath, { releaseMani
       && !/[\0\r\n]/.test(candidatePath + reportPath), "CURSOR_CONTAINER_INPUT");
     const candidate = resolve(candidatePath), destination = resolve(reportPath);
     await regularFile(candidate);
+    if (process.env.PACKAGE_SHA256) check(await hashFile(candidate) === process.env.PACKAGE_SHA256, "CURSOR_CONTAINER_PACKAGE_IDENTITY");
     try { await mkdir(destination, { mode: 0o700 }); } catch (error) { if (error.code !== "EEXIST") throw error; }
     const directory = await lstat(destination);
     check(directory.isDirectory() && !directory.isSymbolicLink() && (await readdir(destination)).length === 0, "CURSOR_CONTAINER_OUTPUT");
@@ -240,10 +246,12 @@ export async function runContainerCheck(candidatePath, reportPath, { releaseMani
       commitSha: release.commitSha, sha256: release.sha256, hashSource: release.hashSource, cleanup: false };
     report.stage = "container-acquisition";
     const deb = join(root, "cursor.deb");
-    const downloaded = await command("curl", ["--fail", "--location", "--proto", "=https", "--proto-redir", "=https",
-      "--connect-timeout", "20", "--max-time", "600", "--retry", "2", "--max-filesize", "300000000", "--silent", "--show-error",
-      "--output", deb, release.url], { timeout: 610_000, signal });
-    check(downloaded.code === 0, "CURSOR_CONTAINER_DOWNLOAD_FAILED");
+    await retryDownload("cursor-package", async () => {
+      const downloaded = await command("curl", ["--fail", "--location", "--proto", "=https", "--proto-redir", "=https",
+        "--connect-timeout", "20", "--max-time", "600", "--max-filesize", "300000000", "--silent", "--show-error",
+        "--output", deb, release.url], { timeout: 610_000, signal });
+      check(downloaded.code === 0, "CURSOR_CONTAINER_DOWNLOAD_FAILED");
+    });
     await verifyCursorAppArtifact(deb, release);
     await copyFile(candidate, join(root, "candidate.tgz"));
     await copyFile(join(assets, "Dockerfile"), join(root, "Dockerfile"));
@@ -260,7 +268,7 @@ export async function runContainerCheck(candidatePath, reportPath, { releaseMani
     const imageId = await checked(["image", "inspect", "--format", "{{.Id}}", names.image], { signal });
     check(imagePattern.test(imageId), "CURSOR_CONTAINER_IDENTITY");
     await checked(["volume", "create", "--label", `${label}=${runId}`, names.volume], { signal });
-    const expected = { expectedVersion: release.version, nodeMajor };
+    const expected = { expectedVersion: release.version, nodeMajor, profile };
     const containerId = await checked(makeContainerArgs({ runId, imageId, seccompPath: join(root, "seccomp-profile.json"), ...expected }), { signal });
     check(/^[a-f0-9]{64}$/.test(containerId), "CURSOR_CONTAINER_IDENTITY");
     report.stage = "container-native";
@@ -279,7 +287,7 @@ export async function runContainerCheck(candidatePath, reportPath, { releaseMani
     }
     if (metadata) report.container = metadata;
     if (root && cleaned) {
-      try { await rm(root, { recursive: true, force: true }); }
+      try { await removeNativeFixture(root, { profile }); }
       catch { report.status = "FAIL"; report.containerCleanupError = "CURSOR_CONTAINER_LOCAL_CLEANUP"; }
     }
     if (output) await writeCursorAppFinalReport(join(output, "report.json"), report, "CURSOR_CONTAINER_REPORT_WRITE", writeFile);
@@ -292,11 +300,18 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   process.once("SIGINT", () => abort.abort());
   process.once("SIGTERM", () => abort.abort());
   try {
+    const { positional, profile, reportPath } = parseNativeProfile(process.argv.slice(2));
+    process.argv.splice(2, Infinity, ...positional);
+    const started = Date.now();
     check([4, 7].includes(process.argv.length), "CURSOR_CONTAINER_ARGUMENTS");
     const selection = process.argv.length === 7 ? {
       releaseManifest: await readReleaseManifest(process.argv[4]), channel: process.argv[5], nodeMajor: process.argv[6],
     } : {};
-    const report = await runContainerCheck(process.argv[2], process.argv[3], { ...selection, signal: abort.signal });
+    const report = await runContainerCheck(process.argv[2], process.argv[3], { ...selection, profile, signal: abort.signal });
+    if (reportPath) writeNativeReport(reportPath, { target: "cursor", profile, expectedVersion: report.version ?? selection.releaseManifest?.[selection.channel]?.["linux-x64"]?.version,
+      actualVersion: report.version ?? null, checks: [{ stage: "cursor_native", status: report.status === "PASS" ? "passed" : "failed", durationMs: Date.now() - started, code: report.status === "PASS" ? "OK" : "CURSOR_NATIVE_FAILED" }],
+      cleanupConfirmed: report.evidence?.cleanup === true && report.container?.cleanup === true && !report.containerCleanupError,
+      firstFailure: report.status === "PASS" ? null : { stage: "cursor_native", code: "CURSOR_NATIVE_FAILED", message: "Check failed." }, durationMs: Date.now() - started });
     console.log(JSON.stringify(report, null, 2));
     if (report.status !== "PASS") process.exitCode = 1;
   } catch (error) {

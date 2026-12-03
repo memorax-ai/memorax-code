@@ -188,7 +188,7 @@ test("native sequence restores the original session after workspace switching wi
   const body = source.split('  report.stage = "app-start";')[1]?.split('  report.stage = "cleanup";')[0];
   const starts = [], stops = [], turns = [], commands = [];
   let sessions = 0;
-  const context = { check, checkpointReport() {}, join, root: "/owned", firstWorkspace: "/owned/workspace", workspace: "/owned/workspace",
+  const context = { profile: "full", check, checkpointReport() {}, join, root: "/owned", firstWorkspace: "/owned/workspace", workspace: "/owned/workspace",
     report: { evidence: {} }, recoveryFixture: { prompt: "recovery" },
     async mkdir() {}, async startApp() { context.app = { pid: 201, exitCode: null, signalCode: null }; starts.push(context.workspace); },
     async stopApp() { stops.push(context.workspace); context.app.exitCode = 0; context.app = undefined; },
@@ -1473,5 +1473,32 @@ test("synthetic login timing and pending config samples preserve native command 
     assert.ok(checkTimeline.logins[0].startedAt <= checkTimeline.logins[0].endedAt);
     assert.equal(checkTimeline.sessions.length, 0);
     child.stdout.end(); child.stderr.end();
+  }
+});
+
+
+test("actual Skill completion callbacks select the active probe or full turn's incremental request", () => {
+  for (const profile of ["probe", "full"]) for (const operation of ["search", "add"]) {
+    const preceding = Array.from({ length: profile === "probe" ? 1 : 4 }, () => ({ prompt: "normal" }));
+    if (operation === "add") preceding.push({ prompt: "search", operation: "search" });
+    const fixture = { sessionId: "session", prompt: operation, operation, workspaceName: "workspace" };
+    const requestIndex = profile === "probe" ? operation === "search" ? 1 : 3 : operation === "search" ? 4 : 6;
+    const request = { path: `/v1/memories/${operation}`, body: { synthetic: operation } };
+    const memoryRequests = Array.from({ length: requestIndex }, () => ({ path: "/v1/memories/add", body: { unrelated: true } }));
+    memoryRequests.push(request);
+    const run = { prompt: operation, conversationId: "session", requestContextCloseCount: 1 };
+    let checked = 0;
+    const tools = nativeFunction("toolSteps", { profile, interruption: undefined, turns: [...preceding, fixture], memoryRequests,
+      skillRoot: "/owned/skill", skillText: "installed", referenceTexts: new Map([[operation, "reference"]]),
+      assertSkillMemory(actualOperation, result, actualRequest, workspaceName) {
+        assert.equal(actualOperation, operation); assert.equal(result.synthetic, operation);
+        assert.equal(actualRequest, request); assert.equal(workspaceName, "workspace"); checked++;
+      } });
+    const results = [{ kind: "read", path: "/owned/skill/SKILL.md", content: "installed" },
+      { kind: "read", path: `/owned/skill/references/memorax-${operation}.md`, content: "reference" },
+      { kind: "shell", exitCode: 0, stdout: JSON.stringify({ synthetic: operation }) }];
+    tools(run, results); assert.equal(checked, 1);
+    memoryRequests[requestIndex] = undefined;
+    assert.throws(() => tools(run, results));
   }
 });

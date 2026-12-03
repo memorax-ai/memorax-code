@@ -1,6 +1,16 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# Parse optional profiles before legacy positional validation or installation.
+for argument in "$@"; do
+  case "$argument" in
+    --*) exec node "$(dirname "${BASH_SOURCE[0]}")/../shared/native-install-runner.mjs" claude "$@" ;;
+  esac
+done
+if [[ -n "${MEMORAX_ACCEPTANCE_REPORT_PATH:-}" ]]; then
+  exec node "$(dirname "${BASH_SOURCE[0]}")/../shared/native-install-runner.mjs" claude "$@"
+fi
+
 if [[ $# -lt 2 || $# -gt 3 || ! "$(uname -s)" =~ ^(Darwin|Linux)$ ]]; then
   echo 'Usage (macOS/Linux): bash scripts/ci/claude/claude-install-check.sh TARBALL_DIR CLAUDE_VERSION [PREVIOUS_VERSION]' >&2
   exit 1
@@ -8,6 +18,8 @@ fi
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 evidence_dir="${MEMORAX_CI_EVIDENCE_DIR:-}"
+receipt_dir="${MEMORAX_NATIVE_SUITE_RESULT_DIR:-}"
+github_actions="${GITHUB_ACTIONS:-false}"
 evidence_tool="$repo_root/scripts/ci/shared/ci-evidence.mjs"
 tarball_dir="$(cd "$1" && pwd)"
 claude_version="$2"
@@ -68,7 +80,7 @@ ledger() {
 }
 # Only the test runners receive the evidence location; npm and product commands do not.
 isolated_suite() {
-  isolated env MEMORAX_CI_EVIDENCE_DIR="$evidence_dir" "$@"
+  isolated env MEMORAX_NATIVE_SUITE_RESULT_DIR="$receipt_dir" GITHUB_ACTIONS="$github_actions" MEMORAX_CI_EVIDENCE_DIR="$evidence_dir" "$@"
 }
 run_suite() {
   local suite="$1" status=0
