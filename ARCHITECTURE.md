@@ -1734,6 +1734,10 @@ Placement rules:
   acceptance manifest and the release acceptance record live in
   `scripts/ci/shared`; repository build,
   packaging, and release scripts stay in `scripts`. Cursor App image assets remain in `scripts/fixtures/cursor-app`.
+- CI script self-tests execute independently of package construction. Pull
+  request acceptance requires both jobs; the stable `Tests` check also owns
+  CodeBuddy/WorkBuddy contract execution with locked CI-only parser dependencies.
+  Package-only dispatch produces an artifact without claiming native acceptance.
 - Cross-capability server composition belongs in `test/app`; wire-level Hook
   protocol behavior belongs in `test/transport/http`.
 - Area-specific fixtures belong in `test/<area>/support`; only helpers truly

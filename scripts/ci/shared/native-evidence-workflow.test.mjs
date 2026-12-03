@@ -133,11 +133,11 @@ test("the package job publishes the candidate package and frozen client versions
   assert.match(manifestUpload, /^        continue-on-error: true$/m);
   assert.match(manifestUpload, /^          retention-days: 30$/m);
   assert.match(step("package", (item) => item.includes("name: cursor-app-releases-attempt")), /^          retention-days: 30$/m);
-  const tests = step("package", (item) => item.startsWith("name: Verify test assertions reject malformed content and unexpected failures\n"));
-  assert.match(tests, /scripts\/ci\/shared\/ci-evidence\.test\.mjs scripts\/ci\/shared\/native-evidence-workflow\.test\.mjs scripts\/ci\/shared\/native-evidence-wrappers\.test\.mjs/);
+  const tests = step("ci-contracts", (item) => item.startsWith("name: Verify all CI script contracts\n"));
+  assert.match(tests, /node --test "scripts\/ci\/\*\*\/\*\.test\.mjs"/);
 });
 
-test("only a main push record marks the native client checks not applicable", { skip: process.platform === "win32" }, async (t) => {
+test("main push and package-only records mark the native client checks not applicable", { skip: process.platform === "win32" }, async (t) => {
   const manifest = step("package", (item) => item.startsWith("name: Record the candidate package and frozen client versions\n"));
   const script = manifest.split("\n        run: |\n")[1].split("\n").map((line) => line.slice(10)).join("\n");
   const root = await mkdtemp(join(tmpdir(), "native-client-inputs-"));
@@ -145,10 +145,10 @@ test("only a main push record marks the native client checks not applicable", { 
   // A stand-in for node keeps the arguments the step passes to the evidence helper.
   const capture = "node() { printf '%s\\0' \"$@\" > \"$RUNNER_TEMP/arguments\"; }";
   const digest = `sha256:${"8".repeat(64)}`;
-  const record = async (event, matrix) => {
+  const record = async (event, matrix, packageOnly = "false") => {
     const run = spawnSync("/bin/bash", ["-e", "-o", "pipefail", "-c", `${capture}\n${script}`], { cwd: root, encoding: "utf8", timeout: 5_000,
       env: { PATH: "/usr/bin:/bin", RUNNER_TEMP: root, GITHUB_EVENT_NAME: event, GITHUB_RUN_ATTEMPT: "2", PACKAGE_ARTIFACT_ID: "12028286155",
-        PACKAGE_ARTIFACT_DIGEST: digest, CODEX_MATRIX: matrix, OPENCODE_MATRIX: matrix, CLAUDE_MATRIX: matrix, CODEBUDDY_MATRIX: matrix } });
+        PACKAGE_ONLY: packageOnly, PACKAGE_ARTIFACT_DIGEST: digest, CODEX_MATRIX: matrix, OPENCODE_MATRIX: matrix, CLAUDE_MATRIX: matrix, CODEBUDDY_MATRIX: matrix } });
     assert.equal(run.status, 0, run.stderr);
     return (await readFile(join(root, "arguments"), "utf8")).split("\0").slice(0, -1);
   };
@@ -158,6 +158,7 @@ test("only a main push record marks the native client checks not applicable", { 
     ...["codex", "opencode", "claude", "codebuddy"].flatMap((client) => ["--matrix", `${client}=${matrix}`])];
   // A main push resolves no client versions; its record keeps the package identity and marks the client checks.
   assert.deepEqual(await record("push", ""), [...common(""), "--client-checks", "NOT_APPLICABLE"]);
+  assert.deepEqual(await record("workflow_dispatch", "", "true"), [...common(""), "--client-checks", "NOT_APPLICABLE"]);
   // Manual diagnostics that build the package keep their established record.
   assert.deepEqual(await record("workflow_dispatch", ""), common(""));
   // Pull requests and release acceptance record the frozen client versions and Cursor releases without the marker.

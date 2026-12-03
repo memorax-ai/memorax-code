@@ -29,14 +29,13 @@ const CLIENT_RESULTS = { codex: "functional-result", opencode: "opencode-result"
   codebuddy: "codebuddy-result", cursor: "cursor-app-result", workbuddy: "workbuddy-result" };
 // The basic checks always execute, so push, manual and called runs keep their names.
 const BASIC_CHECKS = new Set(["tests", "documentation"]);
-const MODES = ["release-acceptance", "provider-only", "opencode-initialization-diagnostic", "workbuddy-download-diagnostic"];
+const MODES = ["release-acceptance", "package-only", "provider-only", "opencode-initialization-diagnostic", "workbuddy-download-diagnostic"];
 
 const WORKBUDDY = ["workbuddy-releases", "workbuddy-native", "workbuddy-result"];
-const ACCEPTANCE = ["package", "install", "opencode", "claude", "codebuddy", "cursor-app", "functional-result",
+const ACCEPTANCE = ["package", "ci-contracts", "install", "opencode", "claude", "codebuddy", "cursor-app", "functional-result",
   "opencode-result", "claude-result", "codebuddy-result", "cursor-app-result", ...WORKBUDDY];
 const RELEASE = [...ACCEPTANCE, "candidate", "basic-checks", "release-result"];
-// Every pull request also selects its native clients and reports PR acceptance; it always verifies the package and,
-// in workbuddy-releases, the contracts.
+// Every pull request selects its native clients and reports PR acceptance; package and CI contracts run independently.
 const PULL_REQUEST = ["scope", "pr-acceptance"];
 
 // `selected` stands for the clients the scope job selects from the pull request's changes.
@@ -48,8 +47,8 @@ const manual = (inputs, ref = "refs/heads/main") => ({ event: "workflow_dispatch
 const called = (purpose) => ({ event: "workflow_dispatch", ref: "refs/heads/main",
   inputs: { purpose, "candidate-sha": "0".repeat(40), "docs-base-sha": "1".repeat(40) } });
 
-// The jobs each event or manual selection runs when every executed job succeeds. A main push runs only the package
-// health check here and the basic checks in CI; a pull request runs the matrices of the clients its scope selects, and
+// The jobs each event or manual selection runs when every executed job succeeds. A main push runs the package
+// health check and CI contracts here, plus the basic checks in CI. A pull request runs its selected client matrices;
 // the compatibility monitor and release acceptance run the complete acceptance.
 const SCENARIOS = {
   ci: [
@@ -62,18 +61,19 @@ const SCENARIOS = {
   native: [
     ["pull request to main", pullRequest(7), [...ACCEPTANCE, ...PULL_REQUEST]],
     ["draft pull request to main", pullRequest(8, true), [...ACCEPTANCE, ...PULL_REQUEST]],
-    ["pull request that selects no native client", pullRequest(9, false, []), ["package", "workbuddy-releases", ...PULL_REQUEST]],
+    ["pull request that selects no native client", pullRequest(9, false, []), ["package", "ci-contracts", ...PULL_REQUEST]],
     ["pull request that selects only Cursor App", pullRequest(10, false, ["cursor"]),
-      ["package", "workbuddy-releases", "cursor-app", "cursor-app-result", ...PULL_REQUEST]],
-    ["pull request that selects only WorkBuddy", pullRequest(11, false, ["workbuddy"]), ["package", ...WORKBUDDY, ...PULL_REQUEST]],
-    ["push to main", push, ["package"]],
+      ["package", "ci-contracts", "cursor-app", "cursor-app-result", ...PULL_REQUEST]],
+    ["pull request that selects only WorkBuddy", pullRequest(11, false, ["workbuddy"]), ["package", "ci-contracts", ...WORKBUDDY, ...PULL_REQUEST]],
+    ["push to main", push, ["package", "ci-contracts"]],
     ["compatibility monitor", schedule, [...ACCEPTANCE, "acceptance-refresh"]],
     ["release acceptance on main", manual({ mode: "release-acceptance", expected_sha: "" }), RELEASE],
     ["release acceptance on a branch", manual({ mode: "release-acceptance", expected_sha: "" }, "refs/heads/feature"), RELEASE],
+    ["package-only dispatch", manual({ mode: "package-only", expected_sha: "" }), ["package"]],
     ["provider-only diagnostic", manual({ mode: "provider-only", expected_sha: "" }), ["functional-result", "provider"]],
     ["OpenCode initialization diagnostic", manual({ mode: "opencode-initialization-diagnostic", expected_sha: "" }),
-      ["package", "opencode-initialization-diagnostic"]],
-    ["WorkBuddy download diagnostic", manual({ mode: "workbuddy-download-diagnostic", expected_sha: "" }), ["package", ...WORKBUDDY]],
+      ["package", "ci-contracts", "opencode-initialization-diagnostic"]],
+    ["WorkBuddy download diagnostic", manual({ mode: "workbuddy-download-diagnostic", expected_sha: "" }), ["package", "ci-contracts", ...WORKBUDDY]],
   ],
 };
 
@@ -270,7 +270,7 @@ test("PR acceptance passes only when each selected client passes and every other
   const root = await mkdtemp(join(tmpdir(), "pr-acceptance-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const job = jobs(workflows.native).find((item) => item.id === "pr-acceptance");
-  assert.deepEqual(job.needs, ["scope", "package", "workbuddy-releases", ...Object.values(CLIENT_RESULTS)]);
+  assert.deepEqual(job.needs, ["scope", "package", "ci-contracts", "workbuddy-releases", ...Object.values(CLIENT_RESULTS)]);
   for (const selected of [[], ...CLIENTS.map((client) => [client]), CLIENTS]) {
     const scenario = pullRequest(12, false, selected);
     const needs = needsOf(plan(workflows.native, scenario));
@@ -280,6 +280,14 @@ test("PR acceptance passes only when each selected client passes and every other
     const text = await readFile(summary, "utf8");
     assert.equal((text.match(/\| not selected: this pull request does not validate it \|/g) ?? []).length, CLIENTS.length - selected.length, label);
     assert.equal((text.match(/\| selected: passed \|/g) ?? []).length, selected.length, label);
+    for (const result of selected.includes("workbuddy") ? ["skipped", "failure", "cancelled"] : ["success", "failure", "cancelled"]) {
+      const changed = { ...needs, "workbuddy-releases": { ...needs["workbuddy-releases"], result } };
+      assert.equal(runResult(root, job, scenario, changed, `${label}-releases-${result}`).status, 1);
+    }
+    for (const result of ["failure", "cancelled", "skipped"]) {
+      const changed = { ...needs, "ci-contracts": { result, outputs: {} } };
+      assert.equal(runResult(root, job, scenario, changed, `${label}-contracts-${result}`).status, 1);
+    }
     // A selected client whose result was skipped has not passed; an unselected client's result must not run.
     for (const [client, id] of Object.entries(CLIENT_RESULTS)) {
       for (const result of selected.includes(client) ? ["skipped", "failure", "cancelled"] : ["success", "failure", "cancelled"]) {
@@ -296,7 +304,7 @@ test("PR acceptance passes only when each selected client passes and every other
     assert.equal(runResult(root, job, scenario, changed, `codex-${value || "unset"}`).status, 1, `codex=${value}`);
   }
   const failed = plan(workflows.native, pullRequest(14), ["scope"]);
-  assert.deepEqual(ran(failed), ["package", "pr-acceptance", "scope", "workbuddy-releases"]);
+  assert.deepEqual(ran(failed), ["ci-contracts", "package", "pr-acceptance", "scope"]);
   assert.equal(runResult(root, job, pullRequest(14), needsOf(failed), "scope-failure").status, 1);
 });
 
@@ -382,10 +390,10 @@ test("the package job reads client versions only when a job consumes them, pinne
       }
     }
   }
-  // A main push, and a pull request that selects no client, skip only these steps: they still verify the contracts,
-  // build and check the package, and upload it with its identity record.
+  // These events skip only client lookups inside the package job: they still build, check and upload the package
+  // with its identity record. CI contracts run in a separate job, except on a package-only dispatch.
   const lookups = [...LOOKUPS.values()].flat();
-  for (const scenario of [push, pullRequest(9, false, [])]) {
+  for (const scenario of [push, pullRequest(9, false, []), manual({ mode: "package-only" })]) {
     assert.deepEqual(steps.filter((step) => runs(step, scenario, plan(workflows.native, scenario))).map((step) => step.key),
       steps.map((step) => step.key).filter((key) => !lookups.includes(key)), scenario.event);
   }
@@ -562,4 +570,32 @@ test("the Tests job runs these workflow contracts, the scope selection, the pinn
   assert.match(tests, /^        run: node --test scripts\/ci\/shared\/client-result\.test\.mjs$/m);
   assert.match(tests, /^        run: node --test scripts\/ci\/shared\/client-acceptance-refresh\.test\.mjs$/m);
   assert.match(tests, /^        run: node --test scripts\/ci\/shared\/native-auto-recheck\.test\.mjs$/m);
+});
+
+test("CI contracts run independently of package and scope, and the package-only path does no native work", () => {
+  const native = Object.fromEntries(jobs(workflows.native).map((job) => [job.id, job]));
+  assert.deepEqual(native["ci-contracts"].needs, []);
+  assert.ok(!native.package.needs.includes("ci-contracts"));
+  assert.match(native["ci-contracts"].text, /node --test "scripts\/ci\/\*\*\/\*\.test\.mjs"/);
+  assert.match(native["ci-contracts"].text, /npm ci --prefix scripts\/ci --ignore-scripts/);
+  assert.match(native["ci-contracts"].text, /WORKBUDDY_YAML_MODULE="\$yaml_module"/);
+  assert.match(native["ci-contracts"].text, /GITHUB_ACTIONS="\$GITHUB_ACTIONS"/);
+  assert.doesNotMatch(native.package.text, /node --test scripts\/ci/);
+  assert.deepEqual(ran(plan(workflows.native, manual({ mode: "package-only" }))), ["package"]);
+  for (const failed of ["scope", "package"]) {
+    assert.ok(plan(workflows.native, pullRequest(15), [failed]).get("ci-contracts").runs);
+  }
+  assert.ok(native["release-result"].needs.includes("ci-contracts"));
+});
+
+
+test("acceptance refresh requires successful CI contracts before any proposal or upload", () => {
+  const refresh = jobs(workflows.native).find((job) => job.id === "acceptance-refresh");
+  assert.ok(refresh.needs.includes("ci-contracts"));
+  const needs = needsOf(plan(workflows.native, schedule));
+  for (const result of ["success", "failure", "cancelled", "skipped"]) {
+    const allowed = evaluate(refresh.condition, context(schedule, { ...needs, "ci-contracts": { result } }));
+    assert.equal(allowed, result === "success", result);
+  }
+  assert.equal(plan(workflows.native, schedule, ["ci-contracts"]).get("acceptance-refresh").runs, false);
 });

@@ -4,11 +4,12 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: release-acceptance runs the complete acceptance for the dispatched commit and records its release eligibility; the other modes are isolated diagnostics
+        description: release-acceptance runs the complete acceptance for the dispatched commit and records its release eligibility; package-only builds the validated artifact without native checks; the other modes are isolated diagnostics
         type: choice
         default: release-acceptance
         options:
           - release-acceptance
+          - package-only
           - provider-only
           - opencode-initialization-diagnostic
           - workbuddy-download-diagnostic
@@ -63,6 +64,33 @@ jobs:
         env:
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: node scripts/ci/shared/native-scope.mjs select --expected-head "$PR_HEAD_SHA" --github-output "$GITHUB_OUTPUT" --github-summary "$GITHUB_STEP_SUMMARY"
+
+  ci-contracts:
+    name: CI script contracts
+    if: github.event_name != 'workflow_dispatch' || (inputs.mode != 'provider-only' && inputs.mode != 'package-only')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - name: Install locked CI test dependencies
+        run: npm ci --prefix scripts/ci --ignore-scripts --no-audit --no-fund
+      - name: Verify all CI script contracts
+        shell: bash
+        run: |
+          test_root="$(mktemp -d)"
+          trap 'rm -rf "$test_root"' EXIT
+          mkdir -p "$test_root/user" "$test_root/tmp"
+          yaml_module="$(node -p "require.resolve('./scripts/ci/node_modules/yaml')")"
+          env -i PATH="$PATH" HOME="$test_root/user" \
+            MEMORAX_CODE_HOME="$test_root/state" TMPDIR="$test_root/tmp" \
+            GITHUB_ACTIONS="$GITHUB_ACTIONS" WORKBUDDY_YAML_MODULE="$yaml_module" \
+            node --test "scripts/ci/**/*.test.mjs"
 
   package:
     needs: scope
@@ -253,12 +281,6 @@ jobs:
           path: ${{ runner.temp }}/cursor-app-releases.json
           if-no-files-found: error
           retention-days: 30
-      - name: Verify test assertions reject malformed content and unexpected failures
-        run: node --test scripts/ci/shared/ci-evidence.test.mjs scripts/ci/shared/native-evidence-workflow.test.mjs scripts/ci/shared/native-evidence-wrappers.test.mjs scripts/ci/shared/native-process-cleanup.test.mjs scripts/ci/shared/release-acceptance.test.mjs scripts/ci/codex/codex-native-content-check.test.mjs scripts/ci/codex/codex-lifecycle-assertions.test.mjs scripts/ci/codex/codex-install-interruption-evidence.test.mjs scripts/ci/codex/codex-install-interruption-check.test.mjs scripts/ci/codex/codex-setup-pty.test.mjs scripts/ci/codex/codex-setup-pty-consumers.test.mjs scripts/ci/codex/codex-install-smoke.test.mjs scripts/ci/claude/claude-install-evidence.test.mjs scripts/ci/claude/claude-install-interruption-evidence.test.mjs scripts/ci/claude/claude-install-smoke.test.mjs scripts/ci/codex/codex-writeback-diagnostics.test.mjs scripts/ci/opencode/opencode-native-support.test.mjs scripts/ci/opencode/opencode-initialization-diagnostic.test.mjs scripts/ci/opencode/opencode-initialization-layouts.test.mjs scripts/ci/claude/claude-native-content-check.test.mjs scripts/ci/claude/claude-native-support.test.mjs scripts/ci/claude/claude-permissions-support.test.mjs scripts/ci/claude/claude-lifecycle-assertions.test.mjs scripts/ci/claude/claude-lifecycle-process.test.mjs scripts/ci/claude/claude-background-assertions.test.mjs scripts/ci/claude/claude-install-interruption-driver.test.mjs scripts/ci/codebuddy-workbuddy/codebuddy-native-content-check.test.mjs scripts/ci/codebuddy-workbuddy/codebuddy-native-support.test.mjs scripts/ci/codebuddy-workbuddy/codebuddy-install-cleanup.test.mjs scripts/ci/codebuddy-workbuddy/codebuddy-lifecycle-assertions.test.mjs scripts/ci/codebuddy-workbuddy/codebuddy-install-interruption-driver.test.mjs scripts/ci/codebuddy-workbuddy/codebuddy-permissions-support.test.mjs scripts/ci/codebuddy-workbuddy/codebuddy-background-assertions.test.mjs
-      - name: Verify shared CodeBuddy and WorkBuddy native and install contracts
-        run: node --test scripts/ci/codebuddy-workbuddy/codebuddy-native-memory-support.test.mjs scripts/ci/codebuddy-workbuddy/codebuddy-install-interruption-check.test.mjs scripts/ci/codebuddy-workbuddy/workbuddy-install-entry.test.mjs
-      - name: Verify Cursor App canary contracts
-        run: node --test scripts/ci/cursor/cursor-app-*.test.mjs scripts/ci/cursor/cursor-lifecycle-*.test.mjs
       - name: Build and validate the installable package
         id: package-check
         shell: bash
@@ -308,6 +330,7 @@ jobs:
           OPENCODE_MATRIX: ${{ steps.opencode-accepted.outputs.matrix || steps.opencode-versions.outputs.matrix }}
           CLAUDE_MATRIX: ${{ steps.claude-accepted.outputs.matrix || steps.claude-versions.outputs.matrix }}
           CODEBUDDY_MATRIX: ${{ steps.codebuddy-accepted.outputs.matrix || steps.codebuddy-versions.outputs.matrix }}
+          PACKAGE_ONLY: ${{ inputs.mode == 'package-only' }}
           PACKAGE_ARTIFACT_ID: ${{ steps.upload-package.outputs.artifact-id }}
           PACKAGE_ARTIFACT_DIGEST: ${{ steps.upload-package.outputs.artifact-digest }}
         run: |
@@ -315,9 +338,9 @@ jobs:
           if [[ -f "$RUNNER_TEMP/cursor-app-releases.json" ]]; then
             cursor_releases=(--cursor-releases "$RUNNER_TEMP/cursor-app-releases.json" --cursor-releases-artifact-name "cursor-app-releases-attempt$GITHUB_RUN_ATTEMPT")
           fi
-          # A main push runs only this package health check, so its record marks the native client checks not applicable.
+          # Main pushes and package-only dispatches do not claim native client acceptance.
           client_checks=()
-          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+          if [[ "$GITHUB_EVENT_NAME" == push || "$PACKAGE_ONLY" == true ]]; then
             client_checks=(--client-checks NOT_APPLICABLE)
           fi
           node scripts/ci/shared/ci-evidence.mjs manifest "$RUNNER_TEMP/native-client-inputs.json" \
@@ -818,7 +841,7 @@ jobs:
   workbuddy-releases:
     name: WorkBuddy releases
     needs: scope
-    if: always() && !cancelled() && (github.event_name == 'pull_request' || github.event_name == 'schedule' || inputs.mode == 'release-acceptance' || inputs.mode == 'workbuddy-download-diagnostic')
+    if: always() && !cancelled() && (needs.scope.outputs.workbuddy == 'true' || github.event_name == 'schedule' || inputs.mode == 'release-acceptance' || inputs.mode == 'workbuddy-download-diagnostic')
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     outputs:
@@ -833,6 +856,7 @@ jobs:
           node-version-file: .node-version
           package-manager-cache: false
       - name: Prepare the isolated release metadata parser
+        if: github.event_name != 'pull_request'
         shell: bash
         run: |
           deps="$RUNNER_TEMP/workbuddy-release-tools"
@@ -842,9 +866,7 @@ jobs:
             --no-save --package-lock=false --ignore-scripts --no-audit --no-fund yaml@2.9.1
           entry="$(node -p "require.resolve('yaml', { paths: [process.argv[1]] })" "$deps")"
           printf 'WORKBUDDY_YAML_MODULE=%s\n' "$entry" >> "$GITHUB_ENV"
-      - name: Verify WorkBuddy and shared native test contracts
-        run: node --test scripts/ci/codebuddy-workbuddy/codebuddy-*.test.mjs scripts/ci/codebuddy-workbuddy/workbuddy-*.test.mjs
-      # Every run verifies the contracts above. A pull request that selects WorkBuddy runs the pinned baseline and accepted
+      # A pull request that selects WorkBuddy runs the pinned baseline and accepted
       # releases from the client acceptance manifest and never queries the official feeds; other runs resolve latest.
       - name: Read the pinned WorkBuddy acceptance releases for this pull request
         if: github.event_name == 'pull_request' && needs.scope.outputs.workbuddy == 'true'
@@ -887,7 +909,10 @@ jobs:
           TMPDIR: ${{ runner.temp }}
           TEMP: ${{ runner.temp }}
           TMP: ${{ runner.temp }}
-        run: node --test scripts/ci/codebuddy-workbuddy/workbuddy-*.test.mjs
+        run: |
+          npm ci --prefix "$(dirname scripts/ci/package.json)" --ignore-scripts --no-audit --no-fund
+          yaml_module="$(node -p "require.resolve('./scripts/ci/node_modules/yaml')")"
+          WORKBUDDY_YAML_MODULE="$yaml_module" node --test scripts/ci/codebuddy-workbuddy/workbuddy-*.test.mjs
       - name: Validate the frozen release for this runner
         shell: bash
         env:
@@ -1491,7 +1516,7 @@ jobs:
     # The pull request merge gate. A client the scope does not select is reported as not validated, never as passed.
     name: ${{ github.event_name == 'pull_request' && 'PR acceptance' || format('PR acceptance ({0})', github.event_name == 'push' && 'main push' || github.event_name == 'schedule' && 'compatibility monitor' || inputs.mode) }}
     if: always() && github.event_name == 'pull_request'
-    needs: [scope, package, workbuddy-releases, functional-result, opencode-result, claude-result, codebuddy-result, cursor-app-result, workbuddy-result]
+    needs: [scope, package, ci-contracts, workbuddy-releases, functional-result, opencode-result, claude-result, codebuddy-result, cursor-app-result, workbuddy-result]
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:
@@ -1500,7 +1525,8 @@ jobs:
         env:
           SCOPE_RESULT: ${{ needs.scope.result }}
           PACKAGE_RESULT: ${{ needs.package.result }}
-          CONTRACTS_RESULT: ${{ needs.workbuddy-releases.result }}
+          CONTRACTS_RESULT: ${{ needs.ci-contracts.result }}
+          WORKBUDDY_RELEASES_RESULT: ${{ needs.workbuddy-releases.result }}
           CODEX_SELECTED: ${{ needs.scope.outputs.codex }}
           CODEX_RESULT: ${{ needs.functional-result.result }}
           OPENCODE_SELECTED: ${{ needs.scope.outputs.opencode }}
@@ -1516,10 +1542,17 @@ jobs:
         run: |
           failed=0
           printf '### PR acceptance\n\n| Check | Result |\n|---|---|\n' >> "$GITHUB_STEP_SUMMARY"
-          for check in "Native client scope=$SCOPE_RESULT" "Package=$PACKAGE_RESULT" "Contract tests (WorkBuddy releases job)=$CONTRACTS_RESULT"; do
+          for check in "Native client scope=$SCOPE_RESULT" "Package=$PACKAGE_RESULT" "CI script contracts=$CONTRACTS_RESULT"; do
             printf '| %s | %s |\n' "${check%%=*}" "${check#*=}" >> "$GITHUB_STEP_SUMMARY"
             [[ "${check#*=}" == success ]] || failed=1
           done
+          if [[ "$WORKBUDDY_SELECTED" == true && "$WORKBUDDY_RELEASES_RESULT" == success ]] \
+            || [[ "$WORKBUDDY_SELECTED" == false && "$WORKBUDDY_RELEASES_RESULT" == skipped ]]; then
+            printf '| WorkBuddy releases | %s |\n' "$WORKBUDDY_RELEASES_RESULT" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo '::error::WorkBuddy release resolution must succeed when selected and be skipped otherwise.'
+            failed=1
+          fi
           for client in Codex=CODEX OpenCode=OPENCODE Claude=CLAUDE CodeBuddy=CODEBUDDY 'Cursor App=CURSOR' WorkBuddy=WORKBUDDY; do
             selected_name="${client#*=}_SELECTED"
             result_name="${client#*=}_RESULT"
@@ -1545,8 +1578,8 @@ jobs:
     # for a reviewed pull request: it reads only this attempt's artifacts, never the jobs API, never commits or opens a pull
     # request, and fails only when its own contract breaks. A missing artifact leaves its client without a candidate.
     name: Client acceptance refresh (compatibility monitor)
-    if: always() && !cancelled() && github.event_name == 'schedule'
-    needs: [package, workbuddy-releases, functional-result, opencode-result, claude-result, codebuddy-result, cursor-app-result, workbuddy-result]
+    if: always() && !cancelled() && github.event_name == 'schedule' && needs.ci-contracts.result == 'success'
+    needs: [package, ci-contracts, workbuddy-releases, functional-result, opencode-result, claude-result, codebuddy-result, cursor-app-result, workbuddy-result]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -1662,7 +1695,7 @@ jobs:
 
   release-result:
     name: Release acceptance result
-    needs: [candidate, basic-checks, package, workbuddy-releases, functional-result, opencode-result, claude-result, codebuddy-result, cursor-app-result, workbuddy-result]
+    needs: [candidate, basic-checks, package, ci-contracts, workbuddy-releases, functional-result, opencode-result, claude-result, codebuddy-result, cursor-app-result, workbuddy-result]
     if: always() && github.event_name == 'workflow_dispatch' && inputs.mode == 'release-acceptance'
     runs-on: ubuntu-24.04
     timeout-minutes: 10

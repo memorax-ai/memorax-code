@@ -254,7 +254,9 @@ checks on Linux with Node.js 24:
 - **Tests** runs `make test`: locked dependency installation, version
   consistency, Backend type checking and compilation, all Backend, shared
   runtime, shared Skill and adapter tests, npm package tests, and the local-only
-  trace gate. Test state uses an isolated home.
+  trace gate. It also runs every `codebuddy-*.test.mjs` and `workbuddy-*.test.mjs`
+  contract with the locked YAML parser from `scripts/ci/package-lock.json`.
+  Test state uses an isolated home.
 - **Documentation** runs `make docs-check`: documentation contracts, local
   links, shipped-document consistency, and mandatory paired README changes.
   If either `README.md` or `README.zh.md` changes, both must change in the PR,
@@ -289,11 +291,15 @@ which together form the merge gate for `main`:
 | --- | --- | --- |
 | `Tests` | CI | Basic regression suite |
 | `Documentation` | CI | Documentation contracts and README synchronization |
-| `PR acceptance` | Native client functional checks | Native client scope, package job, contract tests and the result of every client the scope selects |
+| `PR acceptance` | Native client functional checks | Native client scope, package job, CI script contracts and every selected client result; WorkBuddy release resolution is required only when WorkBuddy is selected |
 
-Every pull request runs the `Native client scope` job, the package job with its
-CI script contract tests and `make npm-package-check`, and the WorkBuddy
-releases job's contract tests. The scope job compares the pull request merge
+Every pull request runs `Native client scope`, the package job with
+`make npm-package-check`, and an independent `CI script contracts` job. The
+contract job runs all `scripts/ci/**/*.test.mjs` tests in parallel with the
+package job; it has no scope dependency or path filter. Both the contract job
+and `Tests` install CI-only dependencies with `npm ci --prefix scripts/ci
+--ignore-scripts --no-audit --no-fund` and supply `WORKBUDDY_YAML_MODULE`, so
+the real winget YAML parser tests execute rather than skip. The scope job compares the pull request merge
 commit with its base and selects the clients whose native matrices the changed
 files can affect, using the rules in
 [native-scope.mjs](scripts/ci/shared/native-scope.mjs). The pull request runs
@@ -341,7 +347,7 @@ independent and keeps blocking unrelated pull requests.
 When a runner builds a path at run time without a literal naming the target,
 directory ownership still applies. A repository file that cannot be read,
 other than a link to a directory, fails the scope job instead of being skipped.
-Contract tests that only the package or WorkBuddy releases job runs, such as
+Contract tests that only `Tests` or `CI script contracts` runs, such as
 `codebuddy-native-content-check.test.mjs`, select no client, because every pull
 request runs them. The scope job's summary lists each changed file with its
 clients and reason.
@@ -359,9 +365,10 @@ Each selected client still reports `Codex functional result`,
 `WorkBuddy functional result`; the WorkBuddy result also requires the release
 resolution.
 
-`PR acceptance` requires the scope, package, and WorkBuddy releases jobs to
-succeed, every selected client's result to succeed, and every unselected
-client's result to be skipped. Anything else fails it: a selected client that
+`PR acceptance` requires the scope, package, and CI script contracts jobs to
+succeed. WorkBuddy release resolution must succeed when WorkBuddy is selected
+and be skipped otherwise. Every selected client's result must succeed, and every unselected
+client's result must be skipped. Anything else fails it: a selected client that
 was skipped or cancelled, an unselected client whose result ran, a missing or
 malformed selection, or a failed scope, which selects no client. Its summary
 reports each unselected client as `not selected: this pull request does not
@@ -388,8 +395,8 @@ are never cancelled.
 
 A push to `main` runs a health check, not this acceptance: pull requests run it
 before merging, and release acceptance runs it for a candidate. Besides `Tests`
-and `Documentation`, the native client functional workflow then runs only its
-package job: the CI script contract tests, `make npm-package-check` with its
+and `Documentation`, the native client functional workflow runs its independent
+CI script contracts job and package job: `make npm-package-check` with its
 isolated installation smoke tests, and the package checksum, upload, and input
 record, which marks native client checks `NOT_APPLICABLE`. It resolves no client
 or desktop release versions and skips the scope, every client matrix, WorkBuddy,
@@ -476,6 +483,27 @@ evidence of a recorded pull request run, checks the registered signatures
 against the register, and checks the recheck workflow's triggers, permissions,
 and single recheck request. All six are source contracts, not a complete model
 of GitHub Actions execution.
+
+### Package-only Dispatch
+
+To obtain a clean runner-built package without client downloads, dispatch
+`macos-codex-install.yml` with `mode=package-only` on the reviewed source ref:
+
+```bash
+gh workflow run macos-codex-install.yml --ref <source-ref> -f mode=package-only
+```
+
+Only the existing package job executes. It still runs `make npm-package-check`,
+including its build, package regressions and isolated installation checks; this
+mode does not yet separate building from installation validation. It skips
+client version resolution, CI script contracts, native matrices and result
+jobs. Download `memorax-code-package-attempt<N>` from that run; the package
+checksum is printed by `Record artifact checksum` and recorded with the package
+artifact identity in `native-client-inputs-attempt<N>`. That record marks native
+checks `NOT_APPLICABLE`. Package-only is not release acceptance. Record the
+producer run and artifact IDs when handing the package to a later validation.
+Consecutive package-only dispatches on the same ref cancel the older run:
+`codex-install-manual-package-only-<ref>` uses `cancel-in-progress: true`.
 
 ### Client Acceptance Versions
 
@@ -934,7 +962,7 @@ and artifacts only. Maintain it in rounds:
 The [native client functional workflow](.github/workflows/macos-codex-install.yml)
 runs on pull requests targeting `main`, pushes to `main`, a daily compatibility
 monitor, and manual dispatch. A pull request runs a client's matrix only when its
-scope selects that client, and a push to `main` runs only its package job (see
+scope selects that client, and a push to `main` runs its package and CI script contracts jobs (see
 [Merge Checks](#merge-checks)).
 Reuse the basic `Tests` and `Documentation` jobs above; this workflow adds
 installed-package and native-client evidence. It does not copy the source
@@ -1216,7 +1244,7 @@ node scripts/ci/opencode/opencode-permissions-check.mjs PACKAGE_ROOT OPENCODE_EX
 ```
 
 For startup investigation, manual dispatch with
-`mode=opencode-initialization-diagnostic` runs only the package check and a
+`mode=opencode-initialization-diagnostic` runs CI script contracts, the package check and a
 Windows baseline diagnostic with a no-op plugin. After one separate online
 cache warmup, it compares the operating system and runner temporary locations
 at equal short and long path lengths, using four order-balanced rounds and
@@ -1333,7 +1361,7 @@ the model. Claude creates its own transcript and Hook identities;
 test-authored transcripts and direct Hook
 invocations are not native evidence. A deterministic local model supplies the
 responses, so these cases do not establish model quality or autonomous Skill
-selection. Content-oracle and harness unit tests run before packaging using
+selection. Content-oracle and harness unit tests run independently of packaging using
 local fixtures; they are separate from native-client evidence.
 
 The native suite also starts a real Repo Memory worker from a foreground turn
@@ -1450,7 +1478,7 @@ CodeBuddy creates the transcripts and Hook identities; test-authored transcripts
 and direct Hook calls are not substitutes for native evidence. Scripted Skill
 execution checks the packaged instructions and real tool path, not a model's
 ability to decide when to use Memory. Local oracle and harness unit tests run
-before packaging and remain separate from native-client evidence.
+independently of packaging and remain separate from native-client evidence.
 
 The permission suite uses CodeBuddy's bidirectional `stream-json` control
 protocol and its `allowed`/`reason` permission response. Denial may still finish
@@ -1578,13 +1606,14 @@ Identical full versions, URLs, and checksums share one `baseline+accepted` or
 checksum); a different desktop build still gets a separate job even if its
 bundled CLI version is unchanged. One additional Ubuntu job uses the minimum
 supported Node.js 20 with the fixed Linux baseline. All four to seven jobs run
-the complete default suites. A separate job runs the WorkBuddy contract tests on
-every pull request and, when the run includes WorkBuddy, reads the pinned
-release matrix (pull requests) or resolves it (other runs), without building a
-package; every platform consumes the package job's validated candidate, the
+the complete default suites. `Tests` runs the CodeBuddy/WorkBuddy contracts on
+every pull request. The separate `WorkBuddy releases` job runs only for a
+WorkBuddy-selected pull request, schedule, release acceptance or explicit
+WorkBuddy diagnostic. It reads the pinned release matrix without installing
+a YAML parser on pull requests and resolves official releases on other runs; every platform consumes the package job's validated candidate, the
 same artifact as the other clients.
-Manual `mode=workbuddy-download-diagnostic` runs only the package and WorkBuddy
-jobs. Matrix failures do not cancel the other platforms.
+Manual `mode=workbuddy-download-diagnostic` runs the package, CI script contracts
+and WorkBuddy jobs. Matrix failures do not cancel the other platforms.
 The `WorkBuddy functional result` check requires both the package and the entire
 native matrix to succeed. Failed, cancelled, or unexpectedly skipped dependencies
 fail that check. Release acceptance, the WorkBuddy diagnostic and the

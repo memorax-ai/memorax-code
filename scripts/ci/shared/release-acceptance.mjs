@@ -15,7 +15,7 @@ const SEMVER = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[0-9A-Za-z-]+
 const COMMIT = /^[0-9a-f]{40}$/;
 const SCHEMA = 1;
 // Jobs whose results decide acceptance; each result job already requires its whole matrix.
-export const REQUIRED_JOBS = ["candidate", "basic-checks", "package", "workbuddy-releases", "functional-result",
+export const REQUIRED_JOBS = ["candidate", "basic-checks", "package", "ci-contracts", "workbuddy-releases", "functional-result",
   "opencode-result", "claude-result", "codebuddy-result", "cursor-app-result", "workbuddy-result"];
 const CLIENTS = { codex: "codex", opencode: "opencode", claude: "claude", codebuddy: "codebuddy", cursor: "cursor" };
 const UNSUCCESSFUL = ["failure", "cancelled", "timed_out"];

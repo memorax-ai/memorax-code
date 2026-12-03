@@ -13,7 +13,7 @@ const read = async (name) => (await readFile(new URL(`../../../.github/workflows
 // WorkBuddy runs in the native client workflow with the shared candidate package; the CI Tests job runs this contract.
 const source = await read("macos-codex-install.yml");
 const ci = await read("ci.yml");
-const MODES = ["release-acceptance", "provider-only", "opencode-initialization-diagnostic", "workbuddy-download-diagnostic"];
+const MODES = ["release-acceptance", "package-only", "provider-only", "opencode-initialization-diagnostic", "workbuddy-download-diagnostic"];
 
 // These source contracts complement actionlint; they are not a general YAML parser.
 function job(id, text = source) {
@@ -46,11 +46,15 @@ test("WorkBuddy CI automatically listens to main PRs and pushes without path fil
   assert.match(triggers, /^  pull_request:\n    branches: \[main\]$/m);
   assert.match(triggers, /^  push:\n    branches: \[main\]$/m);
   assert.doesNotMatch(triggers, /paths(?:-ignore)?:/);
-  assert.match(job("tests", ci), /^        run: node --test scripts\/ci\/codebuddy-workbuddy\/workbuddy-workflow\.test\.mjs$/m);
+  assert.match(job("tests", ci), /node --test scripts\/ci\/codebuddy-workbuddy\/codebuddy-\*\.test\.mjs scripts\/ci\/codebuddy-workbuddy\/workbuddy-\*\.test\.mjs/);
+  assert.match(job("tests", ci), /npm ci --prefix scripts\/ci --ignore-scripts --no-audit --no-fund/);
+  assert.match(job("tests", ci), /WORKBUDDY_YAML_MODULE="\$yaml_module"/);
+  assert.match(job("tests", ci), /GITHUB_ACTIONS="\$GITHUB_ACTIONS"/);
+  assert.doesNotMatch(job("tests", ci), /npm install/);
   assert.doesNotMatch(ci, /^  workbuddy-/m);
 });
 
-// Every pull request runs the WorkBuddy contracts in workbuddy-releases; only one that selects WorkBuddy runs the matrix.
+// Every pull request runs the contracts in Tests; release resolution and the matrix require WorkBuddy scope.
 for (const id of ["workbuddy-releases", "workbuddy-native", "workbuddy-result"]) {
   test(`${id} runs for selecting pull requests, the compatibility monitor, release acceptance and the WorkBuddy diagnostic only`, () => {
     const condition = job(id).match(/^    if: (.+)$/m)?.[1];
@@ -58,7 +62,7 @@ for (const id of ["workbuddy-releases", "workbuddy-native", "workbuddy-result"])
     if (id === "workbuddy-result") assert.match(condition, /^always\(\) && /);
     for (const [event, mode] of [["pull_request"], ["push"], ["schedule"], ...MODES.map((item) => ["workflow_dispatch", item])]) {
       for (const workbuddy of event === "pull_request" ? ["true", "false", ""] : ["true"]) {
-        const expected = event === "pull_request" ? id === "workbuddy-releases" || workbuddy === "true"
+        const expected = event === "pull_request" ? workbuddy === "true"
           : event === "schedule" || ["release-acceptance", "workbuddy-download-diagnostic"].includes(mode);
         assert.equal(selected(condition, { event, mode, workbuddy }), expected, `${event}, mode=${mode}, workbuddy=${workbuddy}`);
       }
@@ -82,8 +86,9 @@ test("a pull request verifies the contracts and reads only the pinned releases i
     assert.equal(selected(readsPinned, { event, mode }), false, `${event}, mode=${mode}`);
     assert.equal(selected(resolvesLatest, { event, mode }), true, `${event}, mode=${mode}`);
   }
-  // The parser setup and the contracts run in every run of the job.
-  for (const step of steps.filter((item) => ![pinned, resolve].includes(item))) assert.doesNotMatch(step, /^        if:/m);
+  const parser = steps.find((step) => step.startsWith("name: Prepare the isolated release metadata parser"));
+  assert.equal(selected(parser.match(/^        if: (.+)$/m)[1], { event: "pull_request" }), false);
+  assert.doesNotMatch(releases, /node --test/);
 });
 
 test("WorkBuddy native cells require the validated shared package and the frozen releases", () => {
@@ -100,7 +105,7 @@ test("WorkBuddy consumes the shared candidate package and keeps one aggregate re
   assert.match(releases, /^      coverage: \$\{\{ steps\.accepted\.outputs\.coverage \|\| steps\.releases\.outputs\.coverage \}\}$/m);
   assert.match(releases, /^        run: node scripts\/ci\/codebuddy-workbuddy\/workbuddy-release-matrix\.mjs accepted$/m);
   assert.match(releases, /^        run: node scripts\/ci\/codebuddy-workbuddy\/workbuddy-release-matrix\.mjs resolve$/m);
-  assert.match(releases, /^        run: node --test scripts\/ci\/codebuddy-workbuddy\/codebuddy-\*\.test\.mjs scripts\/ci\/codebuddy-workbuddy\/workbuddy-\*\.test\.mjs$/m);
+  assert.doesNotMatch(releases, /node --test/);
   assert.match(job("workbuddy-native"), /^    needs: \[scope, package, workbuddy-releases\]$/m);
   assert.match(job("workbuddy-native"), /^      fail-fast: false$/m);
   assert.match(job("workbuddy-native"), /^      matrix: \$\{\{ fromJSON\(needs\.workbuddy-releases\.outputs\.matrix\) \}\}$/m);
@@ -371,4 +376,11 @@ test("WorkBuddy aggregate reports actual coverage and rejects unsuccessful depen
   } finally {
     await rm(root, { recursive: true, force: true });
   }
+});
+
+
+test("native WorkBuddy contracts also load the locked YAML parser", () => {
+  const native = job("workbuddy-native");
+  assert.match(native, /npm ci --prefix "\$\(dirname scripts\/ci\/package\.json\)" --ignore-scripts/);
+  assert.match(native, /WORKBUDDY_YAML_MODULE="\$yaml_module" node --test scripts\/ci\/codebuddy-workbuddy\/workbuddy-\*\.test\.mjs/);
 });

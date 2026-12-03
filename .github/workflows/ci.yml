@@ -44,8 +44,19 @@ jobs:
         with:
           node-version-file: .node-version
           package-manager-cache: false
-      - name: Verify WorkBuddy workflow contract
-        run: node --test scripts/ci/codebuddy-workbuddy/workbuddy-workflow.test.mjs
+      - name: Install locked CI test dependencies
+        run: npm ci --prefix scripts/ci --ignore-scripts --no-audit --no-fund
+      - name: Verify CodeBuddy and WorkBuddy contracts
+        shell: bash
+        run: |
+          test_root="$(mktemp -d)"
+          trap 'rm -rf "$test_root"' EXIT
+          mkdir -p "$test_root/user" "$test_root/tmp"
+          yaml_module="$(node -p "require.resolve('./scripts/ci/node_modules/yaml')")"
+          env -i PATH="$PATH" HOME="$test_root/user" \
+            MEMORAX_CODE_HOME="$test_root/state" TMPDIR="$test_root/tmp" \
+            GITHUB_ACTIONS="$GITHUB_ACTIONS" WORKBUDDY_YAML_MODULE="$yaml_module" \
+            node --test scripts/ci/codebuddy-workbuddy/codebuddy-*.test.mjs scripts/ci/codebuddy-workbuddy/workbuddy-*.test.mjs
       - name: Verify workflow triggers, check names and concurrency
         run: node --test scripts/ci/shared/workflow-scenarios.test.mjs
       - name: Verify native client scope selection

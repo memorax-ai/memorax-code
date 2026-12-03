@@ -50,7 +50,7 @@ function evaluateCondition(condition, options = {}) {
 // Pull requests whose scope selects Cursor, the compatibility monitor and the manual release acceptance run Cursor; a main
 // push runs only the package health check, and the other manual modes are diagnostics.
 const SELECTIONS = [["pull_request"], ["pull_request", undefined, "false"], ["pull_request", undefined, ""], ["push"], ["schedule"],
-  ...["release-acceptance", "provider-only", "opencode-initialization-diagnostic", "workbuddy-download-diagnostic"]
+  ...["release-acceptance", "package-only", "provider-only", "opencode-initialization-diagnostic", "workbuddy-download-diagnostic"]
     .map((mode) => ["workflow_dispatch", mode])];
 const acceptance = (event, mode, cursor = "true") => (event === "pull_request" ? cursor === "true"
   : event === "schedule" || mode === "release-acceptance");
@@ -73,7 +73,7 @@ test("Cursor App jobs follow the pull request scope, retain normal triggers and 
 
 test("Cursor App matrix uses the validated candidate, frozen release inventory and unique public reports", () => {
   const canary = job("cursor-app"), result = job("cursor-app-result");
-  assert.match(job("package"), /^        run: node --test scripts\/ci\/cursor\/cursor-app-\*\.test\.mjs scripts\/ci\/cursor\/cursor-lifecycle-\*\.test\.mjs$/m);
+  assert.match(job("ci-contracts"), /node --test "scripts\/ci\/\*\*\/\*\.test\.mjs"/);
   assert.match(canary, /^    needs: \[scope, package\]$/m);
   assert.match(canary, /^    runs-on: \$\{\{ matrix\.os \}\}$/m);
   assert.match(canary, /^          node-version: \$\{\{ matrix\.nodeVersion \}\}$/m);

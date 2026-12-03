@@ -1,0 +1,8 @@
+{
+  "name": "memorax-code-ci-contracts",
+  "private": true,
+  "type": "module",
+  "devDependencies": {
+    "yaml": "2.9.1"
+  }
+}
