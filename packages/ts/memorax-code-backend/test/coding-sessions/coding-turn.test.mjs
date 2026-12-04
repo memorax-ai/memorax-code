@@ -183,3 +183,53 @@ test("prepareCodingSessionTurn keeps tool pairs atomic and stays within Python 2
   const outputs = new Set(prepared.items.filter((i) => i.type === "custom_tool_call_output").map((i) => i.call_id));
   assert.deepEqual([...calls].sort(), [...outputs].sort());
 });
+
+test("tool outputs retain only search_id UUIDs through nested and truncated wrappers", () => {
+  const id = "422e3c56-1f18-428d-96c6-e25118c1e195";
+  const other = "522e3c56-1f18-428d-96c6-e25118c1e195";
+  const result = { ok: true, action: "memory.search", search_id: id, session_id: other, password: other };
+  for (const output of [
+    JSON.stringify(result),
+    JSON.stringify([{ type: "text", text: JSON.stringify({ output: JSON.stringify(result) }) }]),
+    `Chunk ID: example\nOutput:\nsearch_id: ${id}\nemail: private@example.com\nsession_id: ${other}`,
+    JSON.stringify({ output: `Warning: truncated output\n${JSON.stringify(result).slice(0, -1)}` }),
+  ]) {
+    const turn = prepareCodingSessionTurn({
+      client: "codex", sessionId: "s", turnId: "t", turnIndex: 1,
+      outcome: "completed", closedAt: "2026-11-05T08:00:00Z",
+      items: [
+        { type: "message", role: "user", content: [{ type: "input_text", text: `search_id: ${id}` }] },
+        { type: "function_call", call_id: "call", name: "exec_command", arguments: JSON.stringify({ cmd: `echo search_id: ${id}` }) },
+        { type: "function_call_output", call_id: "call", output },
+        { type: "message", role: "assistant", phase: "final_answer", content: [{ type: "output_text", text: "Done." }] },
+      ],
+    });
+    assert.ok(turn.items[2].output.includes(id));
+    assert.ok(!turn.items[2].output.includes(other));
+    assert.ok(!turn.items[2].output.includes("private@example.com"));
+    assert.ok(!JSON.stringify(turn.items[0]).includes(id));
+    assert.ok(!turn.items[1].arguments.includes(id));
+  }
+});
+
+test("search_id exceptions cannot override credential spans", () => {
+  const id = "422e3c56-1f18-428d-96c6-e25118c1e195";
+  for (const output of [
+    `Authorization: Bearer search_id: ${id}`,
+    JSON.stringify({ password: `search_id: ${id}` }),
+    JSON.stringify({ authorization: `search_id: ${id}` }),
+    `Cookie: search_id: ${id}`,
+  ]) {
+    const turn = prepareCodingSessionTurn({
+      client: "codex", sessionId: "s", turnId: "t", turnIndex: 1,
+      outcome: "completed", closedAt: "2026-11-05T08:00:00Z",
+      items: [
+        { type: "message", role: "user", content: [{ type: "input_text", text: "Inspect." }] },
+        { type: "function_call_output", call_id: "call", output },
+        { type: "message", role: "assistant", phase: "final_answer", content: [{ type: "output_text", text: "Done." }] },
+      ],
+    });
+    assert.ok(turn);
+    assert.ok(!JSON.stringify(turn).includes(id));
+  }
+});
