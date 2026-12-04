@@ -44,14 +44,17 @@ test("weekly desktop checks are isolated from daily CLI probes and macOS runtime
   assert.match(body(radar.jobs.native), /--profile probe/); assert.match(body(radar.jobs.native), /--include-repo-memory/);
 });
 test("radar cells consume one frozen artifact and upload their unified reports even on failure", () => {
-  for (const id of ["native", "cursor", "workbuddy"]) {
+  for (const id of ["native", "native-macos", "cursor", "workbuddy"]) {
     const job = radar.jobs[id];
     assert.ok(downloads(job).some((step) => step.with.name === "${{ needs.package.outputs.package-artifact-name }}"), id);
     assert.doesNotMatch(body(job), /npm-package-build|npm pack/);
     assert.equal(job.env.PACKAGE_SHA256, "${{ needs.package.outputs.package-sha256 }}");
     assert.equal(job.env.CANDIDATE_SHA, "${{ github.sha }}");
   }
-  for (const id of ["native", "cursor", "workbuddy", "workbuddy-static"]) {
+  assert.equal(radar.jobs["native-macos"].strategy["max-parallel"], 1);
+  assert.ok(needs(radar.jobs["native-macos"]).includes("platform"));
+  assert.ok(needs(radar.jobs["compat-issues"]).includes("native-macos") && needs(radar.jobs["acceptance-refresh"]).includes("native-macos"));
+  for (const id of ["native", "native-macos", "cursor", "workbuddy", "workbuddy-static"]) {
     const upload = radar.jobs[id].steps.find((step) => step.with?.name?.startsWith("compat-result-"));
     assert.ok(upload, id); assert.equal(upload.if, "always()"); assert.match(upload.with.name, /attempt\$\{\{ github.run_attempt \}\}/);
     assert.match(upload.with.path, /acceptance.json$/);
@@ -73,13 +76,19 @@ test("promotion requires independent contracts and hash-verified L1 while daily 
   assert.match(body(refresh), /client-acceptance-refresh\.mjs radar/);
 });
 test("release latest observations cannot become a blocking required job", () => {
-  const observation = native.jobs["release-latest-observation"], result = native.jobs["release-result"];
-  assert.equal(observation["continue-on-error"], true);
-  assert.ok(needs(result).includes("release-latest-observation")); assert.match(result.if, /^always\(\)/);
+  const result = native.jobs["release-result"];
+  for (const id of ["release-latest-observation", "release-latest-observation-macos"]) {
+    const observation = native.jobs[id];
+    assert.equal(observation["continue-on-error"], true, id);
+    assert.ok(needs(result).includes(id), id);
+    assert.match(body(observation), /--profile probe/, id);
+    assert.ok(downloads(observation).some((step) => step.with.name === "${{ needs.package.outputs.package-artifact-name }}"), id);
+    assert.doesNotMatch(body(observation), /npm-package-build|npm pack/, id);
+  }
+  assert.equal(native.jobs["release-latest-observation-macos"].strategy["max-parallel"], 1);
+  assert.ok(needs(native.jobs["release-latest-observation-macos"]).includes("l2-macos"));
+  assert.match(result.if, /^always\(\)/);
   assert.equal(downloads(result).find((step) => step.with.pattern === "release-latest-*")["continue-on-error"], true);
-  assert.match(body(observation), /--profile probe/);
-  assert.ok(downloads(observation).some((step) => step.with.name === "${{ needs.package.outputs.package-artifact-name }}"));
-  assert.doesNotMatch(body(observation), /npm-package-build|npm pack/);
 });
 test("both workflow graphs define all dependencies without cycles", () => {
   for (const workflow of [radar, native]) {
@@ -118,7 +127,11 @@ test("each observation cell has the shared deterministic execution name", () => 
       "matrix.os": os, "matrix.nodeVersion": unit.node, "matrix.profile": profile,
       "needs.resolve.outputs.cursor-version": unit.expectedVersion, "needs.resolve.outputs.node-version": unit.node };
     assert.equal(render(radar.jobs[id].name, values), observationJobName(unit));
-    if (id === "native") assert.equal(render(native.jobs["release-latest-observation"].name, values), observationJobName(unit, "release"));
+    if (id === "native") {
+      assert.equal(render(radar.jobs["native-macos"].name, values), observationJobName(unit));
+      assert.equal(render(native.jobs["release-latest-observation"].name, values), observationJobName(unit, "release"));
+      assert.equal(render(native.jobs["release-latest-observation-macos"].name, values), observationJobName(unit, "release"));
+    }
   }
 });
 
