@@ -89,6 +89,7 @@ type MemoraxContextBlock = {
 };
 
 type MemoraxSearchPayload = {
+  coding_session?: { client: CodingSessionAttachment["client"]; session_id: string; turn_id?: string };
   query: string;
   user_id: string;
   top_k: number;
@@ -163,7 +164,7 @@ export async function invokeMemoraxMemoryProvider(
   if (!repositoryScope.ok) return repositoryScope;
   const selectionError = validateSearchSelection(context);
   if (selectionError) return { ok: false, error: selectionError };
-  const payload = buildMemoraxSearchPayload(config, query, context, repositoryScope.scope);
+  const payload = buildMemoraxSearchPayload(config, query, context, repositoryScope.scope, options.traceContext);
   try {
     const { body: raw, quota } = await callMemoSearch(config, payload, options.fetchImpl);
     const items = extractMemoraxSearchItems(raw);
@@ -199,6 +200,8 @@ export async function invokeMemoraxMemoryProvider(
         prompt_fragments: promptFragments,
         ...(quota ? { quota } : {}),
         tool_result_payload: {
+          search_id: isRecord(raw) && isRecord(raw.data) && typeof raw.data.search_id === "string"
+            ? raw.data.search_id : undefined,
           answer: contextBlocks.map((block) => block.content).join("\n\n"),
           items,
           contextBlocks,
@@ -230,12 +233,22 @@ export function memoraxSessionIdForRun(run: { sessionId: string; branchId?: stri
   return run.branchId?.trim() || run.sessionId;
 }
 
+function codingSessionForSearch(trace?: TraceContext): MemoraxSearchPayload["coding_session"] {
+  if (!trace || !trace.sessionId.trim() || trace.sessionId.length > 255) return undefined;
+  const client = CODING_SESSION_CLIENTS.find(client => traceClientForWireClient(client) === trace.client);
+  if (!client) return undefined;
+  const turnId = client === "codex" && trace.turnId?.trim() && trace.turnId.length <= 255 ? trace.turnId : undefined;
+  return { client, session_id: trace.sessionId, ...(turnId ? { turn_id: turnId } : {}) };
+}
+
 export function buildMemoraxSearchPayload(
   config: MemoraxAdapterConfig,
   query: string,
   context: Record<string, unknown>,
   repositoryScope: RepositoryMemoryScope,
+  traceContext?: TraceContext,
 ): MemoraxSearchPayload {
+  const codingSession = codingSessionForSearch(traceContext);
   const limit = typeof context.limit === "number" ? context.limit : undefined;
   const minSemanticSimilarity = typeof context.min_semantic_similarity === "number"
     ? parseScore(context.min_semantic_similarity)
@@ -247,6 +260,7 @@ export function buildMemoraxSearchPayload(
   const kSparse = typeof context.k_sparse === "number" ? clampInteger(context.k_sparse, 0, 50) : clampInteger(config.kSparse ?? topK, 0, 50);
   return {
     query,
+    ...(codingSession ? { coding_session: codingSession } : {}),
     user_id: repositoryScope.effectiveUserId,
     top_k: topK,
     k_dense: kDense,

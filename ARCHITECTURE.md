@@ -1634,7 +1634,9 @@ rather than freezing the enabled clients at Backend startup.
 
 Raw native transcript files, transcript paths, and retained trace files stay
 local. Only normalized Search and Add requests cross the MemoraX
-provider boundary. An Add request may carry messages materialized from the
+provider boundary. A Search can include the archive client and native session ID,
+plus the native turn ID for Codex. The returned Search ID links its tool output
+to the corresponding archived turn. An Add request may carry messages materialized from the
 exact native Turn, but it does not upload the raw file or unrelated transcript
 content. Jev evaluation separately accepts only its documented normalized text
 input, never retained trace or diagnostic records. A production module that

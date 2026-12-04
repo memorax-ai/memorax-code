@@ -146,8 +146,11 @@ const RULES: readonly RedactionRule[] = [
   },
 ];
 
-export function redactMemoryPayloadText(text: string): MemoryPayloadRedactionResult {
-  return redactPrefix(text, text.length);
+export function redactMemoryPayloadText(
+  text: string,
+  options: { preserveSearchIds?: boolean } = {},
+): MemoryPayloadRedactionResult {
+  return redactPrefix(text, text.length, options);
 }
 
 function codePointPrefixEnd(text: string, limit: number): number {
@@ -207,12 +210,23 @@ export function redactBoundedMemoryPayloadText(text: string, maxChars: number): 
   return { ...result, text: result.text.slice(0, kept).trimEnd(), truncated: end < text.length || kept < result.text.length };
 }
 
-function redactPrefix(text: string, end: number): MemoryPayloadRedactionResult {
+function redactPrefix(
+  text: string, end: number, options: { preserveSearchIds?: boolean } = {},
+): MemoryPayloadRedactionResult {
   if (!end) return { text: "", counts: {}, redacted: false };
 
   const spans: RedactionSpan[] = [];
   for (const rule of RULES) collectRuleSpans(text, rule, spans);
-  const selected = mergeOverlappingSpans(spans).filter((span) => span.start < end);
+  // Only tool-output search_id values are exempt from generic identifier rules.
+  // Credential, cookie, and authorization spans still take precedence.
+  const searchIds = options.preserveSearchIds
+    ? [...text.matchAll(/(?:^|[^A-Za-z0-9_])(?:\\*["])?search_id(?:\\*["])?[ \t]*:[ \t]*(?:\\*["])?([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})(?![A-Za-z0-9-])/gim)]
+      .map(match => ({ start: match.index! + match[0].lastIndexOf(match[1]), end: match.index! + match[0].lastIndexOf(match[1]) + match[1].length }))
+    : [];
+  const selected = mergeOverlappingSpans(spans.filter(span =>
+    !((span.kind === "OPAQUE_ID" || span.kind === "LONG_NUMBER")
+      && searchIds.some(id => span.start >= id.start && span.end <= id.end))))
+    .filter((span) => span.start < end);
   if (selected.length === 0) return { text: text.slice(0, end), counts: {}, redacted: false };
 
   const counts: Partial<Record<MemoryPayloadRedactionKind, number>> = {};
