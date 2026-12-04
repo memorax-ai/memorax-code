@@ -28,6 +28,15 @@ import {
 import type { TraceContext } from "../../trace/context.js";
 import { isRecord } from "../../shared/record.js";
 import { parseNativeMessageTimestamp } from "../../shared/message-time.js";
+import {
+  codingSessionsEnabled,
+  defaultMemoraxCodeHome,
+  loadMemoraxCodeConfig,
+} from "../../config/memorax-code.js";
+import {
+  CODING_SESSION_BATCH_MAX_BYTES,
+  type CodingSessionAttachment,
+} from "../../coding-sessions/contracts.js";
 import { normalizeContentParts, observedMessageContent, type MemoraxMessageContent } from "./content-parts.js";
 import { countAddTextChars, MEMORAX_AUTO_MAX_TEXT_CHARS } from "./add-limits.js";
 
@@ -63,6 +72,7 @@ export type MemoraxAdapterOptions = {
   relatedTurns?: MemoryObservabilityRelatedTurn[];
   repositoryScope?: RepositoryMemoryScope;
   traceContext?: TraceContext;
+  codingContext?: CodingSessionAttachment;
   writebackAttempt?: {
     attempt: number;
     maxAttempts: number;
@@ -81,6 +91,7 @@ type MemoraxContextBlock = {
 };
 
 type MemoraxSearchPayload = {
+  coding_session?: { client: CodingSessionAttachment["client"]; session_id: string; turn_id?: string };
   query: string;
   user_id: string;
   top_k: number;
@@ -109,6 +120,7 @@ type MemoraxAddPayload = {
   metadata: Record<string, unknown>;
   async_mode: true;
   timestamp: number;
+  coding_context?: CodingSessionAttachment;
 };
 
 type MemoraxWritebackMessage = {
@@ -154,7 +166,7 @@ export async function invokeMemoraxMemoryProvider(
   if (!repositoryScope.ok) return repositoryScope;
   const selectionError = validateSearchSelection(context);
   if (selectionError) return { ok: false, error: selectionError };
-  const payload = buildMemoraxSearchPayload(config, query, context, repositoryScope.scope);
+  const payload = buildMemoraxSearchPayload(config, query, context, repositoryScope.scope, options.traceContext);
   try {
     const { body: raw, quota } = await callMemoSearch(config, payload, options.fetchImpl);
     const items = extractMemoraxSearchItems(raw);
@@ -190,6 +202,8 @@ export async function invokeMemoraxMemoryProvider(
         prompt_fragments: promptFragments,
         ...(quota ? { quota } : {}),
         tool_result_payload: {
+          search_id: isRecord(raw) && isRecord(raw.data) && typeof raw.data.search_id === "string"
+            ? raw.data.search_id : undefined,
           answer: contextBlocks.map((block) => block.content).join("\n\n"),
           items,
           contextBlocks,
@@ -221,12 +235,23 @@ export function memoraxSessionIdForRun(run: { sessionId: string; branchId?: stri
   return run.branchId?.trim() || run.sessionId;
 }
 
+function codingSessionForSearch(trace?: TraceContext): MemoraxSearchPayload["coding_session"] {
+  if (!trace || !trace.sessionId.trim() || trace.sessionId.length > 255) return undefined;
+  const client = trace.client === "claude" ? "claude-code" : trace.client;
+  if (client !== "codex" && client !== "claude-code" && client !== "opencode"
+    && client !== "codebuddy" && client !== "workbuddy") return undefined;
+  const turnId = client === "codex" && trace.turnId?.trim() && trace.turnId.length <= 255 ? trace.turnId : undefined;
+  return { client, session_id: trace.sessionId, ...(turnId ? { turn_id: turnId } : {}) };
+}
+
 export function buildMemoraxSearchPayload(
   config: MemoraxAdapterConfig,
   query: string,
   context: Record<string, unknown>,
   repositoryScope: RepositoryMemoryScope,
+  traceContext?: TraceContext,
 ): MemoraxSearchPayload {
+  const codingSession = codingSessionForSearch(traceContext);
   const limit = typeof context.limit === "number" ? context.limit : undefined;
   const minSemanticSimilarity = typeof context.min_semantic_similarity === "number"
     ? parseScore(context.min_semantic_similarity)
@@ -238,6 +263,7 @@ export function buildMemoraxSearchPayload(
   const kSparse = typeof context.k_sparse === "number" ? clampInteger(context.k_sparse, 0, 50) : clampInteger(config.kSparse ?? topK, 0, 50);
   return {
     query,
+    ...(codingSession ? { coding_session: codingSession } : {}),
     user_id: repositoryScope.effectiveUserId,
     top_k: topK,
     k_dense: kDense,
@@ -387,7 +413,20 @@ async function invokeMemoraxWriteback(
   if (messages.length === 0) return { ok: false, error: "writeback messages are required" };
   const idempotencyKey = writebackIdempotencyKeyFromContext(context);
   if (!idempotencyKey) return { ok: false, error: "writeback idempotency key is required" };
-  const payload = buildMemoraxAddPayload(config, run, messages, context, idempotencyKey, repositoryScope, addOptions.options);
+  if (options.codingContext) {
+    const failure = validateCodingContextAttachment(options.codingContext, run, repositoryScope, addOptions.options, options);
+    if (failure) return failure;
+  }
+  const payload = buildMemoraxAddPayload(config, run, messages, context, idempotencyKey, repositoryScope, addOptions.options, options.codingContext);
+  if (payload.coding_context && Buffer.byteLength(JSON.stringify(payload.coding_context), "utf8") > CODING_SESSION_BATCH_MAX_BYTES) {
+    return {
+      ok: false,
+      error: "Coding Session attachment exceeds its upload byte limit",
+      errorCode: "MEMORAX_CODING_SESSION_BATCH_TOO_LARGE",
+    };
+  }
+  // Local Add observability retains its existing QA contract, not archive bodies.
+  const { coding_context: _codingContext, ...observedPayload } = payload;
   try {
     const { body: raw, quota } = await callMemoAdd(config, payload, options.fetchImpl);
     recordMemoryObservabilityEvent(options, {
@@ -395,7 +434,7 @@ async function invokeMemoraxWriteback(
       ok: true,
       request: {
         slot: request.slot || "state_context",
-        payload: observedAddPayload(payload),
+        payload: observedAddPayload(observedPayload),
       },
       response: {
         receiptId: memoraxReceiptId(raw),
@@ -431,7 +470,7 @@ async function invokeMemoraxWriteback(
       ok: false,
       request: {
         slot: request.slot || "state_context",
-        payload: observedAddPayload(payload),
+        payload: observedAddPayload(observedPayload),
       },
       error: failure.error,
     });
@@ -447,6 +486,7 @@ function buildMemoraxAddPayload(
   idempotencyKey: string,
   repositoryScope: RepositoryMemoryScope,
   options: MemoraxAddOptions = {},
+  codingContext?: CodingSessionAttachment,
 ): MemoraxAddPayload {
   const now = Date.now();
   const extraMetadata = writebackMetadataFromContext(context);
@@ -472,6 +512,16 @@ function buildMemoraxAddPayload(
     // Acceptance acknowledges task submission, not completed memory extraction.
     async_mode: true,
     timestamp: stamped[0]?.timestamp ?? now,
+    ...(codingContext ? { coding_context: {
+      schema_version: codingContext.schema_version,
+      redaction_version: codingContext.redaction_version,
+      batch_id: codingContext.batch_id,
+      client: codingContext.client,
+      session_id: codingContext.session_id,
+      repository_slug: codingContext.repository_slug,
+      turns: codingContext.turns,
+      items: codingContext.items,
+    } } : {}),
     metadata: {
       source: "memorax-code",
       tags: ["memorax-code"],
@@ -487,6 +537,64 @@ function buildMemoraxAddPayload(
       ...(run.branchId ? { memorax_code_branch_id: run.branchId } : {}),
     },
   };
+}
+
+function validateCodingContextAttachment(
+  attachment: CodingSessionAttachment,
+  run: MemoraxRunContext,
+  scope: RepositoryMemoryScope,
+  addOptions: MemoraxAddOptions,
+  options: MemoraxAdapterOptions,
+): MemoraxInvocationFailure | undefined {
+  const env = options.env ?? process.env;
+  const fileConfig = env.MEMORAX_CODE_CODING_SESSIONS_ENABLED === undefined
+    ? loadMemoraxCodeConfig(defaultMemoraxCodeHome(env))
+    : undefined;
+  const sources: Partial<Record<MemoryObservabilitySource, CodingSessionAttachment["client"]>> = {
+    codex_hook_writeback: "codex",
+    claude_hook_writeback: "claude-code",
+    opencode_plugin_writeback: "opencode",
+    codebuddy_hook_writeback: "codebuddy",
+    workbuddy_hook_writeback: "workbuddy",
+  };
+  const source = options.observabilitySource;
+  if (!codingSessionsEnabled(env, fileConfig)
+    || !["auto", "work", "code", "dialogue"].includes(addOptions.contentType ?? "auto")
+    || addOptions.mode !== "default"
+    || (source !== "automatic_writeback" && (!source || sources[source] !== attachment.client))) {
+    return {
+      ok: false,
+      error: "Coding Session attachments require enabled automatic default-mode writeback",
+      errorCode: "MEMORAX_CODING_SESSION_ATTACHMENT_NOT_ALLOWED",
+    };
+  }
+  const traceClient = options.traceContext?.client === "claude" ? "claude-code" : options.traceContext?.client;
+  if (attachment.session_id !== run.sessionId
+    || attachment.repository_slug !== scope.repositorySlug
+    || (options.traceContext && traceClient !== attachment.client)) {
+    return {
+      ok: false,
+      error: "Coding Session attachment does not match its writeback scope",
+      errorCode: "MEMORAX_CODING_SESSION_SCOPE_MISMATCH",
+    };
+  }
+  if (attachment.schema_version !== 1 || attachment.redaction_version !== 1
+    || !attachment.batch_id.trim() || !attachment.session_id.trim()
+    || !["codex", "claude-code", "opencode", "codebuddy", "workbuddy"].includes(attachment.client)
+    || attachment.turns.length === 0
+    || new Set(attachment.turns.map((turn) => turn.turn_id)).size !== attachment.turns.length
+    || attachment.turns.some((turn, index) => !turn.turn_id.trim()
+      || !Number.isSafeInteger(turn.turn_index) || turn.turn_index < 1
+      || (index > 0 && turn.turn_index <= attachment.turns[index - 1].turn_index)
+      || !Number.isSafeInteger(turn.item_count) || turn.item_count < 2)
+    || attachment.turns.reduce((count, turn) => count + turn.item_count, 0) !== attachment.items.length) {
+    return {
+      ok: false,
+      error: "Coding Session attachment identity is invalid",
+      errorCode: "MEMORAX_CODING_SESSION_INVALID_BATCH",
+    };
+  }
+  return undefined;
 }
 
 function memoraxScopeVersion(scopeKind: ReturnType<typeof repositoryMemoryScopeKind>): string {

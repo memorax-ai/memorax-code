@@ -109,7 +109,7 @@ function checkSetup(home, codexHome, version) {
   const config = readText(configPath);
   const headers = config.split("\n").map((line) => line.trim()).filter((line) => line.startsWith("[") && line.endsWith("]"));
   assert.deepEqual(new Set(headers.map((header) => header.slice(1, -1))), new Set([
-    "clients", "jev", "memorax", "memory.add", "memory.repo_update", "memory.skill_reminder", "memory.writeback",
+    "clients", "coding_sessions", "jev", "memorax", "memory.add", "memory.repo_update", "memory.skill_reminder", "memory.writeback",
     "trace.claude", "trace.codex", "trace.codebuddy", "trace.workbuddy", "trace.dsh", "trace.opencode",
     "trace.trae", "trace.cursor", "trace.qoder", "trace.antigravity",
   ]));

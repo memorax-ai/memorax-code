@@ -1449,8 +1449,12 @@ test("setup seeds the default MemoraX Code config around trial memory preference
   try {
     assert.equal(run.result.code, 0, run.result.stderr);
     assert.match(run.result.stderr, /MemoraX Code requires MemoraX for its core remote-memory functionality/);
+    assert.match(run.result.stderr, /Automatic QA Add requests attach locally redacted completed coding Turns/);
+    assert.match(run.result.stderr, /Attachments follow existing QA flush triggers and are limited to 2 MiB per request/);
+    assert.match(run.result.stderr, /Redaction is best-effort/);
     assert.match(run.result.stderr, /MemoraX memory: .*Configured/);
     const config = await readFile(join(run.memoraxCodeHome, "config.toml"), "utf8");
+    assert.match(tomlSectionText(config, "coding_sessions"), /^enabled = true(?:\s+#.*)?$/m);
     const { seedMissingMemoraxCodeConfig } = await import("../../../ts/memorax-code-backend/dist/config/memorax-code.js");
     const directHome = join(run.root, "direct-start");
     assert.equal(await seedMissingMemoraxCodeConfig(directHome), true);
@@ -1489,6 +1493,7 @@ test("setup seeds the default MemoraX Code config around trial memory preference
     assert.deepEqual(parse(config).jev, { enabled: false, api_key: "" });
     assert.deepEqual(activeTomlSections(config), [
       "clients",
+      "coding_sessions",
       "jev",
       "memorax",
       "memory.add",

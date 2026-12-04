@@ -6,6 +6,8 @@
   </picture>
 </h1>
 
+Search 在结果正文前输出 `search_id`。启用编码会话采集后，自动 Add 的脱敏工具输出保留这个 ID，供服务端重建完整三轮评价窗口。Helpful 评价由服务端控制，客户端已移除 Helpful 专用开关和 `h` 数据。其他敏感内容继续脱敏。
+
 <p align="center">
   <a href="https://trendshift.io/repositories/105791?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-105791" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/105791/daily?language=JavaScript" alt="memorax-ai/memorax-code | Trendshift" width="250" height="55" /></a>
 </p>
@@ -268,6 +270,21 @@ Hook 继续提供本地记忆上下文与提醒，不发起 Search 请求。
 中的 Search 指引，再按照其中的规则构造查询并执行搜索。
 该功能使用您配置的 Jev Key，默认关闭；开启后会将限长的本轮请求与上一轮交互文本
 发送给 TypeSafe。调用失败时按原有周期提供 Skill 提醒，Search 仍由 Agent 执行。
+
+新生成的配置还会启用 Codex、Claude Code、OpenCode、CodeBuddy 和 WorkBuddy 的编码会话采集。
+自动 QA Add 会携带可选的 `coding_context` 附件，包含本地脱敏后的已完成 Turn：用户指令、可见助手消息和工具调用／结果，
+不会上传整份原生 session 文件或思维链。这是选定的 OpenAI Responses items 子集，
+需要 MemoraX 服务端支持 QA 与附件合并的协议；仅支持独立 event 请求的服务端需要同步更新。
+Add 回执只确认 QA 已接收，不代表 OSS 已落盘。
+Search 在原生上下文已核实时还会发送最小的 `coding_session` 定位，供服务端按配置延迟读取 OSS 会话归档；
+完整 Helpful 窗口可以跨上传批次，第7、8轮可使用后续上传轮次。Add 本身不再触发评价。
+`auto`、`work`、`dialogue` 写回发送全部已接收的问答。归档仅收录首项为唯一用户消息、末项为唯一助手最终回答的轮次，并保留原生轮号。整批都不符合条件时，Add 只发送问答。
+已有配置缺少该设置时保持关闭，详见[采集控制](docs/configuration.md#coding-session-collection)。
+附件沿用 QA 的现有触发规则：默认每 8 轮、达到 QA 字数上限、空闲或正常退出时上报；`work` 仍立即写回。
+默认的 `auto` 路由以及 `work`、`dialogue` 保持整条消息发送；归档超限时省略附件，不改变 QA 调度。
+`code` 请求沿用现有分块方式。
+Codex、Claude Code、CodeBuddy 和 WorkBuddy 在 QA 缓冲中保留冻结的原生文件引用，发送前重新读取选定内容；
+OpenCode 将准备好的 SDK items 保留在内存中。这条链路为尽力交付，没有独立归档队列、计时器或重启恢复。
 
 受支持客户端的本地 trace 默认开启。根据客户端能力，`MEMORAX_CODE_HOME` 下保留的 trace
 可能包含用户指令、Agent 回复、召回的 Memory、提醒文本和本地路径。可通过
