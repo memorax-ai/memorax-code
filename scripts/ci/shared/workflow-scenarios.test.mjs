@@ -31,7 +31,7 @@ const MODES = ["release-acceptance", "package-only", "provider-only", "opencode-
 const WORKBUDDY = ["workbuddy-releases", "workbuddy-native", "workbuddy-result"];
 const ACCEPTANCE = ["package", "ci-contracts", "platform", "platform-result", "codex", "opencode", "claude", "codebuddy", "l2-macos", "l2-macos-result", "cursor-app", "cursor-app-result", ...WORKBUDDY];
 const ACTIVE = ["active-transition", "active-transition-result"];
-const RELEASE = [...ACCEPTANCE, ...ACTIVE, "candidate", "basic-checks", "release-upgrade", "release-upgrade-result", "release-latest-resolve", "release-latest-observation", "release-result"];
+const RELEASE = [...ACCEPTANCE, ...ACTIVE, "candidate", "basic-checks", "release-upgrade", "release-upgrade-result", "release-latest-resolve", "release-latest-observation", "release-latest-observation-macos", "release-result"];
 // Every pull request selects its native clients and reports PR acceptance; package and CI contracts run independently.
 const PULL_REQUEST = ["scope", "pr-acceptance"];
 
