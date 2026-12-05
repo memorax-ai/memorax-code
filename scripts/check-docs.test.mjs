@@ -5,13 +5,14 @@ import {
   mkdtemp,
   mkdir,
   rm,
+  symlink,
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { checkDocumentation } from "./check-docs.mjs";
+import { checkDocumentation, extractMarkdownAnchors } from "./check-docs.mjs";
 
 const README_SYNC_SCRIPT = fileURLToPath(
   new URL("./check-readme-sync.sh", import.meta.url),
@@ -117,6 +118,159 @@ test("documentation contract requires shipped document links to stay inside the 
       (error) => error.includes("links to an unshipped document: internal.md"),
     ),
   );
+});
+
+test("documentation contract validates same-file, cross-file, explicit id, Chinese, numbered, and duplicate anchors", async (t) => {
+  const root = await fixture(t);
+  await writeFile(
+    join(root, "docs", "configuration.md"),
+    [
+      "# Configuration",
+      "",
+      "## 2.1 Setup Steps",
+      "",
+      "## 中文标题",
+      "",
+      "## Repeated",
+      "## Repeated",
+      "",
+      '<a id="explicit-anchor"></a>',
+      "## Custom",
+      "",
+      "```md",
+      "## Fenced Heading",
+      "[Ignored](#does-not-exist)",
+      "```",
+      "",
+      "- [Numbered](#21-setup-steps)",
+      "- [Chinese](#中文标题)",
+      "- [Dup 1](#repeated)",
+      "- [Dup 2](#repeated-1)",
+      "- [Explicit](#explicit-anchor)",
+      "",
+    ].join("\n"),
+  );
+  await appendFile(
+    join(root, "README.md"),
+    "\n- [Cross](docs/configuration.md#21-setup-steps)\n- [Explicit](docs/configuration.md#explicit-anchor)\n",
+  );
+  assert.deepEqual(checkDocumentation(root), []);
+
+  const anchors = extractMarkdownAnchors(
+    "## Fenced\n## `.repo_memory/PROFILE.md`\n## _Emphasized_ `foo_bar`\n```\n## Hidden\n```\n",
+  );
+  assert.equal(anchors.has("fenced"), true);
+  assert.equal(anchors.has("repo_memoryprofilemd"), true);
+  assert.equal(anchors.has("repomemoryprofilemd"), false);
+  assert.equal(anchors.has("emphasized-foo_bar"), true);
+  assert.equal(anchors.has("hidden"), false);
+
+  await appendFile(join(root, "docs", "configuration.md"), "\n[Broken Same](#fenced-heading)\n");
+  assert.ok(
+    checkDocumentation(root).some((error) => error.includes("links to missing anchor: #fenced-heading")),
+  );
+
+  await appendFile(join(root, "README.md"), "\n[Broken Cross](docs/configuration.md#missing-section)\n");
+  assert.ok(
+    checkDocumentation(root).some((error) => error.includes("links to missing anchor: docs/configuration.md#missing-section")),
+  );
+});
+
+test("documentation contract checks plain-text doc anchors in PR template and CHANGELOG links", async (t) => {
+  const root = await fixture(t);
+  await mkdir(join(root, ".github"), { recursive: true });
+  await writeFile(join(root, "CONTRIBUTING.md"), "# Contributing\n\n### Verification Profiles\n");
+  await writeFile(
+    join(root, ".github", "pull_request_template.md"),
+    "<!-- See CONTRIBUTING.md#verification-profiles -->\n",
+  );
+  await writeFile(join(root, "CHANGELOG.md"), "# Changelog\n\nSee [Guide](docs/configuration.md#configuration).\n");
+  assert.deepEqual(checkDocumentation(root), []);
+
+  await writeFile(
+    join(root, ".github", "pull_request_template.md"),
+    "<!-- See CONTRIBUTING.md#missing-profile -->\n",
+  );
+  assert.ok(
+    checkDocumentation(root).some((error) => error.includes("references missing anchor: CONTRIBUTING.md#missing-profile")),
+  );
+});
+
+test("documentation contract scans canonical Skill and adapter agent files for personal paths and links without following symlinks", async (t) => {
+  const root = await fixture(t);
+  const skillDir = join(root, "packages", "ts", "memorax-code-codex-adapter", "skills", "memorax-code");
+  const claudeSkillsDir = join(root, "packages", "ts", "memorax-code-claude-adapter", "skills");
+  const cursorAgentsDir = join(root, "packages", "ts", "memorax-code-cursor-adapter", "agents");
+  await mkdir(join(skillDir, "references"), { recursive: true });
+  await mkdir(claudeSkillsDir, { recursive: true });
+  await mkdir(cursorAgentsDir, { recursive: true });
+  await writeFile(join(skillDir, "SKILL.md"), "# Skill\n\n[Ref](references/read.md#usage)\n");
+  await writeFile(join(skillDir, "references", "read.md"), "# Read\n\n## Usage\n");
+  await writeFile(join(cursorAgentsDir, "memorax-repo-memory.md"), "# Agent\n");
+  try {
+    await symlink("../../memorax-code-codex-adapter/skills/memorax-code", join(claudeSkillsDir, "memorax-code"));
+  } catch {
+    // Ignore on platforms restricting symlinks; check still covers canonical & agents dirs.
+  }
+  assert.deepEqual(checkDocumentation(root), []);
+
+  await appendFile(join(skillDir, "references", "read.md"), "\nLeaky /Users/alice/secret/file\n");
+  await appendFile(join(cursorAgentsDir, "memorax-repo-memory.md"), "\nBad [Link](missing.md)\n");
+  const errors = checkDocumentation(root);
+  assert.ok(errors.some((error) => error.includes("references/read.md") && error.includes("personal absolute path")));
+  assert.ok(errors.some((error) => error.includes("memorax-repo-memory.md") && error.includes("links to missing path")));
+  // Ensure the Claude symlink was not followed and reported twice.
+  assert.equal(errors.filter((error) => error.includes("memorax-code-claude-adapter")).length, 0);
+});
+
+test("documentation contract verifies Verification Profiles Makefile targets", async (t) => {
+  const root = await fixture(t);
+  await writeFile(join(root, "Makefile"), "test:\n\t@true\nlint:\n\t@true\ndocs-check:\n\t@true\n");
+  await writeFile(
+    join(root, "CONTRIBUTING.md"),
+    "# Contributing\n\n### Verification Profiles\n\n| P | Cmd |\n|---|---|\n| All | `make test lint` and `make docs-check` |\n",
+  );
+  assert.deepEqual(checkDocumentation(root), []);
+
+  await appendFile(join(root, "CONTRIBUTING.md"), "| Bad | `make nonexistent-target` |\n");
+  assert.ok(
+    checkDocumentation(root).some((error) => error.includes("missing Makefile target: make nonexistent-target")),
+  );
+
+  // Promoting the heading level must not silently disable the gate.
+  await writeFile(
+    join(root, "CONTRIBUTING.md"),
+    "# Contributing\n\n## Verification Profiles\n\n| Bad | `make nonexistent-h2` |\n",
+  );
+  assert.ok(
+    checkDocumentation(root).some((error) => error.includes("missing Makefile target: make nonexistent-h2")),
+  );
+});
+
+test("documentation contract checks default config sections when config-defaults module is present", async (t) => {
+  const root = await fixture(t);
+  const defaultsDir = join(root, "packages", "ts", "memorax-code-adapter-common", "src");
+  await mkdir(defaultsDir, { recursive: true });
+  await writeFile(join(defaultsDir, "memorax-code-config-defaults.mjs"), "// marker\n");
+  await writeFile(
+    join(root, "docs", "configuration.md"),
+    [
+      "# Configuration",
+      "[jev]",
+      "[memory.writeback]",
+      "memory.add.output_language",
+      "[memory.skill_reminder]",
+      "[memory.repo_update]",
+      "[trace.codex] [trace.claude] [trace.dsh] [trace.opencode] [trace.codebuddy]",
+      "[trace.workbuddy] [trace.trae] [trace.cursor] [trace.qoder] [trace.antigravity]",
+    ].join("\n"),
+  );
+  assert.deepEqual(checkDocumentation(root), []);
+
+  await writeFile(join(root, "docs", "configuration.md"), "# Configuration\n[jev]\n");
+  const errors = checkDocumentation(root);
+  assert.ok(errors.some((error) => error.includes("missing default config section [memory.writeback]")));
+  assert.ok(errors.some((error) => error.includes("missing default config section [trace.qoder]")));
 });
 
 for (const [label, files, status] of [
