@@ -1,10 +1,19 @@
 import { createHash } from "node:crypto";
 import { recordAutomaticAddFailure } from "./background-diagnostics.js";
+import { preparePendingCodingSessionTurn } from "../coding-sessions/attachment.js";
+import { pythonCanonicalJsonBytes, type CodingSessionSourceTurn } from "../coding-sessions/coding-turn.js";
+import type {
+  CodingSessionAttachment,
+  CodingSessionTurnReader,
+  PendingCodingSessionTurn,
+} from "../coding-sessions/contracts.js";
+import { combinedMemoryWritebackParts, type CombinedWritebackPart } from "./writeback-archive.js";
 import {
   createMemoryWritebackBufferRuntime,
   type MemoryWritebackBufferedDecision,
   type MemoryWritebackBufferedOptions,
   type MemoryWritebackBufferRuntime,
+  type MemoryWritebackSourceTurn,
 } from "./writeback-buffer.js";
 import {
   memoryWritebackAddParts,
@@ -29,9 +38,10 @@ import {
   type MemoraxAdapterConfig,
 } from "../provider/memorax/config.js";
 import type { RepositoryMemorySessionScopeUpgrade } from "./repository-session.js";
-import type {
-  RepositoryMemoryScope,
-  RepositoryMemoryScopeFailureReason,
+import {
+  repositoryMemoryScopeCanUpgradeFromDegradedGit,
+  type RepositoryMemoryScope,
+  type RepositoryMemoryScopeFailureReason,
 } from "../repository/scope.js";
 import type { TraceContext } from "../trace/context.js";
 import type { MemoryHookClient } from "./hook-command.js";
@@ -68,6 +78,7 @@ export type AutomaticMemoryWritebackOptions = AutomaticMemoryWritebackTiming & {
   repositoryScopeError?: string;
   repositoryScopeReason?: "config_missing" | RepositoryMemoryScopeFailureReason;
   traceContext?: TraceContext;
+  codingTurn?: CodingSessionSourceTurn;
 };
 
 type AutomaticMemoryWritebackDecision = {
@@ -76,6 +87,7 @@ type AutomaticMemoryWritebackDecision = {
   sessionKey: string;
   idempotencyKey: string;
   messages: WritebackMessage[];
+  codingTurn?: PendingCodingSessionTurn;
 };
 
 export type AutomaticMemoryWritebackRejectionReason =
@@ -110,18 +122,28 @@ export type AutomaticMemoryWritebackRuntimeOptions = {
   memoraxCodeHome?: string;
   diagnosticLogger?: MemoryDiagnosticLogger;
   queueQuotaNotice?: (config: MemoraxAdapterConfig, quota: MemoraxQuotaSnapshot) => void;
+  readCodingSessionTurn?: CodingSessionTurnReader;
+};
+
+type PendingDispatchPreparation = {
+  client: AutomaticMemoryWritebackClient;
+  sessionKey: string;
+  repositoryScope: RepositoryMemoryScope;
+  discarded: boolean;
 };
 
 type AutomaticMemoryWritebackState = {
   memoraxCodeHome?: string;
   diagnosticLogger: MemoryDiagnosticLogger;
   queueQuotaNotice?: (config: MemoraxAdapterConfig, quota: MemoraxQuotaSnapshot) => void;
+  readCodingSessionTurn?: CodingSessionTurnReader;
   // Tracks in-flight and recently successful writes in a bounded TTL cache.
   // Success keeps keys to suppress replay; terminal failure releases them.
   pendingWritebacks: Map<string, number>;
   writebackBuffer: MemoryWritebackBufferRuntime;
   accepting: boolean;
   inFlight: Set<Promise<void>>;
+  inFlightPreparations: Set<PendingDispatchPreparation>;
   drainPromise?: Promise<void>;
 };
 
@@ -140,21 +162,35 @@ export function createAutomaticMemoryWritebackRuntime(
     memoraxCodeHome: options.memoraxCodeHome,
     diagnosticLogger: options.diagnosticLogger ?? (() => {}),
     queueQuotaNotice: options.queueQuotaNotice,
+    readCodingSessionTurn: options.readCodingSessionTurn,
     pendingWritebacks: new Map(),
     writebackBuffer: createMemoryWritebackBufferRuntime(),
     accepting: true,
     inFlight: new Set(),
+    inFlightPreparations: new Set(),
   };
   return {
     enqueue(options) {
       return enqueueAutomaticMemoryWritebackForRuntime(state, options);
     },
     discardForScopeUpgrade(upgrade) {
-      return state.writebackBuffer.discardForScopeUpgrade({
+      let discarded = state.writebackBuffer.discardForScopeUpgrade({
         client: upgrade.client,
         sessionKey: upgrade.sessionId,
         currentScope: upgrade.currentScope,
       });
+      for (const preparation of state.inFlightPreparations) {
+        if (
+          !preparation.discarded
+          && preparation.client === upgrade.client
+          && preparation.sessionKey === upgrade.sessionId
+          && repositoryMemoryScopeCanUpgradeFromDegradedGit(preparation.repositoryScope, upgrade.currentScope)
+        ) {
+          preparation.discarded = true;
+          discarded += 1;
+        }
+      }
+      return discarded;
     },
     drain() {
       if (state.drainPromise) return state.drainPromise;
@@ -183,6 +219,9 @@ function enqueueAutomaticMemoryWritebackForRuntime(
     return { accepted: false, reason: "runtime_closed" };
   }
   try {
+    if (state.memoraxCodeHome) {
+      options = { ...options, env: { ...(options.env ?? process.env), MEMORAX_CODE_HOME: state.memoraxCodeHome } };
+    }
     const decision = automaticMemoryWritebackDecision(state, options);
     if (!decision.write) {
       state.diagnosticLogger("memory.automatic_writeback", {
@@ -314,19 +353,32 @@ function automaticMemoryWritebackDecision(
   if (!hasMeaningfulMemoryPayloadText(userText)) return { write: false, skipReason: "user_prompt_empty" };
   if (!hasMeaningfulMemoryPayloadText(assistantText)) return { write: false, skipReason: "assistant_text_empty" };
 
-  const idempotencyKey = `automatic:${options.client}:${hashText(options.repositoryScope.effectiveUserId)}:${sessionKey}:${hashText(userText)}:${hashText(assistantText)}${contentType === "code" ? "" : `:${contentType}`}`;
-  if (hasPendingWriteback(state, idempotencyKey)) return { write: false, skipReason: "duplicate_pending" };
   // Freeze missing-time observations before buffering or retries. Upload time
   // must never replace a native message time or pretend to be one.
   const observedAt = Date.now();
   const userTimestamp = parseNativeMessageTimestamp(options.userTimestamp);
   const assistantTimestamp = parseNativeMessageTimestamp(options.assistantTimestamp);
+  const source = options.codingTurn;
+  let codingTurn: PendingCodingSessionTurn | undefined;
+  if (source && source.client === options.client && source.sessionId === sessionKey
+    && (contentType === "auto" || contentType === "code")) {
+    try {
+      codingTurn = preparePendingCodingSessionTurn(source, options.repositoryScope);
+    } catch { /* Invalid optional archive content must not block valid QA. */ }
+    if (!codingTurn) state.diagnosticLogger("coding_sessions.attachment_skipped", { reason: "source_invalid" });
+  }
+  // Different native Turns can repeat identical QA while running different tools.
+  // Keep ordinary QA dedupe unchanged, but do not collapse distinct archives.
+  const archiveIdentity = codingTurn && source ? `:turn:${hashText(source.turnId)}` : "";
+  const idempotencyKey = `automatic:${options.client}:${hashText(options.repositoryScope.effectiveUserId)}:${sessionKey}:${hashText(userText)}:${hashText(assistantText)}${contentType === "code" ? "" : `:${contentType}`}${archiveIdentity}`;
+  if (hasPendingWriteback(state, idempotencyKey)) return { write: false, skipReason: "duplicate_pending" };
   return {
     write: true,
     contentType,
     client: options.client,
     sessionKey,
     idempotencyKey,
+    ...(codingTurn ? { codingTurn } : {}),
     messages: [
       {
         role: "user", content: userText,
@@ -395,7 +447,12 @@ function logAutomaticMemoryPayloadRedaction(
 
 async function enqueueAutomaticMemoryWritebackAsync(
   state: AutomaticMemoryWritebackState,
-  decision: AutomaticMemoryWritebackDecision & { dedupeKeys?: string[]; flushReason?: string; turnCount?: number },
+  decision: AutomaticMemoryWritebackDecision & {
+    dedupeKeys?: string[];
+    flushReason?: string;
+    turnCount?: number;
+    sourceTurns?: MemoryWritebackSourceTurn[];
+  },
   options: AutomaticMemoryWritebackOptions,
 ): Promise<void> {
   try {
@@ -406,14 +463,49 @@ async function enqueueAutomaticMemoryWritebackAsync(
       });
       throw new Error("automatic writeback content must be redacted before provider dispatch");
     }
+    const env = options.env ?? process.env;
     const contentType = decision.contentType ?? "code";
-    const parts = contentType === "code"
-      ? memoryWritebackAddParts(decision, options.env ?? process.env)
-      : [{ idempotencyKey: decision.idempotencyKey, messages: decision.messages, chunk: undefined }];
+    const preparation: PendingDispatchPreparation | undefined = options.repositoryScope
+      ? {
+        client: decision.client,
+        sessionKey: decision.sessionKey,
+        repositoryScope: options.repositoryScope,
+        discarded: false,
+      }
+      : undefined;
+    if (preparation) state.inFlightPreparations.add(preparation);
+    let parts: CombinedWritebackPart[];
+    try {
+      parts = options.repositoryScope && (contentType === "auto" || contentType === "code")
+        ? await combinedMemoryWritebackParts(decision, {
+          repositoryScope: options.repositoryScope,
+          env,
+          readCodingSessionTurn: state.readCodingSessionTurn,
+          diagnosticLogger: state.diagnosticLogger,
+        })
+        : contentType === "code"
+          ? memoryWritebackAddParts(decision, env)
+          : [{ idempotencyKey: decision.idempotencyKey, messages: decision.messages, chunk: undefined }];
+    } finally {
+      if (preparation) state.inFlightPreparations.delete(preparation);
+    }
+    if (preparation?.discarded) {
+      releasePendingWritebacks(state, [decision.idempotencyKey, ...(decision.dedupeKeys ?? [])]);
+      state.diagnosticLogger("memory.automatic_writeback", {
+        scheduled: false,
+        skipReason: "buffer_scope_upgraded",
+        sessionKeyHash: hashText(decision.sessionKey),
+        idempotencyKeyHash: hashText(decision.idempotencyKey),
+      });
+      return;
+    }
     for (const [index, part] of parts.entries()) {
+      // Sticky per-part flag: once an attachment is rejected and degraded to
+      // QA-only, subsequent transport/5xx retries must never re-attach it.
+      let attachmentDegraded = false;
       for (let attempt = 1; attempt <= AUTOMATIC_MEMORY_WRITEBACK_MAX_ATTEMPTS; attempt += 1) {
         const configResult = memoraxConfigFromEnv(options.env);
-        const response = await invokeMemoraxMemoryProvider({
+        const invokePart = (codingContext: CodingSessionAttachment | undefined) => invokeMemoraxMemoryProvider({
           sessionId: decision.sessionKey,
           prompt: part.messages.find((message) => message.role === "user")?.content ?? "",
         }, {
@@ -437,11 +529,31 @@ async function enqueueAutomaticMemoryWritebackAsync(
           repositoryScope: options.repositoryScope,
           traceContext: options.traceContext,
           diagnosticLogger: state.diagnosticLogger,
+          ...(codingContext ? { codingContext } : {}),
           writebackAttempt: {
             attempt,
             maxAttempts: AUTOMATIC_MEMORY_WRITEBACK_MAX_ATTEMPTS,
           },
         });
+        const attached = attachmentDegraded ? undefined : part.codingContext;
+        let response = await invokePart(attached);
+        if (!response.ok && attached && isDegradableCodingContextRejection(response)) {
+          attachmentDegraded = true;
+          const rejection = response;
+          response = await invokePart(undefined);
+          state.diagnosticLogger("coding_sessions.attachment_degraded", {
+            client: attached.client,
+            httpStatus: rejection.httpStatus,
+            serverErrorCode: rejection.serverErrorCode,
+            attachmentBytes: safeAttachmentBytes(attached),
+            itemTypeCounts: codingContextItemTypeCounts(attached),
+            fallbackOutcome: response.ok
+              ? "accepted"
+              : isRetryableAutomaticMemoryWritebackFailure(response)
+                ? "retryable"
+                : "qa_rejected",
+          });
+        }
         const retryDelayMs = !response.ok && attempt < AUTOMATIC_MEMORY_WRITEBACK_MAX_ATTEMPTS
           ? automaticMemoryWritebackRetryDelayMs(response, attempt)
           : undefined;
@@ -634,6 +746,34 @@ function isRetryableAutomaticMemoryWritebackFailure(failure: MemoraxInvocationFa
   return failure.httpStatus === 408
     || failure.httpStatus === 429
     || failure.httpStatus >= 500;
+}
+
+function isDegradableCodingContextRejection(failure: MemoraxInvocationFailure): boolean {
+  if (failure.errorKind !== "http" || failure.httpStatus === undefined) return false;
+  if (failure.httpStatus === 413) {
+    return failure.serverErrorCode === "CODING_CONTEXT_TOO_LARGE"
+      || failure.serverErrorCode === "ADD_BODY_TOO_LARGE";
+  }
+  if (failure.httpStatus === 422) {
+    return failure.codingContextValidationFailed === true;
+  }
+  return false;
+}
+
+function safeAttachmentBytes(attachment: CodingSessionAttachment): number | undefined {
+  try {
+    return pythonCanonicalJsonBytes(attachment);
+  } catch {
+    return undefined;
+  }
+}
+
+function codingContextItemTypeCounts(attachment: CodingSessionAttachment): Record<string, number> {
+  const counts: Record<string, number> = {};
+  for (const item of attachment.items) {
+    counts[item.type] = (counts[item.type] ?? 0) + 1;
+  }
+  return counts;
 }
 
 async function delayAutomaticMemoryWritebackRetry(delayMs: number): Promise<void> {

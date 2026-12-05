@@ -1,6 +1,10 @@
 import {
+  readClaudeArchiveSource,
   readClaudeInterruptedTranscriptTurn,
   readClaudeTranscriptTurn,
+  readClaudeWritebackTurn,
+  type ClaudeCodingSessionTurn,
+  type ClaudeCodingSessionTurnResult,
   type ClaudeInterruptedTranscriptTurn,
   type ClaudeTranscriptTurn,
   type ClaudeTranscriptTurnFailureReason,
@@ -53,6 +57,7 @@ export type ClaudeMemoryHookWritebackResult =
 export type ClaudeMemoryHookRuntimeOptions = HarnessMemoryRuntimeOptions & {
   transcriptReadAttempts?: number;
   transcriptRetryDelayMs?: number;
+  captureCodingTurns?: boolean;
 };
 
 export type ClaudeMemoryHookRuntime = {
@@ -76,7 +81,7 @@ export function createClaudeMemoryHookRuntime(
     diagnosticPrefix: "claude_memory_hook",
     traceFailureEvent: "claude_trace.write_failed",
     turnStartTraceSource: "claude-hook",
-  }, options);
+  }, { readCodingSessionTurn: readClaudeArchiveSource, ...options });
   const { turnCoordinator } = memory;
 
   return {
@@ -157,6 +162,8 @@ export function createClaudeMemoryHookRuntime(
         request,
         options.diagnosticLogger,
       );
+      const codingSessionTurn: ClaudeCodingSessionTurn | undefined =
+        "items" in transcript.turn ? transcript.turn : undefined;
       const writeback = await memory.completeTurn({
         sessionId: request.sessionId,
         clientTurnId: request.promptId,
@@ -170,6 +177,18 @@ export function createClaudeMemoryHookRuntime(
         assistantText: transcript.turn.assistantReply,
         userTimestamp: transcript.turn.userTimestamp,
         assistantTimestamp: transcript.turn.assistantTimestamp,
+        ...(codingSessionTurn ? {
+          codingTurn: {
+            client: CLAUDE_MEMORY_TURN_CLIENT,
+            sessionId: codingSessionTurn.sessionId,
+            turnId: codingSessionTurn.nativeUserUuid,
+            turnIndex: codingSessionTurn.sessionTurnIndex,
+            items: codingSessionTurn.items,
+            outcome: "completed" as const,
+            closedAt: codingSessionTurn.closedAt ?? new Date(now()).toISOString(),
+            source: codingSessionTurn.source,
+          },
+        } : {}),
         traceContext,
       });
       if (!writeback.scheduled) {
@@ -205,14 +224,25 @@ export function createClaudeMemoryHookRuntime(
 async function readExactTranscriptTurnWithRetry(
   input: { transcriptPath: string; sessionId: string; promptId: string },
   options: ClaudeMemoryHookRuntimeOptions,
-): Promise<ClaudeTranscriptTurnResult> {
+): Promise<ClaudeTranscriptTurnResult | ClaudeCodingSessionTurnResult> {
   // Stop may arrive before transcript writes finish. Retry read/content
   // availability failures, but reject identity mismatches and branch ambiguity.
   const attempts = positiveInteger(options.transcriptReadAttempts, DEFAULT_TRANSCRIPT_READ_ATTEMPTS);
   const retryDelayMs = nonNegativeInteger(options.transcriptRetryDelayMs, DEFAULT_TRANSCRIPT_RETRY_DELAY_MS);
-  let result: ClaudeTranscriptTurnResult = { ok: false, reason: "turn_not_found" };
+  let result: ClaudeTranscriptTurnResult | ClaudeCodingSessionTurnResult = { ok: false, reason: "turn_not_found" };
   for (let attempt = 1; attempt <= attempts; attempt += 1) {
-    result = await readClaudeTranscriptTurn(input);
+    result = options.captureCodingTurns
+      ? await readClaudeWritebackTurn({
+        ...input,
+        captureCodingItems: true,
+        onArchiveSkipped: (reason) => {
+          options.diagnosticLogger?.("coding_sessions.attachment_skipped", {
+            client: CLAUDE_MEMORY_TURN_CLIENT,
+            reason,
+          });
+        },
+      })
+      : await readClaudeTranscriptTurn(input);
     if (result.ok || !transientTranscriptFailure(result.reason) || attempt === attempts) return result;
     await new Promise<void>((resolve) => setTimeout(resolve, retryDelayMs));
   }

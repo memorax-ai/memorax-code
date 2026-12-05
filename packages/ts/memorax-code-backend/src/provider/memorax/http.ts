@@ -7,6 +7,19 @@ import {
 
 export type MemoraxInvocationErrorKind = "http" | "timeout" | "transport" | "response";
 
+export const MEMORAX_WHITELISTED_SERVER_ERROR_CODES = [
+  "CODING_CONTEXT_TOO_LARGE",
+  "ADD_BODY_TOO_LARGE",
+  "MEMORY_INPUT_TOO_LONG",
+  "API_VALIDATION_ERROR",
+] as const;
+
+export type MemoraxServerErrorCode = (typeof MEMORAX_WHITELISTED_SERVER_ERROR_CODES)[number];
+
+const WHITELISTED_SERVER_ERROR_CODE_SET = new Set<string>(MEMORAX_WHITELISTED_SERVER_ERROR_CODES);
+const CODING_CONTEXT_VALIDATION_FAILED_REASON = "Memory write with coding_context validation failed.";
+const MAX_HTTP_ERROR_BODY_BYTES = 8 * 1024;
+
 export type MemoraxInvocationFailure = {
   ok: false;
   error: string;
@@ -15,6 +28,8 @@ export type MemoraxInvocationFailure = {
   httpStatus?: number;
   retryAfterMs?: number;
   systemCode?: string;
+  serverErrorCode?: MemoraxServerErrorCode;
+  codingContextValidationFailed?: boolean;
 };
 
 export type MemoraxJsonResponse = {
@@ -27,7 +42,13 @@ class MemoraxRequestError extends Error {
     message: string,
     readonly errorKind: MemoraxInvocationErrorKind,
     readonly errorCode: string,
-    readonly fields: { httpStatus?: number; retryAfterMs?: number; systemCode?: string } = {},
+    readonly fields: {
+      httpStatus?: number;
+      retryAfterMs?: number;
+      systemCode?: string;
+      serverErrorCode?: MemoraxServerErrorCode;
+      codingContextValidationFailed?: boolean;
+    } = {},
   ) {
     super(message);
   }
@@ -65,10 +86,11 @@ export async function postMemoraxJson(
   path: string,
   payload: unknown,
   fetchImpl: typeof fetch,
+  timeoutMs = config.timeoutMs,
 ): Promise<MemoraxJsonResponse> {
   const controller = new AbortController();
   // The deadline covers headers and body; HTTP success alone is not acceptance.
-  const timeout = setTimeout(() => controller.abort(), config.timeoutMs);
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const response = await fetchImpl(`${config.baseUrl}${path}`, {
       method: "POST",
@@ -81,12 +103,13 @@ export async function postMemoraxJson(
     });
     if (!response.ok) {
       const retryAfterMs = parseRetryAfterMs(response.headers.get("retry-after"));
-      // Error bodies may echo private input. Let the caller retry from status
-      // and Retry-After without including that content in diagnostics.
-      await response.arrayBuffer().catch(() => undefined);
+      // Error bodies may echo private input. Parse only a bounded prefix for
+      // allowlisted machine error codes without retaining raw body text.
+      const errorMetadata = await readAllowlistedErrorMetadata(response);
       throw new MemoraxRequestError(`MemoraX HTTP ${response.status}`, "http", "MEMORAX_HTTP_ERROR", {
         httpStatus: response.status,
         ...(retryAfterMs === undefined ? {} : { retryAfterMs }),
+        ...errorMetadata,
       });
     }
     const body = await response.json().catch((error: unknown) => {
@@ -183,4 +206,61 @@ function validateMemoraxEnvelope(raw: unknown, path: string): void {
   if (!valid) {
     throw new MemoraxRequestError("MemoraX response has an invalid shape", "response", "MEMORAX_INVALID_RESPONSE");
   }
+}
+
+async function readAllowlistedErrorMetadata(response: Response): Promise<{
+  serverErrorCode?: MemoraxServerErrorCode;
+  codingContextValidationFailed?: boolean;
+}> {
+  try {
+    const raw = await readBoundedErrorBytes(response, MAX_HTTP_ERROR_BODY_BYTES);
+    if (!raw) return {};
+    const parsed: unknown = JSON.parse(new TextDecoder("utf-8").decode(raw));
+    if (!isRecord(parsed) || !isRecord(parsed.error)) return {};
+    const code = typeof parsed.error.code === "string" ? parsed.error.code.trim() : "";
+    const reason = typeof parsed.error.reason === "string" ? parsed.error.reason.trim() : "";
+    const serverErrorCode = WHITELISTED_SERVER_ERROR_CODE_SET.has(code)
+      ? code as MemoraxServerErrorCode
+      : undefined;
+    const codingContextValidationFailed = serverErrorCode === "API_VALIDATION_ERROR"
+      && reason === CODING_CONTEXT_VALIDATION_FAILED_REASON;
+    return {
+      ...(serverErrorCode ? { serverErrorCode } : {}),
+      ...(codingContextValidationFailed ? { codingContextValidationFailed: true } : {}),
+    };
+  } catch {
+    return {};
+  }
+}
+
+async function readBoundedErrorBytes(response: Response, maxBytes: number): Promise<Uint8Array | undefined> {
+  if (!response.body) {
+    const buffer = new Uint8Array(await response.arrayBuffer());
+    return buffer.byteLength <= maxBytes ? buffer : undefined;
+  }
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => undefined);
+        return undefined;
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return merged;
 }
