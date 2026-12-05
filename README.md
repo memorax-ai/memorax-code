@@ -271,12 +271,13 @@ the current repository.
 > relevant memory in the background and guides agents to search when useful.
 > Local activity and status are retained as content-controlled trace and reconciliation records under `MEMORAX_CODE_HOME`.
 
-## Four Clear Memory Boundaries
+## Five Clear Memory Boundaries
 
 | Memory | The question it answers | Examples |
 | --- | --- | --- |
 | **Coding&nbsp;Memory** | What engineering lessons should carry into the next task? | Verified fixes, failed approaches, design rationale, pitfalls, and regression checks |
 | **Repo&nbsp;Memory** | What should an agent know about this repository? | Architecture maps, module ownership, entry points, and commit/PR/MR/issue evidence |
+| **Work&nbsp;Memory** | What details live in indexed work documents or business discussions? | Indexed office documents, business policies, specs, and prior business discussions |
 | **Personal&nbsp;Memory** | How should the agent communicate and collaborate with you? | User Profile preferences such as language, tone, explanation depth, and result format |
 | **Procedure&nbsp;Memory** | How should this kind of task be carried out? | Reusable steps, checklists, prerequisites, exceptions, and validation gates |
 
@@ -310,7 +311,7 @@ unclear.
 | **Visible memory impact** | In Codex, Claude Code, CodeBuddy CLI, WorkBuddy, DeepSeek Harness, OpenCode, Trae, Cursor, Qoder, and Antigravity, opens the final answer with a brief natural-language note when an explicit Coding Memory Search or a Repo, Procedure, or Profile Memory available to the current turn materially guided the task. |
 | **Background Repo Memory maintenance** | Maintains one shared baseline from the locally known default branch. Any worktree can trigger a build or policy-driven update; all branches reuse the map and verify current source without per-worktree builds. Existing local bundles are preserved. Trae remains Skill-only; Cursor, Qoder, and Antigravity use their native subagents. |
 | **Active memory control** | Lets you search and add memory through the bundled MemoraX Code skill or the CLI. |
-| **Client integration** | Integrates with Codex, Claude Code, CodeBuddy CLI, WorkBuddy, DeepSeek Harness, OpenCode, Trae, Cursor, Qoder, and Antigravity for Skill-driven Search, local reminders, and automatic writeback. Automatic quota reminders are currently available in Codex, Claude Code, CodeBuddy CLI, WorkBuddy, OpenCode, Trae, and Antigravity. |
+| **Client integration** | Integrates with Codex, Claude Code, CodeBuddy CLI, WorkBuddy, DeepSeek Harness, OpenCode, Trae, Cursor, Qoder, and Antigravity for Skill-driven Search, local reminders, and automatic writeback. Automatic Hook quota reminders are currently available in Codex, Claude Code, CodeBuddy CLI, WorkBuddy, OpenCode, Trae, Qoder, and Antigravity. |
 | **Local observability** | Uses content-controlled local trace and reconciliation records to inspect activity counts, retrieval, and writeback status. |
 
 ## Your Memory, Your Control
