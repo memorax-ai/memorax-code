@@ -1,7 +1,7 @@
 import { normalizeWorkbuddyReport } from "../codebuddy-workbuddy/workbuddy-acceptance.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
-import { resolveRadar, radarExpected } from "./compat-radar-plan.mjs";
+import { resolveRadar, radarExpected, splitObservationMatrix } from "./compat-radar-plan.mjs";
 import { NPM_CLIENTS } from "./ci-evidence.mjs";
 import { readNodeVersions } from "./client-acceptance.mjs";
 import { retryDownload } from "./download-retry.mjs";
@@ -25,6 +25,9 @@ test("promotion and release observation freeze three OSes without introducing a 
   assert.ok(inventory.cli.include.every((row) => row.repoMemoryIncluded === false && row.node === "24"));
   for (const client of Object.keys(NPM_CLIENTS)) assert.deepEqual(inventory.cli.include.filter((row) => row.client === client).map((row) => row.os),
     ["ubuntu-24.04", "windows-2025", "macos-15"]);
+  const split = splitObservationMatrix(inventory.cli);
+  assert.equal(split.nonMacos.include.length, 8); assert.ok(split.nonMacos.include.every((row) => row.os !== "macos-15"));
+  assert.equal(split.macos.include.length, 4); assert.ok(split.macos.include.every((row) => row.os === "macos-15"));
 });
 test("unreadable source identity fails rather than inventing a latest version", async () => {
   for (const patch of [{ name: "another-package" }, { version: "latest" }, { dist: {} }]) {

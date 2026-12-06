@@ -60,6 +60,8 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       matrix: ${{ steps.resolve.outputs.matrix }}
+      non-macos-matrix: ${{ steps.resolve.outputs.non-macos-matrix }}
+      macos-matrix: ${{ steps.resolve.outputs.macos-matrix }}
       workbuddy: ${{ steps.resolve.outputs.workbuddy }}
       workbuddy-static: ${{ steps.resolve.outputs.workbuddy-static }}
       cursor-version: ${{ steps.resolve.outputs.cursor-version }}
@@ -260,7 +262,64 @@ jobs:
     timeout-minutes: 30
     strategy:
       fail-fast: false
-      matrix: ${{ fromJSON(needs.resolve.outputs.matrix) }}
+      matrix: ${{ fromJSON(needs.resolve.outputs.non-macos-matrix) }}
+    env:
+      ACCEPTANCE_LAYER: L3
+      ACCEPTANCE_OS: ${{ matrix.os }}
+      ACCEPTANCE_CHANNEL: latest
+      CANDIDATE_SHA: ${{ github.sha }}
+      PACKAGE_SHA256: ${{ needs.package.outputs.package-sha256 }}
+      PACKAGE_ARTIFACT_NAME: ${{ needs.package.outputs.package-artifact-name }}
+      PLUGIN_SOURCE: ${{ inputs.plugin_source || 'main' }}
+      CLIENT_INTEGRITY: ${{ matrix.integrity }}
+      CLIENT_SHASUM: ${{ matrix.shasum }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.nodeVersion }}
+          package-manager-cache: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: ${{ needs.package.outputs.package-artifact-name }}
+          path: dist/npm/tarballs
+      - name: Run the real native probe
+        shell: bash
+        env:
+          TARGET: ${{ matrix.client }}
+          CLIENT_VERSION: ${{ matrix.version }}
+          REPO_MEMORY: ${{ matrix.repoMemoryIncluded }}
+          MEMORAX_CI_EVIDENCE_DIR: ${{ runner.temp }}/native-evidence/suites
+        run: |
+          args=()
+          if [[ "$REPO_MEMORY" == true ]]; then args+=(--include-repo-memory); fi
+          node scripts/ci/shared/native-install-runner.mjs "$TARGET" dist/npm/tarballs "$CLIENT_VERSION" --profile probe "${args[@]}" --report "$RUNNER_TEMP/acceptance.json"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: compat-result-${{ matrix.client }}-${{ matrix.os }}-attempt${{ github.run_attempt }}
+          path: ${{ runner.temp }}/acceptance.json
+          if-no-files-found: warn
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: native-evidence-radar-${{ matrix.client }}-${{ matrix.os }}-attempt${{ github.run_attempt }}
+          path: ${{ runner.temp }}/native-evidence
+          if-no-files-found: warn
+          retention-days: 14
+
+  native-macos:
+    name: Compatibility radar ${{ matrix.client }} ${{ matrix.version }} (${{ matrix.os }}, Node ${{ matrix.nodeVersion }}, ${{ matrix.profile }})
+    needs: [resolve, package, platform]
+    if: always() && !cancelled() && inputs.include_macos == true && needs.resolve.result == 'success' && needs.package.outputs.artifact-ready == 'true'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix: ${{ fromJSON(needs.resolve.outputs.macos-matrix) }}
     env:
       ACCEPTANCE_LAYER: L3
       ACCEPTANCE_OS: ${{ matrix.os }}
@@ -584,7 +643,7 @@ jobs:
     concurrency:
       group: compat-radar-issue-sync
       cancel-in-progress: false
-    needs: [package, native, cursor, workbuddy, workbuddy-static]
+    needs: [package, native, native-macos, cursor, workbuddy, workbuddy-static]
     if: always() && needs.package.result == 'success'
     runs-on: ubuntu-24.04
     permissions:
@@ -637,7 +696,7 @@ jobs:
           if-no-files-found: warn
 
   acceptance-refresh:
-    needs: [package, ci-contracts, platform-result, native]
+    needs: [package, ci-contracts, platform-result, native, native-macos]
     if: always() && needs.package.result == 'success' && needs.ci-contracts.result == 'success' && (inputs.include_macos != true || needs.platform-result.result == 'success')
     runs-on: ubuntu-24.04
     permissions:

@@ -84,7 +84,15 @@ export async function verifyTransitionReplacement(context, options, before, save
       const skills = status[`${options.client}Adapter`][`${options.client}Skills`];
       requireCheck(typeof skills?.rootPath === "string", "UPGRADE_SKILL_ROOT_MISSING");
       const installed = await readJson(join(skills.rootPath, "..", `.${options.client}-plugin`, "plugin.json"));
-      assert.equal(installed.version, options.expectedVersion);
+      assert.equal(installed.name, `memorax-code-${options.client}-adapter`);
+      const { readCurrentClientHookRuntime } = await import(pathToFileURL(join(context.packageRoot,
+        "lib/memorax-code-adapter-common/src/hooks/hook-runtime-generation.mjs")).href);
+      const hookRuntime = readCurrentClientHookRuntime(context.env.MEMORAX_CODE_HOME);
+      assert.equal(hookRuntime.status, "valid", "UPGRADE_HOOK_RUNTIME_MISSING");
+      assert.equal(hookRuntime.record.packageVersion, options.expectedVersion);
+      // Codex updates delegate through the durable Hook runtime generation while keeping the trusted plugin shell intact.
+      if (options.client === "claude") assert.equal(installed.version, options.expectedVersion);
+      else requireCheck(typeof installed.version === "string" && installed.version.trim().length > 0, "UPGRADE_CODEX_PLUGIN_VERSION_MISSING");
     } else if (options.client === "opencode") {
       const state = await readJson(join(context.env.MEMORAX_CODE_HOME, "adapters/opencode/state.json"));
       assert.equal(state.pluginSourceSha256, createHash("sha256").update(await readFile(state.pluginSourcePath)).digest("hex"));

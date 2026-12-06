@@ -43,6 +43,13 @@ export async function resolveRadar({ includeMacos = false, weekly = false, relea
   }
   return { clients, cli: { include }, workbuddy, cursor };
 }
+export function splitObservationMatrix(matrix) {
+  const rows = matrix?.include ?? [];
+  return {
+    nonMacos: { include: rows.filter((row) => row.os !== "macos-15") },
+    macos: { include: rows.filter((row) => row.os === "macos-15") },
+  };
+}
 export function radarExpected(inventory, source) {
   const units = inventory.cli.include.map((row) => ({ layer: "L3", target: row.client, os: row.os, node: row.nodeVersion,
     channel: "latest", profile: row.profile, expectedVersion: row.version, repoMemoryIncluded: Boolean(row.repoMemoryIncluded) }));
@@ -77,7 +84,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
       const inventory = await resolveRadar({ includeMacos: process.env.INCLUDE_MACOS === "true", weekly: process.env.INCLUDE_WEEKLY === "true", releaseDay: process.env.RELEASE_DAY === "true" });
       mkdirSync(path, { recursive: true }); writeFileSync(join(path, "inventory.json"), JSON.stringify(inventory));
       if (inventory.cursor) writeFileSync(join(path, "cursor-app-releases.json"), JSON.stringify(inventory.cursor));
-      if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `cursor-version=${inventory.cursor?.latest["linux-x64"].version ?? ""}\nnode-version=${readNodeVersions()["24"]}\nmatrix=${JSON.stringify(inventory.cli)}\nworkbuddy=${JSON.stringify({ include: inventory.workbuddy.include.filter((row) => row.profile !== "static-package") })}\nworkbuddy-static=${JSON.stringify({ include: inventory.workbuddy.include.filter((row) => row.profile === "static-package") })}\n`);
+      const { nonMacos, macos } = splitObservationMatrix(inventory.cli);
+      if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `cursor-version=${inventory.cursor?.latest["linux-x64"].version ?? ""}\nnode-version=${readNodeVersions()["24"]}\nmatrix=${JSON.stringify(inventory.cli)}\nnon-macos-matrix=${JSON.stringify(nonMacos)}\nmacos-matrix=${JSON.stringify(macos)}\nworkbuddy=${JSON.stringify({ include: inventory.workbuddy.include.filter((row) => row.profile !== "static-package") })}\nworkbuddy-static=${JSON.stringify({ include: inventory.workbuddy.include.filter((row) => row.profile === "static-package") })}\n`);
     } else if (command === "normalize-workbuddy") {
       const report = validateReport(JSON.parse(readFileSync(join(path, "native.json"), "utf8")));
       const bundle = JSON.parse(readFileSync(join(path, "workbuddy-bundle.json"), "utf8"));

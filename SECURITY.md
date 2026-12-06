@@ -93,16 +93,20 @@ Please allow time for triage and remediation before public disclosure.
   client-owned project history and sends only normalized turn data required for
   correlation, trace, or writeback.
 - Antigravity's app, IDE, and CLI share a customization root. Setup owns only
-  the named `memorax-code` Hook bundle, Skill, and subagent; it neither reads
-  nor writes the language server's `config.json`. No `PreToolUse` Hook is
+  the named `memorax-code` plugin bundle (see
+  [Antigravity integration paths](docs/configuration.md#antigravity-integration-paths));
+  it never writes the language server's `config.json`, and status/enable checks
+  inspect `config.json` read-only to detect whether
+  `plugins["memorax-code"].enabled` is disabled. No `PreToolUse` Hook is
   installed: command approval remains with Antigravity. A completed turn uses
   the matched explicit user step and final model text in native transcript
   JSONL. Truncated content requires a matching full record. Symlinked files
   or log directories, unstable reads, cancellation, tool calls, and private
   thinking cannot supply writeback content. Quota notices use the user-only
   Markdown channel, separate from model context.
-- The Cursor adapter manages only its marked native user Hooks and shared Skill
-  under `CURSOR_HOME` (default `~/.cursor`), independently of Claude Code. It
+- The Cursor adapter manages only its marked native user Hooks, shared Skill,
+  and managed Repo Memory subagent under `CURSOR_HOME` (default `~/.cursor`),
+  independently of Claude Code. It
   preserves unrelated configuration and Cursor's third-party integration switch.
   Automatic writeback reads native SQLite conversation state and referenced blobs
   in a read-only transaction. Exact native request/user identity, prompt digest,
