@@ -37,6 +37,8 @@ import {
 import type { MemorySearchGuidanceRuntime } from "./search-guidance.js";
 import type { TraceContext } from "../trace/context.js";
 import { recordTraceEvent, traceTurnEventId, writeCurrentTraceTurn } from "../trace/store.js";
+import type { CodingSessionSourceTurn } from "../coding-sessions/coding-turn.js";
+import type { CodingSessionTurnReader } from "../coding-sessions/contracts.js";
 
 export type HarnessMemoryRuntimeOptions = {
   automaticWriteback?: AutomaticMemoryWritebackEnqueue;
@@ -54,6 +56,7 @@ export type HarnessMemoryRuntimeOptions = {
   repositoryMemorySession?: RepositoryMemorySessionRuntime;
   turnCoordinator?: MemoryTurnCoordinator;
   searchGuidance?: MemorySearchGuidanceRuntime;
+  readCodingSessionTurn?: CodingSessionTurnReader;
 };
 
 export type HarnessMemoryDefinition = Readonly<{
@@ -88,6 +91,7 @@ export type HarnessTurnCompletion = Readonly<AutomaticMemoryWritebackTiming & {
   userText: string;
   assistantText: string;
   searchAssistantText?: string;
+  codingTurn?: CodingSessionSourceTurn;
   traceContext?: TraceContext;
   resolveRepositoryMemory: () => Promise<ConfiguredRepositoryMemoryResult>;
 }>;
@@ -120,6 +124,7 @@ export function createHarnessMemoryRuntime(
         memoraxCodeHome: effectiveHome,
         diagnosticLogger: options.diagnosticLogger,
         queueQuotaNotice: pendingQuotaNotice?.queue,
+        readCodingSessionTurn: options.readCodingSessionTurn,
       });
   const turnCoordinator = options.turnCoordinator ?? createMemoryTurnCoordinator({
     automaticWriteback: automaticWriteback!.enqueue,
@@ -223,6 +228,7 @@ export function createHarnessMemoryRuntime(
         userText: input.userText,
         assistantText: input.assistantText,
         searchAssistantText: input.searchAssistantText,
+        ...(input.codingTurn ? { codingTurn: input.codingTurn } : {}),
         userTimestamp: input.userTimestamp,
         assistantTimestamp: input.assistantTimestamp,
         userTimestampSource: input.userTimestampSource,

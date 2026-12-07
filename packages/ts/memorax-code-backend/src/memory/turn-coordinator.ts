@@ -15,6 +15,7 @@ import {
 } from "../repository/scope.js";
 import type { TraceContext } from "../trace/context.js";
 import { parseNativeMessageTimestamp } from "../shared/message-time.js";
+import type { CodingSessionSourceTurn } from "../coding-sessions/coding-turn.js";
 
 export type MemoryTurnClient = AutomaticMemoryWritebackClient;
 
@@ -66,6 +67,7 @@ export type MemoryTurnCompletion = Readonly<AutomaticMemoryWritebackTiming & {
   userText: string;
   assistantText: string;
   searchAssistantText?: string;
+  codingTurn?: CodingSessionSourceTurn;
   writeback: Omit<AutomaticMemoryWritebackOptions, "userText" | "assistantText" | "repositoryScope">;
 }>;
 
@@ -225,6 +227,7 @@ export function createMemoryTurnCoordinator(options: MemoryTurnCoordinatorOption
       const assistantTimestamp = parseNativeMessageTimestamp(input.assistantTimestamp);
       const acceptance = options.automaticWriteback({
         ...input.writeback,
+        ...(input.codingTurn ? { codingTurn: input.codingTurn } : {}),
         userText: input.userText,
         assistantText: input.assistantText,
         // Metadata.createdAt is a start observation, not native message time.

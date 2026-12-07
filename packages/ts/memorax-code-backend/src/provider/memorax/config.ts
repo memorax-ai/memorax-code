@@ -17,6 +17,8 @@ export { MEMORAX_DEFAULT_BASE_URL, MEMORAX_DEFAULT_MEMORY_OUTPUT_LANGUAGE };
 
 export const MEMORAX_PROVIDER_ID = "memory.memorax";
 export const MEMORAX_DEFAULT_MEMORY_TYPE_ORDER = ["core", "episodic", "semantic", "procedural", "unclassified"] as const;
+export const MEMORAX_DEFAULT_TIMEOUT_MS = 5_000;
+export const MEMORAX_DEFAULT_ADD_TIMEOUT_MS = 30_000;
 
 export const MEMORY_WRITEBACK_BUFFER_DEFAULT_MAX_TURNS = 8;
 export const MEMORY_WRITEBACK_BUFFER_DEFAULT_MAX_AGE_MS = 10 * 60 * 1000;
@@ -37,6 +39,7 @@ export type MemoraxAdapterConfig = Readonly<{
   kDense: number;
   kSparse: number;
   timeoutMs: number;
+  addTimeoutMs?: number;
   minScore?: number;
   maxContextChars: number;
   maxItemChars: number;
@@ -114,6 +117,12 @@ export function memoraxConfigFromEnv(
   if (!apiKey) return { ok: false, error: "MEMORAX_CODE_MEMORAX_API_KEY is required for memory.memorax" };
   if (!userId) return { ok: false, error: "MEMORAX_CODE_MEMORAX_USER_ID is required for memory.memorax" };
   const searchConfig = memoraxSearchConfig(env, config);
+  const addTimeoutMs = clampInteger(
+    env.MEMORAX_CODE_MEMORAX_ADD_TIMEOUT_MS ?? env.MEMORAX_CODE_MEMORAX_TIMEOUT_MS ?? config.memorax?.timeout_ms,
+    1000,
+    120_000,
+    MEMORAX_DEFAULT_ADD_TIMEOUT_MS,
+  );
   const minScore = parseScore(env.MEMORAX_CODE_MEMORAX_MIN_SCORE ?? config.memory?.retrieval?.min_score);
   return {
     ok: true,
@@ -123,6 +132,7 @@ export function memoraxConfigFromEnv(
       userId,
       memoryOutputLanguage: outputLanguage.value,
       ...searchConfig,
+      addTimeoutMs,
       ...(minScore === undefined ? {} : { minScore }),
     },
   };
@@ -146,7 +156,7 @@ function memoraxSearchConfig(
     topK,
     kDense: clampInteger(env.MEMORAX_CODE_MEMORAX_K_DENSE ?? config.memory?.retrieval?.k_dense, 0, 50, config.memory?.retrieval?.k_dense ?? topK),
     kSparse: clampInteger(env.MEMORAX_CODE_MEMORAX_K_SPARSE ?? config.memory?.retrieval?.k_sparse, 0, 50, config.memory?.retrieval?.k_sparse ?? topK),
-    timeoutMs: clampInteger(env.MEMORAX_CODE_MEMORAX_TIMEOUT_MS ?? config.memorax?.timeout_ms, 1000, 120_000, config.memorax?.timeout_ms ?? 5000),
+    timeoutMs: clampInteger(env.MEMORAX_CODE_MEMORAX_TIMEOUT_MS ?? config.memorax?.timeout_ms, 1000, 120_000, config.memorax?.timeout_ms ?? MEMORAX_DEFAULT_TIMEOUT_MS),
     maxContextChars: clampInteger(env.MEMORAX_CODE_MEMORAX_MAX_CONTEXT_CHARS ?? config.memory?.retrieval?.max_context_chars, 256, 200_000, config.memory?.retrieval?.max_context_chars ?? 4000),
     maxItemChars: clampInteger(env.MEMORAX_CODE_MEMORAX_MAX_ITEM_CHARS ?? config.memory?.retrieval?.max_item_chars, 64, 50_000, config.memory?.retrieval?.max_item_chars ?? 1000),
     memoryTypeOrder: parseStringList(env.MEMORAX_CODE_MEMORAX_MEMORY_TYPE_ORDER ?? config.memory?.retrieval?.memory_type_order, config.memory?.retrieval?.memory_type_order ?? [...MEMORAX_DEFAULT_MEMORY_TYPE_ORDER]),

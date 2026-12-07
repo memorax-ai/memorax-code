@@ -959,6 +959,21 @@ that recover do not produce terminal failure records.
   before buffering. Message timestamps and source labels survive redaction,
   chunking, and retries. Provider Add metadata carries only the aligned time-source
   labels, not local trace context. See [timestamp semantics](docs/configuration.md#automatic-writeback-timestamps).
+- For Codex and Claude Code on `auto/default` and `code/default` automatic
+  writeback, completed native turns can also carry an optional, redacted
+  `coding_context` attachment (up to 2 MiB compact UTF-8 JSON matching Python
+  canonical sizing, containing selected user/assistant text and tool calls/outputs
+  in native order, excluding reasoning/thinking). Native archive readers are
+  composed only in `memory/service.ts` and re-read exact file-backed byte
+  snapshots at dispatch time. Under `auto`, attachments never chunk messages or
+  split a QA buffer into extra Add requests: turns that fit within the 2 MiB
+  budget are included atomically while overflowing turn attachments are omitted.
+  On allowlisted attachment 413 (`CODING_CONTEXT_TOO_LARGE` / `ADD_BODY_TOO_LARGE`)
+  or preflight coding-context 422 rejections, automatic writeback degrades once
+  to QA-only and keeps that degraded state sticky across any subsequent transport
+  retry. `provider/memorax/adapter.ts` strips `coding_context` inside
+  `observedAddPayload` alongside media redaction so archive bodies never enter
+  local trace observability. Other supported clients remain QA-only.
 - DSH accepts only a contiguous native interval bounded by the matching
   `turn/start` and completed `turn/end`. The Backend materializes direct user
   text and visible model-assistant text; plugin recall, tools, reasoning, and
@@ -1236,6 +1251,7 @@ one directory under `clients/`.
 src/
   app/
   clients/<client>/
+  coding-sessions/
   config/
   entrypoints/
   lifecycle/
@@ -1266,6 +1282,7 @@ The source root contains the compiled entrypoints and server facade listed below
 | `src/lifecycle/client-reports.ts` | Maps shared client identities to lifecycle report keys and projects adapter readiness and diagnostic summaries | No native discovery, filesystem or process access, lifecycle mutations, or replacement of raw client reports |
 | `src/lifecycle/backend` | Managed process, PID/token/connection records, status probing, cleanup, and shutdown requests | Helper contracts do not depend back on the full service implementation |
 | `src/clients/<client>` | Native interpretation, correlation, interruption/recovery, trace adaptation, and lifecycle participation; delegates common memory workflows to the shared harness runtime | Request runtime stays HTTP-composition independent and uses only the matching [native authority](#native-writeback-authority); native deployment follows [package ownership](#22-physical-dependency-directions) |
+| `src/coding-sessions` | Client-neutral Responses-style archive turn preparation, redaction, surrogate normalization, Python-aligned 2 MiB sizing, and deterministic batch assembly | Pure data contracts and normalization only; no native transcript parsing, HTTP transport, or trace authority |
 | `src/memory` | Memory commands, retrieval guidance, writeback, turn coordination, repository session pinning, manual CLI, and buffering/chunking | Client-neutral modules do not parse native transcript formats |
 | `src/memory/harness-runtime.ts` | Common Turn-start and materialized-completion workflows for all supported clients; publishes registered Turn state synchronously and owns locally created memory resources while reusing injected shared resources | No client implementation, HTTP, app/lifecycle, or direct provider-transport imports; diagnostics enter through a port and native interpretation stays with each client |
 | `src/personal-memory` | Global User Profile listing, normalization, duplicate detection, updates, deletion, and atomic storage under `$MEMORAX_CODE_HOME/personal-memory` | No Backend service, provider calls, transcript processing, repository scope, or Procedure Memory mutation |

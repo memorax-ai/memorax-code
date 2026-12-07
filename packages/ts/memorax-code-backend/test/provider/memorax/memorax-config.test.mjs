@@ -503,3 +503,31 @@ test("writeback helper config treats -1 buffer interval as automatic add disable
   assert.equal(status.writeback.writebackEnabled, false);
   assert.equal(status.writeback.writebackBuffer.maxTurns, -1);
 });
+
+test("MemoraX config defaults Add timeout to 30s while keeping Search at 5s and honoring explicit overrides", () => {
+  const defaults = memoraxConfigFromEnv({
+    MEMORAX_CODE_MEMORAX_API_KEY: "secret",
+    MEMORAX_CODE_MEMORAX_USER_ID: "user-1",
+  }, {});
+  assert.equal(defaults.ok, true);
+  assert.equal(defaults.config.timeoutMs, 5000);
+  assert.equal(defaults.config.addTimeoutMs, 30000);
+
+  const sharedOverride = memoraxConfigFromEnv({
+    MEMORAX_CODE_MEMORAX_API_KEY: "secret",
+    MEMORAX_CODE_MEMORAX_USER_ID: "user-1",
+    MEMORAX_CODE_MEMORAX_TIMEOUT_MS: "12000",
+  }, {});
+  assert.equal(sharedOverride.ok, true);
+  assert.equal(sharedOverride.config.timeoutMs, 12000);
+  assert.equal(sharedOverride.config.addTimeoutMs, 12000);
+
+  const addOverride = memoraxConfigFromEnv({
+    MEMORAX_CODE_MEMORAX_API_KEY: "secret",
+    MEMORAX_CODE_MEMORAX_USER_ID: "user-1",
+    MEMORAX_CODE_MEMORAX_ADD_TIMEOUT_MS: "45000",
+  }, {});
+  assert.equal(addOverride.ok, true);
+  assert.equal(addOverride.config.timeoutMs, 5000);
+  assert.equal(addOverride.config.addTimeoutMs, 45000);
+});

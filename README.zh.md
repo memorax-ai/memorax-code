@@ -289,8 +289,10 @@ Coding Memory 按仓库或工作区确定范围。Codex、WorkBuddy、OpenCode�
 游客额度提醒可能显示完整的 Mark ID；请将包含该信息的提醒文本和本地 trace 视为敏感信息。
 
 主动记忆操作会将查询或选中的内容发送至 MemoraX。自动写回会从受信任工作区的任务中，发送经过
-选择的用户指令和对应的 Agent 最终回复，并先移除最终回复中的记忆作用说明，再用于提取和保存记忆；它不会上传完整的本地客户端 trace
-文件或本地 trace 路径。
+选择的用户指令和对应的 Agent 最终回复，并先移除最终回复中的记忆作用说明，再用于提取和保存记忆。
+对于 Codex 和 Claude Code，开启自动写回时还会在同一条 Add 请求中附带脱敏后的当轮文本与工具调用/输出摘要
+（`coding_context`，上限 2 MiB，不包含推理/思考过程）；其余受支持客户端当前仅执行 QA 写回。
+自动写回不会上传完整的本地客户端 trace 文件或本地 trace 路径。
 
 QA 写回会保留可用的原生时间戳，并标明使用观测时间的回退情况，详见[消息时间戳](docs/configuration.md#automatic-writeback-timestamps)。
 

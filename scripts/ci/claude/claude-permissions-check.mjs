@@ -172,9 +172,9 @@ try {
   for (const request of harness.memoryRequests) {
     assertNoForeignContent(request.body.messages, [...canceledContent, ...completedCases.flatMap((entry) => [entry.intermediate, entry.marker]),
       fixtureKey, harness.root, harness.root.replaceAll("\\", "/")]);
-    const serialized = JSON.stringify(request.body);
+    const qaPayload = JSON.stringify({ ...request.body, coding_context: undefined });
     for (const forbidden of [fixtureKey, harness.root, harness.root.replaceAll("\\", "/")]) {
-      check(!serialized.includes(JSON.stringify(forbidden).slice(1, -1)), "PERMISSION_PRIVATE_METADATA_ENTERED_MEMORY");
+      check(!qaPayload.includes(JSON.stringify(forbidden).slice(1, -1)), "PERMISSION_PRIVATE_METADATA_ENTERED_MEMORY");
     }
   }
   check(harness.memoryRequests.length === cases.length && harness.modelRequests.length === cases.length * 2,
@@ -293,7 +293,19 @@ async function verifyCompleted({ prompt, answer, after = 0, tool, denied }) {
     && body.metadata.memorax_code_workspace === basename(harness.workspace)
     && body.metadata.memorax_code_memory_scope === "workspace-name.v1", "PERMISSION_MEMORY_SCOPE_MISMATCH");
   check(body.content_type === "auto" && body.mode === "default", "PERMISSION_WRITEBACK_ROUTE_MISMATCH");
-  check(body.metadata.idempotency_key === `automatic:claude-code:${hash(body.user_id)}:${current.sessionId}:${hash(body.messages[0].content)}:${hash(body.messages[1].content)}:auto`,
+  const context = body.coding_context;
+  check(context?.schema_version === 1 && context.redaction_version === 1
+    && context.client === "claude-code" && context.session_id === current.sessionId, "PERMISSION_CODING_CONTEXT_IDENTITY_MISMATCH");
+  check(typeof context.batch_id === "string" && /^[0-9a-f]{64}$/.test(context.batch_id), "PERMISSION_CODING_CONTEXT_BATCH_ID_INVALID");
+  check(Array.isArray(context.turns) && context.turns.length === 1
+    && typeof context.turns[0]?.turn_id === "string" && context.turns[0].turn_id.length > 0, "PERMISSION_CODING_CONTEXT_TURNS_INVALID");
+  check(context.turns[0].turn_id === selected.promptId, "PERMISSION_CODING_CONTEXT_TURN_MISMATCH");
+  check(Array.isArray(context.items) && context.items.length === context.turns[0].item_count && context.items.length >= 2,
+    "PERMISSION_CODING_CONTEXT_ITEMS_INVALID");
+  check(context.items.some((item) => item?.type === "message" && item.role === "user")
+    && context.items.some((item) => item?.type === "message" && item.role === "assistant" && item.phase === "final_answer"),
+    "PERMISSION_CODING_CONTEXT_MESSAGES_MISSING");
+  check(body.metadata.idempotency_key === `automatic:claude-code:${hash(body.user_id)}:${current.sessionId}:${hash(body.messages[0].content)}:${hash(body.messages[1].content)}:auto:turn:${hash(selected.promptId)}`,
     "PERMISSION_AUTOMATIC_ADD_IDENTITY_MISMATCH");
   check(body.messages[0].timestamp === selected.user.timestamp && body.messages[1].timestamp === selected.assistant.timestamp
     && JSON.stringify(body.metadata.memorax_code_timestamp_sources) === JSON.stringify(["native", "native"]),
@@ -303,6 +315,9 @@ async function verifyCompleted({ prompt, answer, after = 0, tool, denied }) {
     && events.some((event) => event.type === "turn_end" && event.trace.turn_id === selected.promptId && event.outcome === "completed"),
   "PERMISSION_COMPLETED_HOOK_CORRELATION_MISSING");
   assertNoForeignContent(body.messages, canceledContent);
+  const serializedContext = JSON.stringify(context);
+  for (const fragment of canceledContent) check(!serializedContext.includes(JSON.stringify(fragment).slice(1, -1)), "NATIVE_FOREIGN_CONTENT");
+  check(!JSON.stringify(body).includes(fixtureKey), "PERMISSION_SECRET_ENTERED_PAYLOAD");
   return { requestCount: 1, nativeContentAndPromptLineageMatched: true, scopeAndTimestampsMatched: true,
     completedHookCorrelationMatched: true, interruptedContentExcluded: true };
 }

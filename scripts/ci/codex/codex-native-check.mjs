@@ -165,15 +165,21 @@ try {
     for (const excluded of [fixtureKey, redactionCanary]) {
       check(!payload.includes(excluded), "SENSITIVE_FIXTURE_ENTERED_MEMORY_PAYLOAD");
     }
+    check(!payload.includes(reasoningCanary), "REASONING_FIXTURE_ENTERED_MEMORY_PAYLOAD");
     if (Array.isArray(request.body.messages)) {
       const workspace = request.body.metadata?.memorax_code_workspace;
       check(workspaceControls.has(workspace), "NATIVE_OUTBOUND_WORKSPACE_UNKNOWN");
       const foreign = [...workspaceControls].filter(([name]) => name !== workspace).flatMap(([, fragments]) => fragments);
       assertNoForeignContent(request.body.messages, foreign);
+      if (request.body.coding_context) {
+        const context = JSON.stringify(request.body.coding_context);
+        for (const fragment of foreign) check(!context.includes(JSON.stringify(fragment).slice(1, -1)), "NATIVE_FOREIGN_CONTENT");
+      }
     }
   }
   report.checks.push("all outgoing messages, including additional context, exclude the other workspace's unique fixture text");
-  const outbound = JSON.stringify(harness.memoryRequests.map((request) => request.body));
+  // Additional content describes QA messages, not the separate archive attachment.
+  const outbound = JSON.stringify(harness.memoryRequests.map((request) => request.body.messages));
   report.additionalContent = { syntheticSourcePathIncluded: outbound.includes(harness.root),
     reasoningFixtureIncluded: outbound.includes(reasoningCanary), commentaryFixtureIncluded: outbound.includes(commentaryCanary),
     toolFixtureIncluded: outbound.includes(toolCanary) };
@@ -240,7 +246,18 @@ async function turn({ prompt, answer, sessionId, cwd = harness.workspace, expect
   const hash = (text) => createHash("sha256").update(text).digest("hex").slice(0, 16);
   check(body.content_type === "auto" && body.mode === "default",
     "NATIVE_WRITEBACK_ROUTE_MISMATCH");
-  check(body.metadata.idempotency_key === `automatic:codex:${hash(body.user_id)}:${nativeSession}:${hash(body.messages[0].content)}:${hash(body.messages[1].content)}:auto`,
+  const context = body.coding_context;
+  check(context?.schema_version === 1 && context.redaction_version === 1
+    && context.client === "codex" && context.session_id === nativeSession, "NATIVE_CODING_CONTEXT_IDENTITY_MISMATCH");
+  check(typeof context.batch_id === "string" && /^[0-9a-f]{64}$/.test(context.batch_id), "NATIVE_CODING_CONTEXT_BATCH_ID_INVALID");
+  check(Array.isArray(context.turns) && context.turns.length === 1
+    && typeof context.turns[0]?.turn_id === "string" && context.turns[0].turn_id.length > 0, "NATIVE_CODING_CONTEXT_TURNS_INVALID");
+  check(Array.isArray(context.items) && context.items.length === context.turns[0].item_count && context.items.length >= 2,
+    "NATIVE_CODING_CONTEXT_ITEMS_INVALID");
+  check(context.items.some((item) => item?.type === "message" && item.role === "user")
+    && context.items.some((item) => item?.type === "message" && item.role === "assistant" && item.phase === "final_answer"),
+    "NATIVE_CODING_CONTEXT_MESSAGES_MISSING");
+  check(body.metadata.idempotency_key === `automatic:codex:${hash(body.user_id)}:${nativeSession}:${hash(body.messages[0].content)}:${hash(body.messages[1].content)}:auto:turn:${hash(body.coding_context.turns[0].turn_id)}`,
     "NATIVE_WRITEBACK_IDEMPOTENCY_MISMATCH");
   expectedTurns.push({ sessionId: nativeSession, prompt, expectedPrompt, answer, cwd, body, kind });
   return nativeSession;
@@ -250,6 +267,7 @@ function verifyExplicitRequest(request, { operation, value, reason, sessionId })
   check(request.method === "POST" && request.path === `/v1/memories/${operation}`
     && request.authorization === `Token ${fixtureKey}`, "EXPLICIT_MEMORY_TRANSPORT_MISMATCH");
   const body = request.body;
+  check(!Object.hasOwn(body, "coding_context"), "EXPLICIT_MEMORY_CODING_CONTEXT_PRESENT");
   check(body.user_id === `${fixtureUser}@${basename(harness.workspace)}`, "EXPLICIT_MEMORY_SCOPE_MISMATCH");
   if (operation === "search") {
     check(body.query === value && !Object.hasOwn(body, "session_id") && !Object.hasOwn(body, "metadata"), "EXPLICIT_SEARCH_PAYLOAD_MISMATCH");
@@ -286,6 +304,7 @@ async function verifyNativeRollouts() {
       check(context.payload.model === fixtureModel && workspaces.includes(await realpath(context.payload.cwd)), "NATIVE_ROLLOUT_CONTEXT_MISMATCH");
     }
     for (const [index, turn] of expected.entries()) {
+      check(turn.body.coding_context.turns[0].turn_id === starts[index].payload.turn_id, "NATIVE_CODING_CONTEXT_TURN_MISMATCH");
       const selected = selectNativeTurnContent(records, { sessionId: turn.sessionId, turnId: starts[index].payload.turn_id });
       if (turn.kind === "ordinary") assertCompleteText(selected.user.content, turn.prompt, "NATIVE_SUBMITTED_PROMPT_INCOMPLETE");
       assertCompleteText(selected.assistant.content, turn.answer, "NATIVE_FIXTURE_ANSWER_INCOMPLETE");
