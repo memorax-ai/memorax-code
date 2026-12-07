@@ -18,6 +18,9 @@ const backendRootFacades = [
   "user-profile.ts",
 ];
 const clientModules = await sourceModules(join(backendSrc, "clients"));
+const clientLifecycleModules = clientModules
+  .filter((module) => module.endsWith("/lifecycle.ts"))
+  .map(stripTypeScriptExtension);
 const nativeReaders = [
   "clients/codex/rollout-turn.ts",
   "clients/codex/session-turn-index.ts",
@@ -70,9 +73,19 @@ const rules = [
     ],
   },
   {
-    name: "repository memory identity stays independent from child processes and synchronous filesystem I/O",
+    name: "repository memory identity stays independent from child processes, synchronous filesystem I/O, and higher-level domain workflows",
     importers: ["repository/scope.ts"],
-    forbidden: ["node:child_process", "node:fs"],
+    forbidden: [
+      "node:child_process",
+      "node:fs",
+      "memory/",
+      "clients/",
+      "app/",
+      "lifecycle/",
+      "transport/",
+      "provider/",
+      "trace/",
+    ],
   },
   {
     name: "search guidance uses materialized context without native parsing or retained trace authority",
@@ -92,7 +105,7 @@ const rules = [
       "memory/writeback-buffer.ts",
       "memory/writeback-chunk.ts",
     ],
-    forbidden: ["clients/codex/plugin-install"],
+    forbidden: ["lifecycle/", "clients/codex/plugin-install", ...clientLifecycleModules],
   },
   {
     name: "memory service stays independent from HTTP and Backend composition",
@@ -166,9 +179,19 @@ const rules = [
     forbidden: ["node:http", "server-", "entrypoints/", "transport/http/", "app/state", "clients/"],
   },
   {
-    name: "HTTP server stays independent from install watchdog and client plugin lifecycle",
-    importers: ["app/backend-server.ts"],
-    forbidden: ["lifecycle/install-watchdog", "clients/codex/plugin-install", "lifecycle/client-plugin-removal"],
+    name: "HTTP server composition stays independent from install watchdog and client plugin lifecycle",
+    importers: await sourceModules(join(backendSrc, "app")),
+    forbidden: ["lifecycle/", "clients/codex/plugin-install", ...clientLifecycleModules],
+  },
+  {
+    name: "HTTP transport stays independent from outbound providers, native clients, and lifecycle",
+    importers: await sourceModules(join(backendSrc, "transport", "http")),
+    forbidden: ["provider/", "lifecycle/", "clients/", "entrypoints/"],
+  },
+  {
+    name: "local Repo Memory CLI stays independent from Backend HTTP, lifecycle, and remote providers",
+    importers: await sourceModules(join(backendSrc, "repo-memory")),
+    forbidden: ["app/", "clients/", "entrypoints/", "lifecycle/", "memory/", "provider/", "trace/", "transport/"],
   },
   {
     name: "server CLI uses the app server instead of the compatibility entrypoint",

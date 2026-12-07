@@ -1250,6 +1250,8 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       matrix: ${{ steps.resolve.outputs.matrix }}
+      non-macos-matrix: ${{ steps.resolve.outputs.non-macos-matrix }}
+      macos-matrix: ${{ steps.resolve.outputs.macos-matrix }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -1273,7 +1275,65 @@ jobs:
     timeout-minutes: 30
     strategy:
       fail-fast: false
-      matrix: ${{ fromJSON(needs.release-latest-resolve.outputs.matrix) }}
+      matrix: ${{ fromJSON(needs.release-latest-resolve.outputs.non-macos-matrix) }}
+    env:
+      ACCEPTANCE_LAYER: L3
+      ACCEPTANCE_OS: ${{ matrix.os }}
+      ACCEPTANCE_CHANNEL: latest
+      CANDIDATE_SHA: ${{ github.sha }}
+      PACKAGE_SHA256: ${{ needs.package.outputs.package-sha256 }}
+      PACKAGE_ARTIFACT_NAME: ${{ needs.package.outputs.package-artifact-name }}
+      PLUGIN_SOURCE: main
+      CLIENT_INTEGRITY: ${{ matrix.integrity }}
+      CLIENT_SHASUM: ${{ matrix.shasum }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.nodeVersion }}
+          package-manager-cache: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: ${{ needs.package.outputs.package-artifact-name }}
+          path: dist/npm/tarballs
+      - name: Run the real native probe
+        shell: bash
+        env:
+          TARGET: ${{ matrix.client }}
+          CLIENT_VERSION: ${{ matrix.version }}
+          REPO_MEMORY: ${{ matrix.repoMemoryIncluded }}
+          MEMORAX_CI_EVIDENCE_DIR: ${{ runner.temp }}/native-evidence/suites
+        run: |
+          args=()
+          if [[ "$REPO_MEMORY" == true ]]; then args+=(--include-repo-memory); fi
+          node scripts/ci/shared/native-install-runner.mjs "$TARGET" dist/npm/tarballs "$CLIENT_VERSION" --profile probe "${args[@]}" --report "$RUNNER_TEMP/acceptance.json"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: release-latest-${{ matrix.client }}-${{ matrix.os }}-attempt${{ github.run_attempt }}
+          path: ${{ runner.temp }}/acceptance.json
+          if-no-files-found: warn
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: native-evidence-release-${{ matrix.client }}-${{ matrix.os }}-attempt${{ github.run_attempt }}
+          path: ${{ runner.temp }}/native-evidence
+          if-no-files-found: warn
+          retention-days: 14
+
+  release-latest-observation-macos:
+    name: Latest observation ${{ matrix.client }} ${{ matrix.version }} (${{ matrix.os }}, Node ${{ matrix.nodeVersion }}, ${{ matrix.profile }})
+    needs: [release-latest-resolve, package, l2-macos]
+    if: always() && !cancelled() && needs.release-latest-resolve.result == 'success' && needs.package.outputs.artifact-ready == 'true' && inputs.mode == 'release-acceptance'
+    continue-on-error: true
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix: ${{ fromJSON(needs.release-latest-resolve.outputs.macos-matrix) }}
     env:
       ACCEPTANCE_LAYER: L3
       ACCEPTANCE_OS: ${{ matrix.os }}
@@ -1415,7 +1475,7 @@ jobs:
 
   release-result:
     name: Release acceptance result
-    needs: [release-upgrade-result, candidate, basic-checks, package, ci-contracts, platform-result, l2-macos-result, active-transition-result, workbuddy-releases, codex, opencode, claude, codebuddy, cursor-app-result, workbuddy-result, release-latest-resolve, release-latest-observation]
+    needs: [release-upgrade-result, candidate, basic-checks, package, ci-contracts, platform-result, l2-macos-result, active-transition-result, workbuddy-releases, codex, opencode, claude, codebuddy, cursor-app-result, workbuddy-result, release-latest-resolve, release-latest-observation, release-latest-observation-macos]
     if: always() && github.event_name == 'workflow_dispatch' && inputs.mode == 'release-acceptance'
     runs-on: ubuntu-24.04
     timeout-minutes: 10

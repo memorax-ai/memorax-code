@@ -1,14 +1,15 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { createServer as createHttpServer } from "node:http";
 import { tmpdir } from "node:os";
 import { connect } from "node:net";
 import { join } from "node:path";
 import test from "node:test";
 import { runInNewContext } from "node:vm";
 import { previousRelease, parseUpgradeArgs, prepareUpgrade, runReleaseUpgrade } from "./release-upgrade-check.mjs";
-import { cleanupTransition } from "./installed-transition-support.mjs";
+import { cleanupTransition, verifyTransitionReplacement } from "./installed-transition-support.mjs";
 import { candidateRegistry } from "./candidate-registry.mjs";
 import { alive, assertPortFree, createContext, OS, requireCheck, terminate } from "./isolated-process-support.mjs";
 const candidate = { schemaVersion: 1, candidateSha: "a".repeat(40), package: { name: "@memorax/memorax-code", version: "0.1.25" },
@@ -146,4 +147,41 @@ test("upgrade arguments keep platform/client scopes distinct and reject unknown 
   for (const suffix of [["--scope", "client"], ["--scope", "platform", "--client", "codex"], ["--scope", "other"], ["--unknown", "true"]]) {
     assert.throws(() => parseUpgradeArgs([...base, ...suffix]), /UPGRADE_ARGUMENTS_INVALID/);
   }
+});
+
+test("Codex cross-version replacement verifies upgraded durable Hook runtime while keeping the trusted plugin shell", async (t) => {
+  const context = await fixture(t);
+  const packages = new URL("../../../packages/ts/", import.meta.url);
+  for (const name of ["adapter-common", "codex-adapter", "claude-adapter"]) {
+    for (const dir of name === "adapter-common" ? ["src"] : ["src", "runtime-hooks"]) {
+      await cp(new URL(`memorax-code-${name}/${dir}`, packages), join(context.packageRoot, `lib/memorax-code-${name}/${dir}`), { recursive: true });
+    }
+  }
+  await writeFile(join(context.packageRoot, "package.json"), JSON.stringify({ name: "@memorax/memorax-code", version: "0.1.25" }));
+  const skillsRoot = join(context.env.CODEX_HOME, "plugins/cache/memorax-code/memorax-code-codex-adapter/0.1.24/skills");
+  await mkdir(join(skillsRoot, "../.codex-plugin"), { recursive: true });
+  await writeFile(join(skillsRoot, "../.codex-plugin/plugin.json"), JSON.stringify({ name: "memorax-code-codex-adapter", version: "0.1.24" }));
+  await mkdir(join(context.env.MEMORAX_CODE_HOME, "runtime/backend"), { recursive: true });
+  const server = createHttpServer((_request, response) => response.writeHead(200, { "content-type": "application/json" })
+    .end(JSON.stringify({ ok: true, service: "memorax-code-backend", instanceId: "after-id" })));
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => new Promise((done) => { server.closeAllConnections(); server.close(done); }));
+  context.port = server.address().port;
+  const before = { pid: process.pid, instanceId: "before-id", url: `http://127.0.0.1:${context.port}`, startedAt: "2026-01-01T00:00:00.000Z" };
+  const after = { pid: process.pid, instanceId: "after-id", url: `http://127.0.0.1:${context.port}`, startedAt: "2026-01-01T00:01:00.000Z" };
+  await writeFile(context.statePath(), JSON.stringify(after));
+  const saved = { config: Buffer.from("[clients]\ncodex = true\n"), memory: Buffer.from("retained\n"), memoryPath: join(context.env.MEMORAX_CODE_HOME, "memory.md") };
+  await writeFile(join(context.env.MEMORAX_CODE_HOME, "config.toml"), saved.config);
+  await writeFile(saved.memoryPath, saved.memory);
+  context.product = async () => ({ stdout: JSON.stringify({ ok: true, backend: { ok: true }, codexAdapter: { ok: true, enabled: true, codexSkills: { rootPath: skillsRoot } } }) });
+
+  const { prepareClientHookRuntimeGeneration } = await import(new URL("../../../packages/ts/memorax-code-adapter-common/src/hooks/hook-runtime-generation.mjs", import.meta.url));
+  await writeFile(join(context.packageRoot, "package.json"), JSON.stringify({ name: "@memorax/memorax-code", version: "0.1.24" }));
+  prepareClientHookRuntimeGeneration({ packageRoot: context.packageRoot, memoraxCodeHome: context.env.MEMORAX_CODE_HOME });
+  await writeFile(join(context.packageRoot, "package.json"), JSON.stringify({ name: "@memorax/memorax-code", version: "0.1.25" }));
+  await assert.rejects(verifyTransitionReplacement(context, { client: "codex", expectedVersion: "0.1.25" }, before, saved));
+
+  prepareClientHookRuntimeGeneration({ packageRoot: context.packageRoot, memoraxCodeHome: context.env.MEMORAX_CODE_HOME });
+  await verifyTransitionReplacement(context, { client: "codex", expectedVersion: "0.1.25" }, before, saved);
 });
