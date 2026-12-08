@@ -36,12 +36,13 @@ export function resolveWorkBuddyCommand({
     nonEmpty(env["ProgramFiles(x86)"]),
   )),
   pathExists = isExecutableCommand,
+  listDirectory,
 } = {}) {
   const override = nonEmpty(env.MEMORAX_CODE_WORKBUDDY_COMMAND)
     ?? nonEmpty(env.WORKBUDDY_CODEBUDDY_PATH);
   if (override) return { command: override, source: "configured" };
 
-  const command = findBundledWorkBuddyCommand({ env, homeDir, platform, pathExists, applicationRoots, windowsRoots });
+  const command = findBundledWorkBuddyCommand({ env, homeDir, platform, pathExists, listDirectory, applicationRoots, windowsRoots });
   return command ? { command, source: "app-bundled" } : { command: "codebuddy", source: "unavailable" };
 }
 

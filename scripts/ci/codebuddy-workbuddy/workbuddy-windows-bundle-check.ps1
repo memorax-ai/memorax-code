@@ -5,7 +5,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
-$command = 'WorkBuddy/resources/app.asar.unpacked/cli/bin/codebuddy'
+$legacyCli = 'resources/app.asar.unpacked/cli'
 $owned = $false
 $verified = $false
 $failure = $null
@@ -27,6 +27,9 @@ try {
   if ($LASTEXITCODE -ne 0) { throw $stage }
   $release = $releaseJson | ConvertFrom-Json
   $desktopVersion = $release.desktopVersion
+  $productVersion = $release.productVersion
+  if ($productVersion -cnotmatch '^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$') { throw $stage }
+  $versionedCli = "versions/$productVersion/resources/app.asar.unpacked/cli"
   $sha256 = $release.sha256
   $url = $release.url
   $installer = Join-Path $Destination 'WorkBuddy.exe'
@@ -67,14 +70,18 @@ try {
   if ($LASTEXITCODE -ne 0) { throw $stage }
   $payload = Join-Path $unpacked '$PLUGINSDIR/app-64.7z'
   if (-not (Test-Path -LiteralPath $payload -PathType Leaf)) { throw $stage }
-  & $sevenZip x -y -bd "-o$bundle" $payload 'resources/app.asar.unpacked/cli/*' *> $null
+  & $sevenZip x -y -bd "-o$bundle" $payload "$legacyCli/*" "$versionedCli/*" *> $null
   if ($LASTEXITCODE -ne 0) { throw $stage }
 
   $stage = 'WORKBUDDY_BUNDLE_LAYOUT_INVALID'
   if (@(Get-ChildItem -LiteralPath $bundle -Recurse -Force |
     Where-Object { $_.Attributes -band [IO.FileAttributes]::ReparsePoint }).Count -ne 0) { throw $stage }
-  if (-not (Test-Path -LiteralPath (Join-Path $Destination $command) -PathType Leaf)) { throw $stage }
-  $metadataPath = Join-Path $bundle 'resources/app.asar.unpacked/cli/package.json'
+  $legacyExists = Test-Path -LiteralPath (Join-Path $bundle "$legacyCli/bin/codebuddy") -PathType Leaf
+  $versionedExists = Test-Path -LiteralPath (Join-Path $bundle "$versionedCli/bin/codebuddy") -PathType Leaf
+  if (-not ($legacyExists -xor $versionedExists)) { throw $stage }
+  $cliPrefix = if ($versionedExists) { $versionedCli } else { $legacyCli }
+  $command = "WorkBuddy/$cliPrefix/bin/codebuddy"
+  $metadataPath = Join-Path $bundle "$cliPrefix/package.json"
   $expectedRuntime = if ($null -eq $release.runtimeVersion) { 'discover' } else { $release.runtimeVersion }
   $metadataJson = & node (Join-Path $PSScriptRoot 'workbuddy-runtime-metadata.mjs') $metadataPath $expectedRuntime 2>$null
   $metadataExit = $LASTEXITCODE

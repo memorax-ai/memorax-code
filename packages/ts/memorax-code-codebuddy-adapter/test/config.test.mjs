@@ -145,6 +145,14 @@ test("finds WorkBuddy's bare Windows CLI for Repo Memory jobs", () => {
     platform: "win32",
     pathExists: (candidate) => candidate === command,
   }), command);
+  const versioned = "C:\\Users\\tester\\AppData\\Local\\Programs\\WorkBuddy\\versions\\5.12.3\\resources\\app.asar.unpacked\\cli\\bin\\codebuddy";
+  assert.equal(resolveHookCodeBuddyCommand({
+    client: "workbuddy",
+    env: { LOCALAPPDATA: "C:\\Users\\tester\\AppData\\Local" },
+    platform: "win32",
+    listDirectory: (dir) => (dir === "C:\\Users\\tester\\AppData\\Local\\Programs\\WorkBuddy\\versions" ? ["5.12.3"] : []),
+    pathExists: (candidate) => candidate === versioned || candidate === command,
+  }), versioned);
 });
 
 test("derives the install cache version from the CodeBuddy plugin manifest", async () => {

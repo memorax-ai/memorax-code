@@ -136,3 +136,35 @@ test("WorkBuddy preserves Windows root and extension order for npm and Hook disc
   assert.throws(() => common.resolveHookCodeBuddyCommand({ ...options, client: "workbuddy" }), /unavailable/);
   assert.deepEqual(seen, candidates([...roots, ...roots.slice(-2)]));
 });
+
+test("WorkBuddy resolver discovers Windows versioned layouts in descending numeric order before legacy resources", () => {
+  const root = "C:\\Users\\tester\\AppData\\Local\\Programs\\WorkBuddy";
+  const versionsDir = `${root}\\versions`;
+  const v51210 = `${versionsDir}\\5.12.10\\resources\\app.asar.unpacked\\cli\\bin\\codebuddy`;
+  const v5123 = `${versionsDir}\\5.12.3\\resources\\app.asar.unpacked\\cli\\bin\\codebuddy`;
+  const legacy = `${root}\\resources\\app.asar.unpacked\\cli\\bin\\codebuddy`;
+  const listDirectory = (dir) => (dir === versionsDir ? ["5.9.0", "5.12.3", "5.12.10", "latest", "..", "05.13.0"] : []);
+
+  assert.deepEqual(resolveWorkBuddyCommand({
+    env: { PATH: "" },
+    platform: "win32",
+    windowsRoots: [root],
+    listDirectory,
+    pathExists: (candidate) => candidate === v5123 || candidate === legacy || candidate === v51210,
+  }), { command: v51210, source: "app-bundled" });
+
+  assert.deepEqual(resolveWorkBuddyCommand({
+    env: { PATH: "" },
+    platform: "win32",
+    windowsRoots: [root],
+    listDirectory,
+    pathExists: (candidate) => candidate === v5123 || candidate === legacy,
+  }), { command: v5123, source: "app-bundled" });
+
+  assert.equal(common.isWorkBuddyBundledCommand(v5123), true);
+  assert.equal(common.isWorkBuddyBundledCommand(`${v5123}.exe`), true);
+  assert.equal(common.isWorkBuddyBundledCommand(legacy), true);
+  assert.equal(common.isWorkBuddyBundledCommand(`${versionsDir}\\latest\\resources\\app.asar.unpacked\\cli\\bin\\codebuddy`), false);
+  assert.equal(common.isWorkBuddyBundledCommand(`${versionsDir}\\..\\resources\\app.asar.unpacked\\cli\\bin\\codebuddy`), false);
+  assert.equal(common.isWorkBuddyBundledCommand(`${versionsDir}\\05.12.3\\resources\\app.asar.unpacked\\cli\\bin\\codebuddy`), false);
+});

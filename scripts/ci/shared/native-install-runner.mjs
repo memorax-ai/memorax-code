@@ -1,7 +1,7 @@
 // A profile-aware installer; real client behavior stays in the existing suites.
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, readdir, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, realpath, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve, posix, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -74,7 +74,7 @@ async function install(client, options) {
   const digest = createHash("sha256").update(await readFile(tarball)).digest("hex");
   if (process.env.PACKAGE_SHA256) requireCheck(digest === process.env.PACKAGE_SHA256, "NATIVE_PACKAGE_IDENTITY_MISMATCH");
   const reportEnv = { ...process.env, PACKAGE_SHA256: digest };
-  const root = await mkdtemp(join(tmpdir(), "memorax-native-profile-"));
+  const root = await realpath(await mkdtemp(join(tmpdir(), "memorax-native-profile-")));
   const context = await createContext(root, { asciiPaths: true }), receipts = join(root, "receipts"), started = Date.now();
   try { if (process.env.MEMORAX_CI_EVIDENCE_DIR) await mkdir(process.env.MEMORAX_CI_EVIDENCE_DIR, { recursive: true, mode: 0o700 }); }
   catch { /* Evidence persistence never replaces the native result. */ }

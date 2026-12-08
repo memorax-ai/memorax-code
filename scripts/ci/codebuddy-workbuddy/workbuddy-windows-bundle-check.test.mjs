@@ -6,6 +6,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import test from "node:test";
+import { isWorkBuddyBundledCommand } from "../../../packages/ts/memorax-code-adapter-common/src/clients/codebuddy-command.mjs";
 
 const execute = promisify(execFile);
 const script = join(dirname(fileURLToPath(import.meta.url)), "workbuddy-windows-bundle-check.ps1");
@@ -28,7 +29,10 @@ test("Windows acquisition resolves a validated release before downloading and fa
   assert.match(source, /ContainsKey\('ReleaseFile'\).*\$releaseArgs \+= \$ReleaseFile/);
   assert.match(source, /\$releaseJson = & node @releaseArgs 2>\$null\s+if \(\$LASTEXITCODE -ne 0\) \{ throw \$stage \}/);
   assert.ok(source.indexOf("$releaseJson | ConvertFrom-Json") < source.indexOf("& curl.exe"));
-  assert.ok(source.includes(`$command = '${command}'`));
+  assert.match(source, /\$legacyCli = 'resources\/app\.asar\.unpacked\/cli'/);
+  assert.match(source, /\$versionedCli = "versions\/\$productVersion\/resources\/app\.asar\.unpacked\/cli"/);
+  assert.match(source, /\$legacyExists -xor \$versionedExists/);
+  assert.match(source, /\$command = "WorkBuddy\/\$cliPrefix\/bin\/codebuddy"/);
   assert.match(source, /-not \$IsWindows.*OSArchitecture -ne 'X64'/);
   assert.match(source, /\$signature\.Status -ne 'Valid'/);
   assert.match(source, /-cne 'Tencent Technology \(Shenzhen\) Company Limited'/);
@@ -39,8 +43,16 @@ test("Windows acquisition resolves a validated release before downloading and fa
   assert.match(source, /\$expectedRuntime = if \(\$null -eq \$release\.runtimeVersion\)/);
   assert.match(source, /\$metadataExit -ne 0 -or \$metadata\.ok -ne \$true/);
   assert.match(source, /'\$PLUGINSDIR\/app-64\.7z'/);
-  assert.match(source, /'resources\/app\.asar\.unpacked\/cli\/\*'/);
+  assert.match(source, /"\$legacyCli\/\*" "\$versionedCli\/\*"/);
   assert.doesNotMatch(source, /Start-Process|&\s+\$installer|Invoke-Expression|\bwinget\b|\bchoco\b/);
+});
+
+test("WorkBuddy bundled command validator accepts both flat and versioned Windows bundle layouts", () => {
+  assert.equal(isWorkBuddyBundledCommand("D:\\a\\_temp\\workbuddy-bundle\\WorkBuddy\\resources\\app.asar.unpacked\\cli\\bin\\codebuddy"), true);
+  assert.equal(isWorkBuddyBundledCommand("D:\\a\\_temp\\workbuddy-bundle\\WorkBuddy\\versions\\5.12.3\\resources\\app.asar.unpacked\\cli\\bin\\codebuddy"), true);
+  assert.equal(isWorkBuddyBundledCommand("D:\\a\\_temp\\workbuddy-bundle\\WorkBuddy\\versions\\5.12.3\\resources\\app.asar.unpacked\\cli\\bin\\codebuddy.exe"), true);
+  assert.equal(isWorkBuddyBundledCommand("D:\\a\\_temp\\workbuddy-bundle\\WorkBuddy\\versions\\..\\resources\\app.asar.unpacked\\cli\\bin\\codebuddy"), false);
+  assert.equal(isWorkBuddyBundledCommand("D:\\a\\_temp\\workbuddy-bundle\\WorkBuddy\\versions\\latest\\resources\\app.asar.unpacked\\cli\\bin\\codebuddy"), false);
 });
 
 test("Windows acquisition's default release selector retains the fixed baseline", async () => {
@@ -69,10 +81,33 @@ test("Windows acquisition verifies the publisher and extracts the actual complet
       "--output", join(destination, "WorkBuddy.exe"), url]);
     assert.equal(observed[2].algorithm, "SHA256");
     assert.equal(observed[5].args.at(-1), "$PLUGINSDIR/app-64.7z");
-    assert.equal(observed[6].args.at(-1), "resources/app.asar.unpacked/cli/*");
+    assert.deepEqual(observed[6].args.slice(-2), [
+      "resources/app.asar.unpacked/cli/*",
+      `versions/${baseline.productVersion}/resources/app.asar.unpacked/cli/*`,
+    ]);
     assert.deepEqual(await readdir(destination), ["WorkBuddy"]);
     assert.equal(await readFile(join(destination, command), "utf8"), "Synthetic bundled CLI; never executed.");
   });
+});
+
+test("Windows acquisition extracts the versioned WorkBuddy 5.12.3+ bundle layout and reports its versioned command", windowsOnly, async () => {
+  const versionedRelease = { ...latest, desktopVersion: "5.12.3.45538627", productVersion: "5.12.3",
+    url: "https://download.codebuddy.cn/workbuddy/saas/win32-x64-user/WorkBuddy-win32-x64-user-5.12.3.45538627-ecf7b820.exe" };
+  const versionedCommand = "WorkBuddy/versions/5.12.3/resources/app.asar.unpacked/cli/bin/codebuddy";
+  await fixture(async ({ run, calls, destination }) => {
+    const result = await run();
+    assert.equal(result.code, 0, result.stderr);
+    assert.equal(result.stderr, "");
+    assert.deepEqual(JSON.parse(result.stdout), { desktopVersion: versionedRelease.desktopVersion,
+      runtimeVersion: "2.150.1", arch: "x64", sha256: versionedRelease.sha256, command: versionedCommand });
+    assert.equal(isWorkBuddyBundledCommand(join(destination, versionedCommand)), true);
+    const observed = await calls();
+    assert.deepEqual(observed[6].args.slice(-2), [
+      "resources/app.asar.unpacked/cli/*",
+      "versions/5.12.3/resources/app.asar.unpacked/cli/*",
+    ]);
+    assert.equal(await readFile(join(destination, versionedCommand), "utf8"), "Synthetic bundled CLI; never executed.");
+  }, "versioned-current", versionedRelease);
 });
 
 for (const [release, scenario] of [baseline, latest].flatMap((release) => ["success", "current"].map((scenario) => [release, scenario]))) {
@@ -179,6 +214,8 @@ for (const [scenario, expected, tools] of [
   ["partial-current", "RUNTIME_VERSION_MISMATCH", ["curl", "hash", "signature", "desktop", "7zip", "7zip", "metadata"]],
   ["metadata-exit", "LAYOUT_INVALID", ["curl", "hash", "signature", "desktop", "7zip", "7zip", "metadata"]],
   ["junction", "LAYOUT_INVALID", ["curl", "hash", "signature", "desktop", "7zip", "7zip"]],
+  ["both-layouts", "LAYOUT_INVALID", ["curl", "hash", "signature", "desktop", "7zip", "7zip"]],
+  ["versioned-junction", "LAYOUT_INVALID", ["curl", "hash", "signature", "desktop", "7zip", "7zip"]],
 ]) {
   test(`Windows acquisition stops, redacts and cleans only owned files after ${scenario} failure`, windowsOnly, async () => {
     await fixture(async ({ run, calls, destination, outside }) => {
@@ -305,38 +342,46 @@ function Invoke-Fixture7Zip {
     return
   }
   if ($env:FIXTURE_SCENARIO -eq 'inner') { $global:LASTEXITCODE = 2; return }
-  $cli = Join-Path $output 'resources/app.asar.unpacked/cli'
-  New-Item -ItemType Directory -Force $cli | Out-Null
-  if ($env:FIXTURE_SCENARIO -eq 'junction') {
-    New-Item -ItemType Junction -Path (Join-Path $cli 'bin') -Target $env:FIXTURE_OUTSIDE | Out-Null
-  } else {
-    New-Item -ItemType Directory (Join-Path $cli 'bin') | Out-Null
-    if ($env:FIXTURE_SCENARIO -eq 'directory-entry') {
-      New-Item -ItemType Directory (Join-Path $cli 'bin/codebuddy') | Out-Null
-    } else { [IO.File]::WriteAllText((Join-Path $cli 'bin/codebuddy'), 'Synthetic bundled CLI; never executed.') }
+  $targets = switch ($env:FIXTURE_SCENARIO) {
+    'versioned-current' { @("versions/$($env:FIXTURE_PRODUCT_VERSION)/resources/app.asar.unpacked/cli") }
+    'versioned-junction' { @("versions/$($env:FIXTURE_PRODUCT_VERSION)/resources/app.asar.unpacked/cli") }
+    'both-layouts' { @('resources/app.asar.unpacked/cli', "versions/$($env:FIXTURE_PRODUCT_VERSION)/resources/app.asar.unpacked/cli") }
+    default { @('resources/app.asar.unpacked/cli') }
   }
-  $version = switch ($env:FIXTURE_SCENARIO) {
-    'runtime' { '0.0.0' }
-    'runtime-prerelease' { '2.150.1-beta.1' }
-    'runtime-number' { 21501 }
-    'runtime-missing' { $null }
-    'runtime-leading-zero' { '02.150.1' }
-    'runtime-newline' { "2.150.1\n" }
-    default { $env:FIXTURE_RUNTIME_VERSION }
+  foreach ($relativeCli in $targets) {
+    $cli = Join-Path $output $relativeCli
+    New-Item -ItemType Directory -Force $cli | Out-Null
+    if ($env:FIXTURE_SCENARIO -in @('junction', 'versioned-junction')) {
+      New-Item -ItemType Junction -Path (Join-Path $cli 'bin') -Target $env:FIXTURE_OUTSIDE | Out-Null
+    } else {
+      New-Item -ItemType Directory (Join-Path $cli 'bin') | Out-Null
+      if ($env:FIXTURE_SCENARIO -eq 'directory-entry') {
+        New-Item -ItemType Directory (Join-Path $cli 'bin/codebuddy') | Out-Null
+      } else { [IO.File]::WriteAllText((Join-Path $cli 'bin/codebuddy'), 'Synthetic bundled CLI; never executed.') }
+    }
+    $version = switch ($env:FIXTURE_SCENARIO) {
+      'runtime' { '0.0.0' }
+      'runtime-prerelease' { '2.150.1-beta.1' }
+      'runtime-number' { 21501 }
+      'runtime-missing' { $null }
+      'runtime-leading-zero' { '02.150.1' }
+      'runtime-newline' { "2.150.1\n" }
+      default { $env:FIXTURE_RUNTIME_VERSION }
+    }
+    $name = if ($env:FIXTURE_SCENARIO -eq 'package-name') { '@unrelated/cli' } else { '@tencent-ai/codebuddy-code' }
+    $bin = if ($env:FIXTURE_SCENARIO -eq 'bin') { './bin/unrelated' } else { './bin/codebuddy' }
+    $package = @{ publishConfig = @{ customPackage = @{ name = $name; version = $version } }; bin = @{ codebuddy = $bin } }
+    if ($env:FIXTURE_SCENARIO -in @('current', 'versioned-current')) {
+      $package.publishConfig = @{ name = $name }; $package.version = $version
+    }
+    if ($env:FIXTURE_SCENARIO -in @('conflicting-metadata', 'partial-current')) {
+      $package.publishConfig.name = $name
+      if ($env:FIXTURE_SCENARIO -eq 'conflicting-metadata') { $package.version = '2.165.0' }
+    }
+    if ($env:FIXTURE_SCENARIO -eq 'package-name-array') { $package.publishConfig.customPackage.name = @($name) }
+    if ($env:FIXTURE_SCENARIO -eq 'bin-array') { $package.bin.codebuddy = @($bin) }
+    $package | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $cli 'package.json')
   }
-  $name = if ($env:FIXTURE_SCENARIO -eq 'package-name') { '@unrelated/cli' } else { '@tencent-ai/codebuddy-code' }
-  $bin = if ($env:FIXTURE_SCENARIO -eq 'bin') { './bin/unrelated' } else { './bin/codebuddy' }
-  $package = @{ publishConfig = @{ customPackage = @{ name = $name; version = $version } }; bin = @{ codebuddy = $bin } }
-  if ($env:FIXTURE_SCENARIO -eq 'current') {
-    $package.publishConfig = @{ name = $name }; $package.version = $version
-  }
-  if ($env:FIXTURE_SCENARIO -in @('conflicting-metadata', 'partial-current')) {
-    $package.publishConfig.name = $name
-    if ($env:FIXTURE_SCENARIO -eq 'conflicting-metadata') { $package.version = '2.165.0' }
-  }
-  if ($env:FIXTURE_SCENARIO -eq 'package-name-array') { $package.publishConfig.customPackage.name = @($name) }
-  if ($env:FIXTURE_SCENARIO -eq 'bin-array') { $package.bin.codebuddy = @($bin) }
-  $package | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $cli 'package.json')
 }
 if ($env:FIXTURE_RELEASE_FILE) {
   & $env:FIXTURE_HELPER -Destination $env:FIXTURE_DESTINATION -ReleaseFile $env:FIXTURE_RELEASE_FILE
