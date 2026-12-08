@@ -84,7 +84,7 @@ docs-check:
 	@if command -v typos >/dev/null 2>&1; then typos; fi
 
 npm-package-build: release-version-check
-	scripts/build-npm-packages.sh
+	scripts/npm-package-build.sh
 
 npm-package-check: release-version-check
 	scripts/npm-package-check.sh

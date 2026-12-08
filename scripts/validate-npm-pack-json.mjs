@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { spawnSync } from "node:child_process";
-import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -76,6 +76,13 @@ try {
       || `tar exited with status ${unpacked.status ?? "unknown"}`,
     );
   }
+  async function rejectSymlinks(directory) {
+    for (const entry of await readdir(directory, { withFileTypes: true })) {
+      if (entry.isSymbolicLink()) throw new Error("npm pack tarball contains a symbolic link");
+      if (entry.isDirectory()) await rejectSymlinks(join(directory, entry.name));
+    }
+  }
+  await rejectSymlinks(extracted);
   await assertRequiredNpmPackageFiles(join(extracted, "package"));
   const sourceLicense = await readFile(join(repoRoot, "LICENSE"), "utf8");
   const packedLicense = await readFile(join(extracted, "package", "LICENSE"), "utf8");

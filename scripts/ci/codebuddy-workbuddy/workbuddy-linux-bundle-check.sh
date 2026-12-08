@@ -109,11 +109,19 @@ trap 'rm -f -- "$partial" "$transfer" 2>/dev/null' EXIT
 actual=""
 curl_exit=0
 
-curl --disable --fail --silent --show-error --location \
-  --proto '=https' --proto-redir '=https' --connect-timeout 30 --max-time 600 \
-  --retry 2 --retry-max-time 900 \
-  --write-out '%{http_code}\n%header{content-length}\n%header{content-range}\n%{url_effective}\n%{num_redirects}\n%header{etag}\n%header{last-modified}\n%header{content-encoding}\n' \
-  --output "$partial" "$url" >"$transfer" 2>/dev/null || curl_exit=$?
+for attempt in 0 1 2; do
+  curl_exit=0
+  curl --disable --fail --silent --show-error --location \
+    --proto '=https' --proto-redir '=https' --connect-timeout 30 --max-time 600 \
+    --write-out '%{http_code}\n%header{content-length}\n%header{content-range}\n%{url_effective}\n%{num_redirects}\n%header{etag}\n%header{last-modified}\n%header{content-encoding}\n' \
+    --output "$partial" "$url" >"$transfer" 2>/dev/null || curl_exit=$?
+  [[ "$curl_exit" == 0 ]] && break
+  if [[ "$attempt" -lt 2 ]]; then
+    echo "::warning::WorkBuddy Linux download retry $((attempt + 1))/2." >&2
+    if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then printf -- '- WorkBuddy Linux download retry %s/2.\n' "$((attempt + 1))" >> "$GITHUB_STEP_SUMMARY"; fi
+    sleep "$((attempt + 1))"
+  fi
+done
 [[ "$curl_exit" == 0 ]] || fail WORKBUDDY_BUNDLE_DOWNLOAD_FAILED
 [[ -f "$partial" && ! -L "$partial" ]] || fail WORKBUDDY_BUNDLE_DOWNLOAD_MISSING
 if ! node --input-type=module - "$partial" "$transfer" <<'NODE' 2>/dev/null

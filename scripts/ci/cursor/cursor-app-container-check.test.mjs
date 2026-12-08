@@ -46,7 +46,7 @@ function nativeReport() {
 }
 
 test("every platform requires complete ordered native evidence, not just a PASS label", () => {
-  for (const platform of ["linux", "darwin", "win32"]) {
+  for (const platform of ["linux"]) {
     const input = { ...nativeReport(), platform };
     const project = (value) => projectNativeReport(value, { platform });
     assert.deepEqual(project(input), input);
@@ -247,7 +247,7 @@ test("container arguments retain all isolation controls without host mounts or p
   assert.ok(args.includes(`type=volume,source=${volume},destination=/artifacts`));
   assert.deepEqual(args.slice(args.indexOf(imageId) + 1), ["xvfb-run", "--auto-servernum", "--server-args=-screen 0 1280x800x24",
     "node", "/opt/check/cursor/cursor-app-native-check.mjs", "/opt/candidate/node_modules/@memorax/memorax-code",
-    "/opt/cursor-app/usr/share/cursor/cursor", "3.21.18", "/opt/probe/node_modules/playwright-core", "/artifacts", "24"]);
+    "/opt/cursor-app/usr/share/cursor/cursor", "3.21.18", "/opt/probe/node_modules/playwright-core", "/artifacts", "24", "--profile", "full"]);
   assert.ok(!args.some((value) => /type=bind|docker\.sock|--privileged|--cap-add|--publish|--no-sandbox/.test(value)));
   assert.throws(() => makeContainerArgs({ runId: "other", imageId, seccompPath: "/owned/profile" }), /CURSOR_CONTAINER_IDENTITY/);
   assert.throws(() => makeContainerArgs({ runId, imageId: "other:latest", seccompPath: "/owned/profile" }), /CURSOR_CONTAINER_IDENTITY/);
@@ -257,7 +257,7 @@ test("container arguments retain all isolation controls without host mounts or p
 test("container arguments pass the selected App and Node versions into the native process", () => {
   const options = { runId, imageId, seccompPath: "/owned/profile", expectedVersion: "3.21.19", nodeMajor: "22" };
   const args = makeContainerArgs(options);
-  assert.deepEqual(args.slice(-4), ["3.21.19", "/opt/probe/node_modules/playwright-core", "/artifacts", "22"]);
+  assert.deepEqual(args.slice(-6), ["3.21.19", "/opt/probe/node_modules/playwright-core", "/artifacts", "22", "--profile", "full"]);
   for (const expectedVersion of ["latest", "3.21.19;echo synthetic", "3.21.19\n"]) {
     assert.throws(() => makeContainerArgs({ ...options, expectedVersion }), /CURSOR_CONTAINER_RELEASE/);
   }
@@ -268,9 +268,10 @@ test("container staging preserves Cursor and Codex relative imports without copy
   const root = await mkdtemp(join(tmpdir(), "cursor-app-staging-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   await stageCursorAppChecks(root);
-  assert.deepEqual((await readdir(root)).sort(), ["codex", "cursor"]);
+  assert.deepEqual((await readdir(root)).sort(), ["codex", "cursor", "shared"]);
   assert.deepEqual(await readdir(join(root, "codex")), ["codex-native-content-check.mjs"]);
-  assert.equal((await readdir(join(root, "cursor"))).length, 11);
+  assert.equal((await readdir(join(root, "cursor"))).length, 10);
+  assert.deepEqual(await readdir(join(root, "shared")), ["native-profile.mjs"]);
   const report = await import(pathToFileURL(join(root, "cursor", "cursor-app-report.mjs")));
   assert.equal(typeof report.writeCursorAppProgress, "function");
   const staged = await import(pathToFileURL(join(root, "cursor", "cursor-app-memory-check.mjs")));
@@ -336,7 +337,7 @@ test("report projection rejects a different App or Node runtime than the selecte
 });
 
 test("public reports drop raw data and project failure diagnostics without weakening the gate", () => {
-  for (const platform of ["linux", "darwin", "win32"]) {
+  for (const platform of ["linux"]) {
     const project = (value) => projectNativeReport(value, { platform });
     const input = { ...nativeReport(), platform, privatePath: "private-canary" };
     input.evidence.nativeContent[0].databasePath = "private-canary";
@@ -366,7 +367,6 @@ test("public reports drop raw data and project failure diagnostics without weake
     ] };
     input.candidateStop = { exitCode: 1, timedOut: true, stdout: "private-canary" };
     input.shellResult = { rejectionKind: 2, approvalClicked: true, exitCode: 127, stderr: "private-canary" };
-    input.windowsAppStop = { taskkillExitCode: 128, childExitCode: 0, stderr: "private-canary" };
     const report = project(input);
     assert.equal(report.status, "FAIL");
     assert.equal(report.errorCode, input.errorCode);
@@ -385,18 +385,17 @@ test("public reports drop raw data and project failure diagnostics without weake
     assert.equal(report.backendDiagnostics.records[0].errorCode, "CURSOR_TURN_STATE_UNAVAILABLE");
     assert.equal(report.candidateStop.timedOut, true);
     assert.deepEqual(report.shellResult, { rejectionKind: 2, approvalClicked: true, exitCode: 127 });
-    assert.equal(report.windowsAppStop?.taskkillExitCode, platform === "win32" ? 128 : undefined);
     assert.equal(JSON.stringify(report).includes("private-canary"), false);
     input.status = "PASS";
     assert.throws(() => project(input), /CURSOR_CONTAINER_REPORT/);
     delete input.errorCode;
     input.stage = "complete";
-    for (const key of ["candidateStop", "shellResult", "windowsAppStop", "nativeHooks", "skillHookContext", "backendDiagnostics"]) assert.equal(project(input)[key], undefined);
+    for (const key of ["candidateStop", "shellResult", "nativeHooks", "skillHookContext", "backendDiagnostics"]) assert.equal(project(input)[key], undefined);
   }
 });
 
-test("Repo Memory delegation failures expose only bounded source diagnostics on every platform", () => {
-  for (const platform of ["linux", "darwin", "win32"]) {
+test("Repo Memory delegation failures expose only bounded source diagnostics", () => {
+  for (const platform of ["linux"]) {
     const input = { ...nativeReport(), platform, status: "FAIL", stage: "repo-memory-worker",
       errorCode: "CURSOR_APP_REPO_MEMORY_DELEGATION_INVALID", repoMemoryDelegation: {
         reason: "marker_missing", prompt: "private-canary", ticket: "private-canary", sources: {
@@ -437,8 +436,8 @@ test("Repo Memory delegation failures expose only bounded source diagnostics on 
   }
 });
 
-test("Hook timing and Windows process audits remain bounded and redacted on PASS and FAIL", () => {
-  for (const platform of ["linux", "darwin", "win32"]) {
+test("Hook timing remains bounded and redacted on PASS and FAIL", () => {
+  for (const platform of ["linux"]) {
     for (const status of ["PASS", "FAIL"]) {
       const input = { ...nativeReport(), platform, status };
       input.hookTimings = Array.from({ length: 40 }, () => ({ phase: "turn", appLaunch: 1, runIndex: 0,
@@ -447,30 +446,15 @@ test("Hook timing and Windows process audits remain bounded and redacted on PASS
         nativeLogMs: { firstReload: 1, lastReload: 20, lastRequiredUserConfigLoad: 25, lastBeforeSubmitRequest: 31 },
         observedMs: { sessionStartReady: 28, submit: 30, modelRequest: 40, turnStart: 42 },
         sessionId: "private-canary", startedAt: "private-canary", raw: "private-canary" }));
-      input.windowsProcessAudits = Array.from({ length: 8 }, () => ({ stage: "workspace-switch", attempts: 2,
-        elapsedMs: 30201, timeoutCount: 1, firstFailure: "timeout", finalStatus: "clear",
-        lastQuery: { elapsedMs: 1, timedOut: false, exitCode: 0, signal: "none", stdoutBytes: 2, stderrBytes: 0,
-          stdout: "private-canary", pid: "private-canary" }, command: "private-canary" }));
       const report = projectNativeReport(input, { platform });
       assert.equal(JSON.stringify(report).includes("private-canary"), false);
-      if (["linux", "darwin"].includes(platform)) {
-        assert.equal(report.hookTimings.length, 32);
-        assert.equal(report.hookTimings[0].observedMs.submit, 30);
-        assert.equal(report.hookTimings[0].runIndex, 0);
-      } else assert.equal(report.hookTimings, undefined);
-      if (platform === "win32") {
-        assert.equal(report.windowsProcessAudits.length, 5);
-        assert.equal(report.windowsProcessAudits[0].timeoutCount, 1);
-        assert.equal(report.windowsProcessAudits[0].firstFailure, "timeout");
-        assert.equal(report.windowsProcessAudits[0].finalStatus, "clear");
-      } else assert.equal(report.windowsProcessAudits, undefined);
+      assert.equal(report.hookTimings.length, 32);
+      assert.equal(report.hookTimings[0].observedMs.submit, 30);
+      assert.equal(report.hookTimings[0].runIndex, 0);
     }
   }
-  const windows = { ...nativeReport(), platform: "win32", windowsProcessAudits: [{ stage: "private-canary" }, null] };
-  const report = projectNativeReport(windows, { platform: "win32" });
-  assert.ok(report.windowsProcessAudits.every((item) => item.stage === "other"));
-  assert.equal(JSON.stringify(report).includes("private-canary"), false);
-  for (const platform of ["linux", "darwin"]) {
+  for (const platform of ["win32", "darwin"]) assert.throws(() => projectNativeReport({ ...nativeReport(), platform }, { platform }), { code: "CURSOR_CONTAINER_REPORT" });
+  for (const platform of ["linux"]) {
     const input = { ...nativeReport(), platform, hookTimings: "private-canary" };
     const project = (value) => projectNativeReport(value, { platform });
     assert.deepEqual(project(input).hookTimings, []);
@@ -537,7 +521,7 @@ test("cleanup refuses ambiguous ownership and preserves failure even when later 
 
 
 test("native submission failure reports allow only bounded input diagnostics and never alter PASS requirements", () => {
-  for (const platform of ["linux", "darwin", "win32"]) {
+  for (const platform of ["linux"]) {
     const nativeSubmit = { phase: "fill", failureKind: "ambiguous", readStatus: "present", composerCount: 1,
       inputCount: 2, primaryInputCount: 1, editingInputCount: 1, composerStatus: "cancelled", editable: null,
       selectedSessionMatches: true };

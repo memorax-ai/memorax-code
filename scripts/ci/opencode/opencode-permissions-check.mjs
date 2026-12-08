@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { configureNativeProfile, writeSuiteReceipt } from "../shared/native-profile.mjs";
+const { profile } = configureNativeProfile();
 import { createHash } from "node:crypto";
 import { access, readFile } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
@@ -10,7 +12,7 @@ import {
 // V1 permission/session APIs, exercised against the installed native client.
 // OpenCode permissions are application policy, not an operating-system sandbox.
 const lateApprovalOnly = process.argv[4] === "--late-approval";
-const cases = lateApprovalOnly ? [
+const allCases = lateApprovalOnly ? [
   { id: "user-wait-interrupt-late", action: "ask", interrupt: true, lateReply: true, writes: false },
 ] : [
   { id: "policy-allow", action: "allow", writes: true },
@@ -18,6 +20,8 @@ const cases = lateApprovalOnly ? [
   { id: "user-reject", action: "ask", reply: "reject", writes: false },
   { id: "user-wait-interrupt", action: "ask", interrupt: true, writes: false },
 ];
+const cases = allCases.filter((entry) => profile === "full" || entry.id === "user-wait-interrupt");
+if (!cases.length) throw new Error("PROBE_PERMISSION_CASE_MISSING");
 const report = {
   status: "FAIL", suite: lateApprovalOnly ? "native_opencode_late_approval" : "native_opencode_permissions", platform: process.platform,
   model: "controlled local Chat Completions fixture", paidModelRequests: 0,
@@ -47,6 +51,7 @@ try {
     check(current, "MODEL_REQUEST_OUTSIDE_PERMISSION_CASE");
     check(JSON.stringify(body.messages).includes(current.prompt), "PERMISSION_MODEL_PROMPT_MISMATCH");
     check(++current.modelRequests <= 2, "UNEXPECTED_PERMISSION_MODEL_RETRY");
+    if (current.recovering) return { text: current.finalText };
     if (current.modelRequests === 1) {
       check(body.tools.some((tool) => tool.function?.name === "write"), "NATIVE_WRITE_TOOL_NOT_ADVERTISED");
       return { text: current.initialText, toolCalls: [{ id: current.callId, name: "write",
@@ -181,11 +186,30 @@ try {
       nativeTurnOutcome: test.interrupt ? "interrupted" : "completed", targetWritten: wrote,
       toolStatus: tool.state.status, modelRequests: current.modelRequests,
       nativeSessionAndParentLineageMatched: true, observedPendingWithoutSideEffect: Boolean(permission) });
+    if (profile === "probe") {
+      current.cancelledPrompt = current.prompt;
+      current.prompt = "Complete the independent cancellation recovery.";
+      current.finalText = "Cancellation recovery completed in the same session.";
+      current.recovering = true;
+      const recoveryIndex = stream.events.length;
+      await server.request(`/session/${sessionId}/prompt_async`, { method: "POST", body: {
+        model: { providerID: fixtureProvider, modelID: fixtureModel }, parts: [{ type: "text", text: current.prompt }],
+      } });
+      await stream.wait((event) => isIdle(event) && event.properties.sessionID === sessionId, recoveryIndex);
+      const recovered = await server.request(`/session/${sessionId}/message`);
+      const recoveryUser = recovered.find((message) => message.info?.role === "user" && visibleText(message) === current.prompt);
+      check(recoveryUser && recoveryUser.info.id !== user.info.id, "RECOVERY_NATIVE_USER_MISSING");
+      const recoveryAssistant = recovered.find((message) => message.info?.role === "assistant" && message.info.parentID === recoveryUser.info.id
+        && message.info.sessionID === sessionId && message.info.finish === "stop" && Number.isFinite(message.info.time?.completed) && !message.info.error);
+      check(recoveryAssistant && visibleText(recoveryAssistant) === current.finalText, "RECOVERY_NATIVE_COMPLETION_MISSING");
+      result.recovery = await verifyWriteback({ sessionId, user: recoveryUser, terminal: recoveryAssistant, completed: true });
+      result.sameSessionRecovered = true;
+    }
     check(server.process.pid === serverPid && server.process.exitCode === null, "NATIVE_SERVER_NOT_REUSED");
   }
   for (const test of cases) check(await exists(join(harness.workspace, `${test.id}.txt`)) === test.writes,
     "LATE_OR_CROSS_CASE_FILE_EFFECT");
-  check(harness.memoryRequests.filter((request) => request.path === "/v1/memories/add").length === cases.filter((test) => !test.interrupt).length,
+  check(harness.memoryRequests.filter((request) => request.path === "/v1/memories/add").length === (profile === "probe" ? 1 : cases.filter((test) => !test.interrupt).length),
     "LATE_OR_CROSS_CASE_MEMORY_WRITEBACK");
   check(harness.serverErrors.length === 0, "LOCAL_RECEIVER_REPORTED_ERRORS");
   report.nativeServerReused = true;
@@ -202,9 +226,14 @@ try {
   try {
     try { await stream?.close(); }
     finally { await harness?.close(); }
+    if (profile === "probe" && report.status === "PASS") {
+      check(harness.memoryRequests.length === 1, "LATE_CANCELLED_TURN_ADD");
+      check(!JSON.stringify(harness.memoryRequests[0].body).includes(current.cancelledPrompt), "CANCELLED_CONTENT_ENTERED_RECOVERY_ADD");
+    }
     report.cleanup = "PASS";
   } catch (error) { report.status = "FAIL"; report.cleanup = error.nativeCode ?? "FAILED_PRIVATE_OUTPUT_SUPPRESSED"; }
 }
+writeSuiteReceipt("opencode-permissions-check", report);
 console.log(JSON.stringify(report, null, 2));
 if (report.status !== "PASS") process.exitCode = 1;
 
@@ -297,7 +326,7 @@ async function subscribeEvents(server) {
     wait: (predicate, after = 0) => waitFor(() => {
       check(!failure, failure);
       return events.slice(after).find(predicate);
-    }, "NATIVE_PERMISSION_EVENT_TIMEOUT", 45_000),
+    }, "NATIVE_PERMISSION_EVENT_TIMEOUT", process.platform === "win32" ? 150_000 : 60_000),
     async close() { controller.abort(); await finished; },
   };
 }

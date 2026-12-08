@@ -1,5 +1,6 @@
 type CodeBuddyClient = "codebuddy" | "workbuddy";
 type PathCheck = (command: string, platform: NodeJS.Platform) => boolean;
+type DirectoryList = (directory: string, platform: NodeJS.Platform) => string[];
 
 export function defaultCodeBuddyHome(env?: NodeJS.ProcessEnv, homeDir?: string, platform?: NodeJS.Platform): string;
 export function defaultWorkBuddyHome(env?: NodeJS.ProcessEnv, homeDir?: string, platform?: NodeJS.Platform): string;
@@ -17,12 +18,14 @@ export function resolveHookCodeBuddyCommand(options?: {
   homeDir?: string;
   platform?: NodeJS.Platform;
   pathExists?: PathCheck;
+  listDirectory?: DirectoryList;
 }): string;
 export function findBundledWorkBuddyCommand(options: {
   env: NodeJS.ProcessEnv;
   homeDir: string;
   platform: NodeJS.Platform;
   pathExists: PathCheck;
+  listDirectory?: DirectoryList;
   applicationRoots?: Iterable<string>;
   windowsRoots?: Iterable<string>;
 }): string | undefined;

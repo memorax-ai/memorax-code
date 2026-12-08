@@ -11,6 +11,9 @@ import { baselineRelease, parseWingetManifest, resolveFeed, resolveLatest } from
 const execute = promisify(execFile);
 const script = fileURLToPath(new URL("./workbuddy-release-matrix.mjs", import.meta.url));
 const yamlModule = process.env.WORKBUDDY_YAML_MODULE;
+if (process.env.GITHUB_ACTIONS === "true") {
+  assert.ok(yamlModule, "WORKBUDDY_YAML_MODULE is required in GitHub Actions; real YAML tests must not be skipped");
+}
 let parseDocument;
 if (yamlModule) {
   assert.ok(isAbsolute(yamlModule), "WORKBUDDY_YAML_MODULE must be an absolute module path");

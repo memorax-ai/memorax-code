@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { writeSuiteReceipt } from "../shared/native-profile.mjs";
 import { execFile } from "node:child_process";
 import { readFile, readdir, realpath, stat } from "node:fs/promises";
 import { basename, delimiter, dirname, isAbsolute, join, relative } from "node:path";
@@ -10,7 +11,7 @@ import { assertNativeHookCorrelation } from "./codebuddy-native-memory-support.m
 import { CodeBuddyControlSession } from "./codebuddy-permissions-support.mjs";
 import { backgroundGitPath, probeBackgroundGit } from "./codebuddy-background-git.mjs";
 import { assertBackgroundJob, assertBackgroundModelRequests, assertBackgroundNoopResult, assertForegroundResult,
-  assertGlobalConfiguration, backgroundInputText, backgroundProcessesExited, modelEnvironmentOverrides,
+  assertGlobalConfiguration, backgroundInputText, backgroundProcessesExited, canonicalizeBackgroundJob, modelEnvironmentOverrides,
   summarizeBackgroundJobs, readBackgroundStartDiagnostic, summarizeBackgroundHookFailures, workerPromptMarker, foregroundPromptForClient, foregroundAnswer, backgroundAnswer,
 } from "./codebuddy-background-assertions.mjs";
 
@@ -191,6 +192,7 @@ if (checksCompleted && report.cleanup === "PASS") {
 Object.assign(report, { foregroundRequests: requests.foreground, backgroundRequests: requests.background,
   modelRequests: harness?.modelRequests.length ?? 0, memoryRequests: harness?.memoryRequests.length ?? 0,
   receiverErrors: harness?.serverErrors ?? [] });
+writeSuiteReceipt("codebuddy-background-check", report);
 console.log(JSON.stringify(report, null, 2));
 if (report.status !== "PASS") process.exitCode = 1;
 
@@ -203,12 +205,22 @@ async function jobs() {
   const files = await readdir(jobsRoot, { recursive: true }).catch((error) => {
     if (error.code === "ENOENT") return []; throw error;
   });
+  const canonicalJobsRoot = await realpath(jobsRoot).catch(() => jobsRoot);
+  const canonicalCommand = await realpath(harness.codebuddyCommand).catch(() => harness.codebuddyCommand);
   const entries = [];
   for (const file of files.filter((file) => basename(file) === "job.json")) {
     const jobPath = join(jobsRoot, file);
-    check(within(await realpath(jobsRoot), await realpath(jobPath)), "BACKGROUND_JOB_PATH_OUTSIDE_HOME");
-    const job = JSON.parse(await readFile(jobPath, "utf8"));
-    assertBackgroundJob(job, { jobPath, repository, snapshotHead, codebuddyCommand: harness.codebuddyCommand, pluginRoot, client });
+    const canonicalJobPath = await realpath(jobPath);
+    check(within(canonicalJobsRoot, canonicalJobPath), "BACKGROUND_JOB_PATH_OUTSIDE_HOME");
+    const job = JSON.parse(await readFile(canonicalJobPath, "utf8"));
+    assertBackgroundJob(await canonicalizeBackgroundJob(job), {
+      jobPath: canonicalJobPath,
+      repository,
+      snapshotHead,
+      codebuddyCommand: canonicalCommand,
+      pluginRoot,
+      client,
+    });
     entries.push(job);
   }
   return entries;

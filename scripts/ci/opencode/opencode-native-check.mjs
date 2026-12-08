@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { configureNativeProfile, writeSuiteReceipt } from "../shared/native-profile.mjs";
+const { profile, includeRepoMemory } = configureNativeProfile();
 import { createHash } from "node:crypto";
 import { mkdir, readFile, realpath } from "node:fs/promises";
 import { basename, join } from "node:path";
@@ -31,64 +33,69 @@ try {
   report.checks.push("real OpenCode, installed plugin and isolated Backend ready");
 
   stage = "native first turn and complete Unicode text";
-  const firstPrompt = "第一段 🧪：Explain parser validation.\n\n第二段：Preserve this middle requirement, including café and 日本語.\n\n第三段：Separate parsing from interpretation.";
+  const ordinaryPrompt = "第一段 🧪：Explain parser validation.\n\n第二段：Preserve this middle requirement, including café and 日本語.\n\n第三段：Separate parsing from interpretation.";
+  const firstPrompt = ordinaryPrompt + (profile === "probe" ? ` Synthetic credential: ${redactionCanary}` : "");
+  const expectedFirstPrompt = firstPrompt.replaceAll(redactionCanary, "[REDACTED:API_KEY]");
   const firstAnswer = "第一段：Validate every parser input.\n\n第二段 🧪：Preserve required fields and Unicode such as café and 日本語.\n\n第三段：Reject incomplete input before interpretation.";
   workspaceControls.set(basename(harness.workspace), [firstPrompt, firstAnswer]);
-  const first = await turn({ prompt: firstPrompt, answer: firstAnswer });
+  const first = await turn({ prompt: firstPrompt, expectedPrompt: expectedFirstPrompt, answer: firstAnswer });
   check(harness.modelRequests.some(({ body }) => inputText(body).includes("MemoraX Code reminder:")),
     "NATIVE_PLUGIN_REMINDER_NOT_IN_MODEL_CONTEXT");
+  if (profile === "probe") check(inputText(harness.modelRequests[0].body).includes("MemoraX Code reminder:"), "NATIVE_FIRST_REQUEST_REMINDER_MISSING");
   check(harness.memoryRequests.every((request) => request.path === "/v1/memories/add"), "UNEXPECTED_AUTOMATIC_SEARCH");
   report.checks.push("ordinary native turn preserves complete multi-paragraph Unicode content without automatic Search");
 
-  stage = "native resume and tool filtering";
-  await turn({ sessionId: first, prompt: "Continue after checking the local marker.",
-    answer: "The resumed conversation retains its original workspace.", steps: [
-      (body) => ({ text: commentaryCanary, toolCalls: [toolCall(body, "bash", {
-        command: nodeCommand(["-e", `process.stdout.write(${JSON.stringify(toolCanary)})`]),
-        description: "Print the isolated native fixture marker", timeout: 15000,
-      }, "native-marker")] }),
-      (body) => {
-        check(toolResult(body, "native-marker").includes(toolCanary), "NATIVE_TOOL_RESULT_MISSING");
-        return { text: "The resumed conversation retains its original workspace." };
-      },
-    ] });
-  report.checks.push("native session resume executes a real shell tool and excludes intermediate tool/commentary content from Add");
+  if (profile === "full") {
+    stage = "native resume and tool filtering";
+    await turn({ sessionId: first, prompt: "Continue after checking the local marker.",
+      answer: "The resumed conversation retains its original workspace.", steps: [
+        (body) => ({ text: commentaryCanary, toolCalls: [toolCall(body, "bash", {
+          command: nodeCommand(["-e", `process.stdout.write(${JSON.stringify(toolCanary)})`]),
+          description: "Print the isolated native fixture marker", timeout: 15000,
+        }, "native-marker")] }),
+        (body) => {
+          check(toolResult(body, "native-marker").includes(toolCanary), "NATIVE_TOOL_RESULT_MISSING");
+          return { text: "The resumed conversation retains its original workspace." };
+        },
+      ] });
+    report.checks.push("native session resume executes a real shell tool and excludes intermediate tool/commentary content from Add");
 
-  stage = "native credential redaction";
-  await turn({ sessionId: first, prompt: `Preserve the parser lesson. Synthetic credential: ${redactionCanary}`,
-    expectedPrompt: "Preserve the parser lesson. Synthetic credential: [REDACTED:API_KEY]",
-    answer: "Keep credentials outside source files." });
+    stage = "native credential redaction";
+    await turn({ sessionId: first, prompt: `Preserve the parser lesson. Synthetic credential: ${redactionCanary}`,
+      expectedPrompt: "Preserve the parser lesson. Synthetic credential: [REDACTED:API_KEY]",
+      answer: "Keep credentials outside source files." });
 
-  stage = "second session and workspace isolation";
-  const secondWorkspace = join(harness.root, "project-beta");
-  await mkdir(secondWorkspace);
-  const secondPrompt = "Describe the independent beta workspace invariant.";
-  const secondAnswer = "The beta answer belongs only to this separate workspace.";
-  workspaceControls.set(basename(secondWorkspace), [secondPrompt, secondAnswer]);
-  const second = await turn({ cwd: secondWorkspace, prompt: secondPrompt, answer: secondAnswer });
-  check(first !== second, "NATIVE_SESSIONS_NOT_DISTINCT");
+    stage = "second session and workspace isolation";
+    const secondWorkspace = join(harness.root, "project-beta");
+    await mkdir(secondWorkspace);
+    const secondPrompt = "Describe the independent beta workspace invariant.";
+    const secondAnswer = "The beta answer belongs only to this separate workspace.";
+    workspaceControls.set(basename(secondWorkspace), [secondPrompt, secondAnswer]);
+    const second = await turn({ cwd: secondWorkspace, prompt: secondPrompt, answer: secondAnswer });
+    check(first !== second, "NATIVE_SESSIONS_NOT_DISTINCT");
 
-  stage = "direct installed memory commands";
-  const directQuery = "Parser validation: which boundary was established?";
-  const directMemory = "Validate parser input before interpreting structured data.";
-  const directReason = "Preserve the parser validation invariant.";
-  const directEnv = { MEMORAX_CODE_MEMORY_CLI_TRACE_CLIENT: "opencode", MEMORAX_CODE_MEMORY_CLI_TRACE_SESSION_ID: first };
-  const beforeDirect = harness.memoryRequests.length;
-  const searched = JSON.parse((await harness.runMemory(["search", "--query", directQuery, "--session-id", first, "--json"],
-    { env: directEnv })).stdout);
-  assertSearchResult(searched, { query: directQuery, memory: searchResult });
-  const plain = await harness.runMemory(["search", "--query", directQuery, "--session-id", first], { env: directEnv });
-  check(plain.stdout.trim() === expectedSearchAnswer(searchResult), "DIRECT_SEARCH_TEXT_MISMATCH");
-  const added = JSON.parse((await harness.runMemory(["add", "--memory", directMemory, "--type", "procedural",
-    "--reason", directReason, "--session-id", first, "--json"], { env: directEnv })).stdout);
-  check(added.ok === true && added.receipt?.accepted === true, "DIRECT_ADD_NOT_ACCEPTED");
-  for (const result of [searched, added]) assertScopeResult(result, harness.workspace);
-  check(harness.memoryRequests.length === beforeDirect + 3, "DIRECT_MEMORY_REQUEST_COUNT_MISMATCH");
-  verifyExplicitRequest(harness.memoryRequests[beforeDirect], { operation: "search", value: directQuery });
-  verifyExplicitRequest(harness.memoryRequests[beforeDirect + 1], { operation: "search", value: directQuery });
-  verifyExplicitRequest(harness.memoryRequests[beforeDirect + 2],
-    { operation: "add", value: directMemory, reason: directReason, sessionId: first });
-  report.checks.push("direct installed Search/Add preserve scoped payloads, receipts and default Search output");
+    stage = "direct installed memory commands";
+    const directQuery = "Parser validation: which boundary was established?";
+    const directMemory = "Validate parser input before interpreting structured data.";
+    const directReason = "Preserve the parser validation invariant.";
+    const directEnv = { MEMORAX_CODE_MEMORY_CLI_TRACE_CLIENT: "opencode", MEMORAX_CODE_MEMORY_CLI_TRACE_SESSION_ID: first };
+    const beforeDirect = harness.memoryRequests.length;
+    const searched = JSON.parse((await harness.runMemory(["search", "--query", directQuery, "--session-id", first, "--json"],
+      { env: directEnv })).stdout);
+    assertSearchResult(searched, { query: directQuery, memory: searchResult });
+    const plain = await harness.runMemory(["search", "--query", directQuery, "--session-id", first], { env: directEnv });
+    check(plain.stdout.trim() === expectedSearchAnswer(searchResult), "DIRECT_SEARCH_TEXT_MISMATCH");
+    const added = JSON.parse((await harness.runMemory(["add", "--memory", directMemory, "--type", "procedural",
+      "--reason", directReason, "--session-id", first, "--json"], { env: directEnv })).stdout);
+    check(added.ok === true && added.receipt?.accepted === true, "DIRECT_ADD_NOT_ACCEPTED");
+    for (const result of [searched, added]) assertScopeResult(result, harness.workspace);
+    check(harness.memoryRequests.length === beforeDirect + 3, "DIRECT_MEMORY_REQUEST_COUNT_MISMATCH");
+    verifyExplicitRequest(harness.memoryRequests[beforeDirect], { operation: "search", value: directQuery });
+    verifyExplicitRequest(harness.memoryRequests[beforeDirect + 1], { operation: "search", value: directQuery });
+    verifyExplicitRequest(harness.memoryRequests[beforeDirect + 2],
+      { operation: "add", value: directMemory, reason: directReason, sessionId: first });
+    report.checks.push("direct installed Search/Add preserve scoped payloads, receipts and default Search output");
+  }
 
   const skillRoot = join(harness.openCodeConfigDir, "skills", "memorax-code");
   const skillText = await readFile(join(skillRoot, "SKILL.md"), "utf8");
@@ -194,18 +201,20 @@ try {
   check(trace.some((event) => event.type === "memory_cli_search") && trace.some((event) => event.type === "memory_cli_add"),
     "NATIVE_SKILL_TRACE_BINDING_MISSING");
   check(!trace.some((event) => event.type === "memory_retrieve"), "LEGACY_AUTOMATIC_SEARCH_RETURNED");
-  check(harness.memoryRequests.filter((request) => request.path === "/v1/memories/search").length === 3,
+  check(harness.memoryRequests.filter((request) => request.path === "/v1/memories/search").length === (profile === "probe" ? 1 : 3),
     "UNEXPECTED_SEARCH_REQUEST_COUNT");
-  check(harness.memoryRequests.length === 11 && harness.serverErrors.length === 0, "NATIVE_REQUEST_COUNT_OR_RECEIVER_MISMATCH");
+  check(harness.memoryRequests.length === (profile === "probe" ? 5 : 11) && harness.serverErrors.length === 0, "NATIVE_REQUEST_COUNT_OR_RECEIVER_MISMATCH");
   report.checks.push("SDK identities, complete selected content, native timestamps, redaction and cross-workspace isolation");
 
-  stage = "default global model and real Repo Memory worker";
-  report.backgroundGlobalConfiguration = await verifyBackgroundGlobalConfiguration();
+  if (profile === "full" || includeRepoMemory) {
+    stage = "default global model and real Repo Memory worker";
+    report.backgroundGlobalConfiguration = await verifyBackgroundGlobalConfiguration();
+  }
   report.status = "PASS";
-  report.nativeSessions = 2;
+  report.nativeSessions = profile === "probe" ? 1 : 2;
   report.nativeTurns = expectedTurns.length;
   report.mainChainModelRequests = harness.modelRequests.length;
-  report.memoryRequests = { automaticAdd: 6, explicitAdd: 2, explicitSearch: 3 };
+  report.memoryRequests = { automaticAdd: expectedTurns.length, explicitAdd: profile === "probe" ? 1 : 2, explicitSearch: profile === "probe" ? 1 : 3 };
   report.skillExecutionMode = "scripted model tool calls; natural-language instruction following is not evaluated";
   report.model = fixtureModel;
   report.provider = fixtureProvider;
@@ -227,6 +236,7 @@ try {
   }
   report.evidenceStatus = evidence.finish({ testOutcome: report.status, failure: failureEvidence() });
 }
+writeSuiteReceipt("opencode-native-check", report);
 console.log(JSON.stringify(report, null, 2));
 if (report.status !== "PASS") process.exitCode = 1;
 
@@ -286,7 +296,11 @@ async function turn({ prompt, answer, sessionId, cwd = harness.workspace, expect
     step += 1;
     return result;
   });
-  const output = await harness.runOpenCode(prompt, { sessionId, cwd });
+  // Cold first turn installs OpenCode runtime/plugin npm dependencies into a fresh OPENCODE_CONFIG_DIR.
+  const timeoutMs = !sessionId && expectedTurns.length === 0
+    ? (process.platform === "win32" ? 240_000 : 180_000)
+    : 90_000;
+  const output = await harness.runOpenCode(prompt, { sessionId, cwd, timeoutMs });
   check(output.sessionId && (!sessionId || output.sessionId === sessionId), "NATIVE_RESUME_IDENTITY_MISMATCH");
   check(!output.events.some((event) => event.type === "error"), "NATIVE_TURN_REPORTED_ERROR");
   assertCompleteText(output.text, answer, "NATIVE_FINAL_OUTPUT_INCOMPLETE");

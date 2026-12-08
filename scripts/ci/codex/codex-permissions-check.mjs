@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { configureNativeProfile, writeSuiteReceipt } from "../shared/native-profile.mjs";
+const { profile } = configureNativeProfile();
 import { createHash } from "node:crypto";
 import { access, readFile, readdir, realpath } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
@@ -18,7 +20,7 @@ const cases = [
   { id: "user-wait-interrupt", policy: "on-request", reviewer: "user", sandbox: "workspace-write", interrupt: true, writes: false },
   { id: "auto-review-allow", policy: "on-request", reviewer: "auto_review", sandbox: "workspace-write", verdict: "allow", writes: true },
   { id: "auto-review-deny", policy: "on-request", reviewer: "auto_review", sandbox: "workspace-write", verdict: "deny", writes: false },
-];
+].filter((entry) => profile === "full" || entry.id === "user-cancel");
 const report = {
   status: "FAIL", suite: "native_codex_permissions", platform: process.platform,
   model: "controlled Responses fixture", paidModelRequests: 0,
@@ -59,6 +61,7 @@ try {
       }), `review-${current.test.id}`)] });
     }
     current.parentRequests++;
+    if (current.recovering) return sendResponses(response, { output: [message(current.finalText, "recovery-final")] });
     if (current.parentRequests === 1) {
       const tools = flattenTools(body.tools ?? []);
       const tool = tools.find((entry) => entry.name === "exec_command")
@@ -200,12 +203,26 @@ try {
     if (approval) check(rpc.events.slice(startIndex).some((event) => event.method === "serverRequest/resolved"
       && event.params?.threadId === threadId && event.params?.requestId === approval.id), "APPROVAL_REQUEST_NOT_RESOLVED");
     result.writeback = await verifyWriteback({ threadId, turnId, completed: completed.params.turn.status === "completed" });
+    if (profile === "probe") {
+      current.cancelledPrompt = current.prompt;
+      current.prompt = "Complete the independent cancellation recovery.";
+      current.finalText = "Cancellation recovery completed in the same session.";
+      current.recovering = true;
+      const recoveryIndex = rpc.events.length;
+      const recovery = await rpc.request("turn/start", { threadId, input: [{ type: "text", text: current.prompt, text_elements: [] }] });
+      check(recovery.turn.id !== turnId, "RECOVERY_REUSED_CANCELLED_TURN_ID");
+      const terminal = await rpc.wait((event) => event.method === "turn/completed" && event.params?.threadId === threadId
+        && event.params?.turn?.id === recovery.turn.id, recoveryIndex);
+      check(terminal.params.turn.status === "completed", "RECOVERY_TURN_DID_NOT_COMPLETE");
+      result.recovery = await verifyWriteback({ threadId, turnId: recovery.turn.id, completed: true });
+      result.sameSessionRecovered = true;
+    }
     result.status = "PASS";
   }
   for (const test of cases) check(await exists(join(harness.root, `${test.id}.txt`)) === test.writes,
     "LATE_OR_CROSS_CASE_FILE_EFFECT");
   check(harness.serverErrors.length === 0, "LOCAL_RECEIVER_REPORTED_ERRORS");
-  check(harness.memoryRequests.length === cases.filter((test) => !test.interrupt && test.decision !== "cancel").length,
+  check(harness.memoryRequests.length === (profile === "probe" ? 1 : cases.filter((test) => !test.interrupt && test.decision !== "cancel").length),
     "EXTRA_LATE_OR_REVIEWER_WRITEBACK");
   report.observedModelHttpRequests = harness.modelRequests.length;
   report.observedMemoryHttpRequests = harness.memoryRequests.length;
@@ -226,9 +243,14 @@ try {
   try {
     if (rpc) await rpc.close();
     if (harness) await harness.close();
+    if (profile === "probe" && report.status === "PASS") {
+      check(harness.memoryRequests.length === 1, "LATE_CANCELLED_TURN_ADD");
+      assertNoForeignContent(harness.memoryRequests[0].body.messages, [current.cancelledPrompt]);
+    }
     report.cleanup = "PASS";
   } catch (error) { report.status = "FAIL"; report.cleanup = error.nativeCode ?? "FAILED_PRIVATE_OUTPUT_SUPPRESSED"; }
 }
+writeSuiteReceipt("codex-permissions-check", report);
 console.log(JSON.stringify(report, null, 2));
 if (report.status !== "PASS") process.exitCode = 1;
 }
@@ -262,11 +284,13 @@ async function verifyWriteback({ threadId, turnId, completed }) {
   const { metadata, records } = matches[0];
   check(metadata.model_provider === "local_native" && metadata.cli_version === harness.codexVersion, "PERMISSION_ROLLOUT_PROVIDER_MISMATCH");
   const starts = records.filter((record) => record.type === "event_msg" && record.payload.type === "task_started");
-  check(starts.length === 1 && starts[0].payload.turn_id === turnId, "PERMISSION_NATIVE_TURN_MISMATCH");
+  check(starts.length === (current.recovering ? 2 : 1) && starts.at(-1).payload.turn_id === turnId, "PERMISSION_NATIVE_TURN_MISMATCH");
   const contexts = records.filter((record) => record.type === "turn_context");
   check(contexts.length > 0, "PERMISSION_NATIVE_CONTEXT_MISSING");
   const workspace = await realpath(harness.workspace);
-  for (const context of contexts) {
+  const matchingContexts = contexts.filter((item) => item.payload.turn_id === turnId);
+  check(matchingContexts.length > 0, "PERMISSION_RECOVERY_CONTEXT_MISSING");
+  for (const context of current.recovering ? matchingContexts : contexts) {
     check(context.payload.turn_id === turnId && context.payload.model === fixtureModel
       && await realpath(context.payload.cwd) === workspace, "PERMISSION_NATIVE_CONTEXT_MISMATCH");
   }
@@ -303,6 +327,7 @@ async function verifyWriteback({ threadId, turnId, completed }) {
   check(Array.isArray(timeSources) && timeSources.length === body.messages.length
     && timeSources[0] === "native" && timeSources[1] === "native"
     && timeSources.every((source) => ["native", "observed", "unspecified"].includes(source)), "PERMISSION_TIME_AUTHORITY_MISMATCH");
+  if (current.cancelledPrompt) assertNoForeignContent(body.messages, [current.cancelledPrompt]);
   const serialized = JSON.stringify(body);
   check(!serialized.includes(fixtureKey), "PERMISSION_SECRET_ENTERED_PAYLOAD");
   return { requestCount: 1, selectedContentComplete: true, additionalContextAllowed: true, nativeSessionAndTurnMatched: true,

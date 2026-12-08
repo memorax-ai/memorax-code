@@ -1,0 +1,8 @@
+{
+  "name": "memorax-code-platform-checks",
+  "private": true,
+  "type": "module",
+  "devDependencies": {
+    "node-pty": "1.1.0"
+  }
+}

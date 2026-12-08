@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { appendFile, readFile } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
 import { pinNodeVersions, readAcceptance } from "../shared/client-acceptance.mjs";
-import { defers } from "../shared/client-result.mjs";
 
 const desktopVersion = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 const productVersion = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
@@ -73,11 +72,7 @@ export function validateRelease(value, platform) {
   // An accepted release pins the bundled runtime its acceptance verified.
   else if (release.channel === "accepted") assert.match(release.runtimeVersion ?? "", productVersion);
   else assert.deepEqual({ ...release, channel: "baseline" }, baseline);
-  // Only a latest or fallback release can be marked deferred.
-  if (value.deferred !== undefined) {
-    assert.ok(value.deferred === true && ["latest", "fallback"].includes(release.channel), "WORKBUDDY_RELEASE_DEFERRED_INVALID");
-    release.deferred = true;
-  }
+  assert.ok(!Object.hasOwn(value, "deferred"), "WORKBUDDY_RELEASE_INVALID");
   return release;
 }
 
@@ -103,9 +98,7 @@ export function resolveFeed(platform, feed, wingetManifest) {
   return release;
 }
 
-// A latest or fallback release whose version the client acceptance manifest defers for its platform is marked deferred;
-// the compatibility monitor lets such a cell fail without failing the run.
-export function buildMatrix(latestByPlatform, requestedByPlatform = {}, deferred = []) {
+export function buildMatrix(latestByPlatform, requestedByPlatform = {}) {
   const include = [];
   for (const { platform, os, arch } of platforms) {
     const baseline = baselineRelease(platform);
@@ -121,18 +114,18 @@ export function buildMatrix(latestByPlatform, requestedByPlatform = {}, deferred
       && (platform === "linux-x64-deb" || latest.sha256 === baseline.sha256);
     include.push({ os, arch, node: "24", release: { ...baseline, channel: same && !fallback ? "baseline+latest" : "baseline" } });
     if (!same) {
-      const marked = deferred.some((entry) => defers(entry, latest.desktopVersion, platform));
-      include.push({ os, arch, node: "24", release: marked ? { ...latest, deferred: true } : latest });
+      include.push({ os, arch, node: "24", release: latest });
     }
     if (fallback) include.at(-1).requestedDesktopVersion = requestedDesktopVersion;
   }
   include.push({ os: "ubuntu-24.04", arch: "x64", node: "20", release: baselineRelease("linux-x64-deb") });
-  return { include: pinNodeVersions(include) };
+  return { include: pinNodeVersions(include.map((row) => ({ ...row, profile: "full" }))) };
 }
 
-// A pull request runs the baseline and the accepted release of each platform from the client acceptance manifest instead
-// of resolving official latest releases. A missing or invalid entry fails; nothing falls back to a latest lookup.
-export function acceptedMatrix(section) {
+// Pull requests consume accepted Linux/Windows runtime pins; release also checks the Linux baseline on minimum Node.
+// A missing or invalid entry fails; neither path falls back to a latest lookup.
+export function acceptedMatrix(section, { mode = "pr" } = {}) {
+  assert.ok(["pr", "release"].includes(mode), "WORKBUDDY_MODE_INVALID");
   const release = (channel, platform) => {
     const entries = section?.[channel]?.platforms;
     assert.ok(entries && Object.hasOwn(entries, platform), "WORKBUDDY_ACCEPTED_RELEASE_MISSING");
@@ -141,14 +134,10 @@ export function acceptedMatrix(section) {
     return validateRelease({ platform, desktopVersion: desktop?.version, productVersion: version.split(".").slice(0, 3).join("."),
       runtimeVersion: runtime?.version, sha256: desktop?.sha256, url: desktop?.url, channel }, platform);
   };
-  const include = [];
-  for (const { platform, os, arch } of platforms) {
-    const baseline = release("baseline", platform), accepted = release("accepted", platform);
-    const same = ["desktopVersion", "url", "sha256", "runtimeVersion"].every((key) => baseline[key] === accepted[key]);
-    include.push({ os, arch, node: "24", release: { ...baseline, channel: same ? "baseline+accepted" : "baseline" } });
-    if (!same) include.push({ os, arch, node: "24", release: accepted });
-  }
-  include.push({ os: "ubuntu-24.04", arch: "x64", node: "20", release: release("baseline", "linux-x64-deb") });
+  for (const { platform } of platforms) for (const channel of ["baseline", "accepted"]) release(channel, platform);
+  const include = platforms.filter(({ platform }) => platform !== "darwin-arm64").map(({ platform, os, arch }) =>
+    ({ os, arch, node: "24", profile: "probe", release: release("accepted", platform) }));
+  if (mode === "release") include.push({ os: "ubuntu-24.04", arch: "x64", node: "20", profile: "probe", release: release("baseline", "linux-x64-deb") });
   return { include: pinNodeVersions(include) };
 }
 
@@ -183,7 +172,7 @@ async function fetchPublicText(url) {
   return Buffer.concat(chunks).toString("utf8");
 }
 
-export async function resolveLatest({ fetchText = fetchPublicText, parseYaml, deferred = [] } = {}) {
+export async function resolveLatest({ fetchText = fetchPublicText, parseYaml, mode } = {}) {
   const latest = {}, requested = {};
   for (const { platform } of platforms) {
     let stage = "FEED";
@@ -202,7 +191,7 @@ export async function resolveLatest({ fetchText = fetchPublicText, parseYaml, de
         let source;
         try { source = await fetchText(manifestUrl(version)); }
         catch (error) {
-          if (error.status !== 404) throw error;
+          if (error.status !== 404 || mode === "radar") throw error;
           stage = "WINGET_FALLBACK";
           const entries = JSON.parse(await fetchText(`https://api.github.com/repos/microsoft/winget-pkgs/contents/manifests/t/Tencent/WorkBuddy?ref=${sha}`));
           assert.ok(Array.isArray(entries));
@@ -235,7 +224,12 @@ export async function resolveLatest({ fetchText = fetchPublicText, parseYaml, de
       throw error;
     }
   }
-  return buildMatrix(latest, requested, deferred);
+  if (mode === "radar") {
+    assert.ok(Object.keys(requested).length === 0, "WORKBUDDY_RADAR_LATEST_UNAVAILABLE");
+    return { include: pinNodeVersions(platforms.map(({ platform, os, arch }) => ({ os, arch, node: "24",
+      profile: platform === "darwin-arm64" ? "static-package" : "probe", release: latest[platform] }))) };
+  }
+  return buildMatrix(latest, requested);
 }
 
 export function parseWingetManifest(source, parseDocument) {
@@ -257,8 +251,8 @@ async function main(args) {
   }
   let matrix, coverage;
   if (command === "accepted") {
-    assert.equal(args.length, 1);
-    try { matrix = acceptedMatrix(readAcceptance("workbuddy")); }
+    assert.ok(args.length === 1 || (args.length === 3 && args[1] === "--mode"));
+    try { matrix = acceptedMatrix(readAcceptance("workbuddy"), { mode: args[2] ?? "pr" }); }
     catch (error) {
       if (/^CLIENT_ACCEPTANCE_[A-Z_]+$/.test(error.code ?? "")) throw error;
       throw Object.assign(new Error("WORKBUDDY_ACCEPTED_RELEASES_INVALID"), { code: "WORKBUDDY_ACCEPTED_RELEASES_INVALID" });
@@ -266,11 +260,10 @@ async function main(args) {
     coverage = "Pinned acceptance inputs from the client acceptance manifest; no official latest lookup.";
   } else {
     assert.equal(command, "resolve");
-    assert.equal(args.length, 1);
-    const { deferred = [] } = readAcceptance("workbuddy");
+    assert.ok(args.length === 1 || (args.length === 3 && args[1] === "--mode" && args[2] === "radar"));
     // Only online resolution needs YAML. Native jobs and offline helper tests use built-ins.
     const { parseDocument } = await import(pathToFileURL(process.env.WORKBUDDY_YAML_MODULE).href);
-    matrix = await resolveLatest({ parseYaml: (source) => parseWingetManifest(source, parseDocument), deferred });
+    matrix = await resolveLatest({ parseYaml: (source) => parseWingetManifest(source, parseDocument), mode: args[2] });
     coverage = coverageSummary(matrix);
   }
   if (process.env.GITHUB_OUTPUT) await appendFile(process.env.GITHUB_OUTPUT, `matrix=${JSON.stringify(matrix)}\ncoverage=${coverage}\n`);

@@ -1,6 +1,7 @@
+import { removeNativeFixture } from "../shared/native-profile.mjs";
 import { execFile, spawn } from "node:child_process";
 import { readFileSync, readdirSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { createServer as createTcpServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -78,7 +79,7 @@ export async function createNativeHarness({ packageRoot, codebuddyCommand, clien
     && await stat(resolve(dirname(codebuddyCommand), "../dist/codebuddy-lite-wb.mjs"))
       .then((info) => info.isFile(), (error) => { if (error.code === "ENOENT") return false; throw error; });
   const { resolveWindowsCliInvocation } = await import(pathToFileURL(join(packageRoot, "lib", "windows-cli-invocation.mjs")));
-  const root = await mkdtemp(join(tmpdir(), `memorax-${client}-${label}-`));
+  const root = await realpath(await mkdtemp(join(tmpdir(), `memorax-${client}-${label}-`)));
   const home = join(root, "user home");
   const workspace = join(root, "project-alpha");
   const stateHome = join(home, ".memorax-code");
@@ -280,7 +281,7 @@ export async function createNativeHarness({ packageRoot, codebuddyCommand, clien
     } finally {
       await attempt("memory-server-close", () => memoryServer.close());
       await attempt("model-server-close", () => modelServer.close());
-      if (!cleanupError) await attempt("root-remove", () => rm(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }));
+      if (!cleanupError) await attempt("root-remove", () => removeNativeFixture(root));
       for (const [signal, handler] of signalHandlers) process.off(signal, handler);
     }
     if (cleanupError) { cleanupError.nativeCode ??= "NATIVE_CLEANUP_FAILED"; throw cleanupError; }

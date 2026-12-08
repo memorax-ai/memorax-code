@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { configureNativeProfile, writeSuiteReceipt } from "../shared/native-profile.mjs";
+const { profile } = configureNativeProfile();
 import { createHash, randomUUID } from "node:crypto";
 import { access, readFile, readdir, realpath, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
@@ -21,7 +23,8 @@ let harness, control, current, cases, cleanupPromise, client = "codebuddy", suit
 try {
   const invocation = permissionInvocation(process.argv.slice(2));
   client = invocation.client;
-  cases = permissionCases(client, invocation.interruptCase);
+  cases = permissionCases(client, invocation.interruptCase).filter((entry) => profile === "full" || entry.id === "user-cancel");
+  check(cases.length > 0, "PROBE_PERMISSION_CASE_MISSING");
   Object.assign(report, createPermissionReport(client, process.platform, invocation.interruptCase));
   const packageRoot = resolve(invocation.packageRoot);
   let command = resolve(invocation.command);
@@ -263,6 +266,7 @@ if (suiteCompleted && report.cleanup === "PASS") {
     report.status = "PASS";
   } catch (error) { report.stage = "final receiver audit after cleanup"; report.error = error.nativeCode; }
 }
+writeSuiteReceipt("codebuddy-permissions-check", report);
 console.log(JSON.stringify(report, null, 2));
 if (report.status !== "PASS") process.exitCode = 1;
 

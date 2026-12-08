@@ -607,9 +607,10 @@ Memory write and memory search reminders are tracked independently. A reminder
 is emitted when the corresponding remaining quota reaches 10% or less and
 again at 0%; raw quota counts are not shown.
 
-Automatic quota reminders are currently supported in Codex, Claude Code,
-CodeBuddy/WorkBuddy, OpenCode, Trae, and Antigravity. DeepSeek Harness does not currently
-surface these reminders.
+Automatic Hook quota reminders are currently supported in Codex, Claude Code,
+CodeBuddy/WorkBuddy, OpenCode, Trae, Qoder, and Antigravity. DeepSeek Harness
+and Cursor do not currently surface automatic Hook quota reminders (explicit
+`memorax-cli` commands still surface `quotaNotice` when returned).
 
 A guest reminder displays the complete Mark ID when the ready local trial
 identity matches the active API key. Registered-account reminders do not
@@ -1134,7 +1135,11 @@ memorax-code-codex doctor
 memorax-code-claude doctor
 memorax-code status --clients dsh
 memorax-code-opencode doctor
+memorax-code-codebuddy status --json
 memorax-code-trae status --json
+memorax-code-cursor status --json
+memorax-code-qoder status --json
+memorax-code-antigravity status --json
 ```
 
 Common causes are:
@@ -1151,9 +1156,9 @@ worktrees share the remote repository identity; ordinary non-Git workspaces use
 the normalized folder name. Recognized default chat directories share
 `General`. Resolution never falls back to the bare base user ID.
 
-A live Codex, Claude Code, DSH, OpenCode, Cursor, or Antigravity session remains pinned to
-the repository or local workspace resolved at the start of the session. A
-no-folder Cursor or Antigravity session remains in its projectless `General` scope. Starting
+A live session in any supported client remains pinned to the repository or
+local workspace resolved at the start of the session. A no-folder Cursor or
+Antigravity session remains in its projectless `General` scope. Starting
 the client from a parent workspace and then entering a nested Git repository
 does not rebind the session. The only in-session scope upgrade is from a direct
 `.git` directory whose internal metadata was malformed or incomplete to a

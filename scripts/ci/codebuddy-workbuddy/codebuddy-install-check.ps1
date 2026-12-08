@@ -1,12 +1,24 @@
 param(
   [Parameter(Mandatory = $true)][string]$TarballDirectory,
   [Parameter(Mandatory = $true)][ValidatePattern('^\d+\.\d+\.\d+$')][string]$CodeBuddyVersion,
-  [ValidatePattern('^\d+\.\d+\.\d+$')][string]$PreviousVersion = '0.1.18',
   [ValidateSet('codebuddy', 'workbuddy')][string]$Client = 'codebuddy',
-  [string]$WorkBuddyCommand
+  [string]$WorkBuddyCommand,
+  [ValidateSet('full', 'probe')][string]$Profile = 'full',
+  [switch]$IncludeRepoMemory,
+  [string]$ReportPath = $env:MEMORAX_ACCEPTANCE_REPORT_PATH
 )
 
 $ErrorActionPreference = 'Stop'
+if ($Profile -eq 'probe' -or $ReportPath -or $IncludeRepoMemory) {
+  $arguments = @('codebuddy', $TarballDirectory, $CodeBuddyVersion)
+  if ($Client -eq 'workbuddy') { $arguments += @('workbuddy', $WorkBuddyCommand) }
+  $arguments += @('--profile', $Profile)
+  if ($IncludeRepoMemory) { $arguments += '--include-repo-memory' }
+  if ($ReportPath) { $arguments += @('--report', $ReportPath) }
+  & node (Join-Path $PSScriptRoot '../shared/native-install-runner.mjs') @arguments
+  exit $LASTEXITCODE
+}
+
 if (-not $IsWindows) { throw 'This wrapper requires Windows.' }
 $Client = $Client.ToLowerInvariant()
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '../../..')).Path
@@ -18,6 +30,8 @@ if ($Client -eq 'workbuddy') {
 } elseif ($WorkBuddyCommand) {
   throw 'Only WorkBuddy mode accepts a bundled command.'
 }
+$receiptDirectory = $env:MEMORAX_NATIVE_SUITE_RESULT_DIR
+$githubActions = $env:GITHUB_ACTIONS
 $npmCommand = (Get-Command npm.cmd).Source
 $tarballs = @(Get-ChildItem -LiteralPath $TarballDirectory -File -Filter 'memorax-memorax-code-*.tgz')
 if ($tarballs.Count -ne 1) { throw 'Expected exactly one MemoraX Code tarball.' }
@@ -103,11 +117,13 @@ Invoke-WithCodexTestUserPath -Prefix $prefix -Action {
     }
     # Only test runners receive the evidence location after setup.
     if ($CiEvidenceDir) { $env:MEMORAX_CI_EVIDENCE_DIR = $CiEvidenceDir }
+  $env:MEMORAX_NATIVE_SUITE_RESULT_DIR = $receiptDirectory
+  $env:GITHUB_ACTIONS = $githubActions
     Write-CiLedger phase suites
     Write-CiLedger start codebuddy-lifecycle-check
     & node (Join-Path $repoRoot 'scripts/ci/codebuddy-workbuddy/codebuddy-lifecycle-check.mjs') `
       (Join-Path $prefix 'node_modules/@memorax/memorax-code') $nativeCommand `
-      $tarball $npmCommand $PreviousVersion (Join-Path $testRoot 'terminal/node_modules/node-pty') `
+      $tarball $npmCommand (Join-Path $testRoot 'terminal/node_modules/node-pty') `
       (Join-Path $repoRoot 'scripts/ci/codebuddy-workbuddy/codebuddy-setup-pty.mjs') $CodeBuddyVersion $Client
     $suiteExit = $LASTEXITCODE
     Write-CiLedger end codebuddy-lifecycle-check $suiteExit

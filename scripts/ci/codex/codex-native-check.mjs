@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { configureNativeProfile, writeSuiteReceipt } from "../shared/native-profile.mjs";
+const { profile, includeRepoMemory } = configureNativeProfile();
 import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
 import { mkdir, readFile, readdir, realpath, stat } from "node:fs/promises";
@@ -29,10 +31,12 @@ try {
   report.checks.push("real Codex, installed plugin, trusted Hooks and Backend ready");
 
   stage = "native first turn and filtering";
-  const firstPrompt = "第一段 🧪：Explain why parser input must be validated before use.\n\n第二段：Keep this middle requirement intact, including café and 日本語.\n\n第三段：Finish with the boundary between parsing and interpretation.";
+  const ordinaryPrompt = "第一段 🧪：Explain why parser input must be validated before use.\n\n第二段：Keep this middle requirement intact, including café and 日本語.\n\n第三段：Finish with the boundary between parsing and interpretation.";
+  const firstPrompt = ordinaryPrompt + (profile === "probe" ? ` Synthetic credential: ${redactionCanary}` : "");
+  const expectedFirstPrompt = firstPrompt.replaceAll(redactionCanary, "[REDACTED:API_KEY]");
   const firstAnswer = "第一段：Validate parser input before interpreting it.\n\n第二段 🧪：Preserve every required field and Unicode value such as café and 日本語.\n\n第三段：Reject incomplete input at the parser boundary.";
   workspaceControls.set(basename(harness.workspace), [firstPrompt, firstAnswer]);
-  const first = await turn({ prompt: firstPrompt, answer: firstAnswer,
+  const first = await turn({ prompt: firstPrompt, expectedPrompt: expectedFirstPrompt, answer: firstAnswer,
     steps: [(_body, response) => sendResponses(response, { output: [
       { type: "reasoning", id: "reasoning-fixture", summary: [{ type: "summary_text", text: reasoningCanary }] },
       message(commentaryCanary, "commentary"), message(firstAnswer),
@@ -40,59 +44,64 @@ try {
   check(inputText(harness.modelRequests[0].body).includes("MemoraX Code reminder:"), "NATIVE_HOOK_REMINDER_NOT_IN_MODEL_CONTEXT");
   report.checks.push("native SessionStart/UserPromptSubmit/Stop chain preserves complete selected multi-paragraph Unicode text");
 
-  stage = "native resume and tool-output filtering";
-  await turn({ sessionId: first, prompt: "Continue the parser lesson after checking a local marker.",
-    answer: "The resumed parser conversation retains its original scope.", steps: [
-      (body, response) => sendResponses(response, { output: [shellCall(body,
-        nodeCommand(["-e", `process.stdout.write(${JSON.stringify(toolCanary)})`]), "filter-tool")] }),
-      (body, response) => {
-        check(inputText(body).includes(toolCanary), "NATIVE_TOOL_RESULT_NOT_RETURNED_TO_MODEL");
-        sendResponses(response, { output: [message("The resumed parser conversation retains its original scope.")] });
-      },
-    ] });
-  report.checks.push("exec resume keeps the native session and preserves selected content");
+  if (profile === "full") {
+    stage = "native resume and tool-output filtering";
+    await turn({ sessionId: first, prompt: "Continue the parser lesson after checking a local marker.",
+      answer: "The resumed parser conversation retains its original scope.", steps: [
+        (body, response) => sendResponses(response, { output: [shellCall(body,
+          nodeCommand(["-e", `process.stdout.write(${JSON.stringify(toolCanary)})`]), "filter-tool")] }),
+        (body, response) => {
+          check(inputText(body).includes(toolCanary), "NATIVE_TOOL_RESULT_NOT_RETURNED_TO_MODEL");
+          sendResponses(response, { output: [message("The resumed parser conversation retains its original scope.")] });
+        },
+      ] });
+    report.checks.push("exec resume keeps the native session and preserves selected content");
 
-  stage = "native sensitive-content filtering";
-  await turn({ sessionId: first, prompt: `Keep the parser lesson. Test credential: ${redactionCanary}`,
-    expectedPrompt: "Keep the parser lesson. Test credential: [REDACTED:API_KEY]",
-    answer: "Keep credentials outside source files." });
-  report.checks.push("synthetic credential is redacted before outgoing automatic Add");
+    stage = "native sensitive-content filtering";
+    await turn({ sessionId: first, prompt: `Keep the parser lesson. Test credential: ${redactionCanary}`,
+      expectedPrompt: "Keep the parser lesson. Test credential: [REDACTED:API_KEY]",
+      answer: "Keep credentials outside source files." });
+    report.checks.push("synthetic credential is redacted before outgoing automatic Add");
 
-  stage = "second native session and workspace isolation";
-  const secondWorkspace = join(harness.root, "project-beta");
-  await mkdir(secondWorkspace);
-  const secondPrompt = "Describe the separate workspace invariant.";
-  const secondAnswer = "This answer belongs only to the separate workspace.";
-  workspaceControls.set(basename(secondWorkspace), [secondPrompt, secondAnswer]);
-  const second = await turn({ cwd: secondWorkspace, prompt: secondPrompt, answer: secondAnswer });
-  check(second !== first, "NATIVE_SESSIONS_NOT_DISTINCT");
-  report.checks.push("new native session uses a distinct workspace scope");
+    stage = "second native session and workspace isolation";
+    const secondWorkspace = join(harness.root, "project-beta");
+    await mkdir(secondWorkspace);
+    const secondPrompt = "Describe the separate workspace invariant.";
+    const secondAnswer = "This answer belongs only to the separate workspace.";
+    workspaceControls.set(basename(secondWorkspace), [secondPrompt, secondAnswer]);
+    const second = await turn({ cwd: secondWorkspace, prompt: secondPrompt, answer: secondAnswer });
+    check(second !== first, "NATIVE_SESSIONS_NOT_DISTINCT");
+    report.checks.push("new native session uses a distinct workspace scope");
 
-  stage = "direct installed memory commands";
-  const directQuery = "Parser validation: which boundary was established?";
-  const directMemory = "Validate parser input before interpreting structured data.";
-  const directReason = "Preserve the parser validation invariant.";
-  const beforeDirect = harness.memoryRequests.length;
-  const searched = JSON.parse((await harness.runMemory(["search", "--query", directQuery, "--session-id", first, "--json"])).stdout);
-  assertSearchResult(searched, { query: directQuery, memory: searchResult });
-  const searchedText = await harness.runMemory(["search", "--query", directQuery, "--session-id", first]);
-  check(searchedText.stdout.trim() === expectedSearchAnswer(searchResult), "NATIVE_SEARCH_DEFAULT_OUTPUT_MISMATCH");
-  const added = JSON.parse((await harness.runMemory(["add", "--memory", directMemory, "--type", "procedural",
-    "--reason", directReason, "--session-id", first, "--json"])).stdout);
-  check(added.ok === true && added.receipt?.accepted === true, "DIRECT_ADD_NOT_ACCEPTED");
-  for (const result of [searched, added]) check(result.baseUserId === fixtureUser
-    && result.effectiveUserId === `${fixtureUser}@${basename(harness.workspace)}`
-    && result.workspace === basename(harness.workspace) && result.scopeKind === "local-directory"
-    && result.workspaceScope === "bound", "DIRECT_MEMORY_SCOPE_RESULT_MISMATCH");
-  check(harness.memoryRequests.length === beforeDirect + 3, "DIRECT_MEMORY_REQUEST_COUNT_MISMATCH");
-  verifyExplicitRequest(harness.memoryRequests[beforeDirect], { operation: "search", value: directQuery });
-  verifyExplicitRequest(harness.memoryRequests[beforeDirect + 1], { operation: "search", value: directQuery });
-  verifyExplicitRequest(harness.memoryRequests[beforeDirect + 2], { operation: "add", value: directMemory, reason: directReason, sessionId: first });
-  report.checks.push("direct installed Search validates answer, items, receipt and default text; each CLI invocation issues one scoped request");
+    stage = "direct installed memory commands";
+    const directQuery = "Parser validation: which boundary was established?";
+    const directMemory = "Validate parser input before interpreting structured data.";
+    const directReason = "Preserve the parser validation invariant.";
+    const beforeDirect = harness.memoryRequests.length;
+    const searched = JSON.parse((await harness.runMemory(["search", "--query", directQuery, "--session-id", first, "--json"])).stdout);
+    assertSearchResult(searched, { query: directQuery, memory: searchResult });
+    const searchedText = await harness.runMemory(["search", "--query", directQuery, "--session-id", first]);
+    check(searchedText.stdout.trim() === expectedSearchAnswer(searchResult), "NATIVE_SEARCH_DEFAULT_OUTPUT_MISMATCH");
+    const added = JSON.parse((await harness.runMemory(["add", "--memory", directMemory, "--type", "procedural",
+      "--reason", directReason, "--session-id", first, "--json"])).stdout);
+    check(added.ok === true && added.receipt?.accepted === true, "DIRECT_ADD_NOT_ACCEPTED");
+    for (const result of [searched, added]) check(result.baseUserId === fixtureUser
+      && result.effectiveUserId === `${fixtureUser}@${basename(harness.workspace)}`
+      && result.workspace === basename(harness.workspace) && result.scopeKind === "local-directory"
+      && result.workspaceScope === "bound", "DIRECT_MEMORY_SCOPE_RESULT_MISMATCH");
+    check(harness.memoryRequests.length === beforeDirect + 3, "DIRECT_MEMORY_REQUEST_COUNT_MISMATCH");
+    verifyExplicitRequest(harness.memoryRequests[beforeDirect], { operation: "search", value: directQuery });
+    verifyExplicitRequest(harness.memoryRequests[beforeDirect + 1], { operation: "search", value: directQuery });
+    verifyExplicitRequest(harness.memoryRequests[beforeDirect + 2], { operation: "add", value: directMemory, reason: directReason, sessionId: first });
+    report.checks.push("direct installed Search validates answer, items, receipt and default text; each CLI invocation issues one scoped request");
+  }
 
-  stage = "installed background launcher shared global configuration";
-  report.backgroundGlobalConfiguration = await verifyBackgroundGlobalConfiguration();
-  report.checks.push("installed Repo Memory launcher and foreground both use the configured global model and provider");
+  if (profile === "full" || includeRepoMemory) {
+    stage = "installed background launcher shared global configuration";
+    report.backgroundGlobalConfiguration = await verifyBackgroundGlobalConfiguration();
+    report.checks.push("installed Repo Memory launcher and foreground both use the configured global model and provider");
+
+  }
 
   const skillRoot = join(status.codexAdapter.codexSkills.rootPath, "memorax-code");
   const installedManifest = JSON.parse(await readFile(join(skillRoot, "..", "..", ".codex-plugin", "plugin.json"), "utf8"));
@@ -147,9 +156,9 @@ try {
   stage = "native identities, selected content coverage and outbound fixture checks";
   await verifyNativeRollouts();
   check(harness.serverErrors.length === 0, "LOCAL_RECEIVER_REPORTED_FAILURE");
-  check(harness.modelRequests.length === 11, "UNEXPECTED_NATIVE_MODEL_REQUEST_COUNT");
-  check(harness.memoryRequests.length === 11, "UNEXPECTED_TOTAL_MEMORY_REQUEST_COUNT");
-  check(harness.memoryRequests.filter((request) => request.path === "/v1/memories/search").length === 3, "UNEXPECTED_AUTOMATIC_SEARCH");
+  check(harness.modelRequests.length === (profile === "probe" ? 7 : 11), "UNEXPECTED_NATIVE_MODEL_REQUEST_COUNT");
+  check(harness.memoryRequests.length === (profile === "probe" ? 5 : 11), "UNEXPECTED_TOTAL_MEMORY_REQUEST_COUNT");
+  check(harness.memoryRequests.filter((request) => request.path === "/v1/memories/search").length === (profile === "probe" ? 1 : 3), "UNEXPECTED_AUTOMATIC_SEARCH");
   for (const request of harness.memoryRequests) {
     check(request.authorization === `Token ${fixtureKey}`, "MEMORY_AUTHORIZATION_MISMATCH");
     const payload = JSON.stringify(request.body);
@@ -169,13 +178,13 @@ try {
     reasoningFixtureIncluded: outbound.includes(reasoningCanary), commentaryFixtureIncluded: outbound.includes(commentaryCanary),
     toolFixtureIncluded: outbound.includes(toolCanary) };
   report.status = "PASS";
-  report.nativeSessions = 2;
+  report.nativeSessions = profile === "probe" ? 1 : 2;
   report.nativeTurns = expectedTurns.length;
   report.mainChainModelRequests = harness.modelRequests.length;
-  report.modelRequests = harness.modelRequests.length + 2;
-  report.memoryRequests = { automaticAdd: 6, explicitAdd: 2, explicitSearch: 3 };
+  report.modelRequests = harness.modelRequests.length + (profile === "full" || includeRepoMemory ? 2 : 0);
+  report.memoryRequests = { automaticAdd: expectedTurns.length, explicitAdd: profile === "probe" ? 1 : 2, explicitSearch: profile === "probe" ? 1 : 3 };
   report.skillExecutionMode = "scripted model commands; natural-language instruction following is not evaluated";
-  report.explicitMemoryScope = { requestsValidated: 5, scope: "workspace-name.v1", searchSessionField: "absent",
+  report.explicitMemoryScope = { requestsValidated: profile === "probe" ? 2 : 5, scope: "workspace-name.v1", searchSessionField: "absent",
     directAddSessionSource: "--session-id", nativeSkillScopeSource: "CODEX_THREAD_ID", nativeSkillAddSessionSource: "memorax-cli default" };
   report.model = fixtureModel;
   report.provider = "local_native";
@@ -192,6 +201,7 @@ try {
   try { await harness?.close(); report.cleanup = "PASS"; }
   catch (error) { report.status = "FAIL"; report.cleanup = error.nativeCode ?? "NATIVE_CLEANUP_FAILED"; }
 }
+writeSuiteReceipt("codex-native-check", report);
 console.log(JSON.stringify(report, null, 2));
 if (report.status !== "PASS") process.exitCode = 1;
 
@@ -261,7 +271,7 @@ function verifyExplicitRequest(request, { operation, value, reason, sessionId })
 
 async function verifyNativeRollouts() {
   const paths = (await readdir(join(harness.codexHome, "sessions"), { recursive: true })).filter((path) => path.endsWith(".jsonl"));
-  check(paths.length === 2, "NATIVE_ROLLOUT_COUNT_MISMATCH");
+  check(paths.length === (profile === "probe" ? 1 : 2), "NATIVE_ROLLOUT_COUNT_MISMATCH");
   const turnIds = new Set();
   for (const path of paths) {
     const records = (await readFile(join(harness.codexHome, "sessions", path), "utf8")).trim().split(/\r?\n/).map(JSON.parse);

@@ -1,28 +1,39 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [[ $# -lt 2 || $# -gt 3 || ! "$(uname -s)" =~ ^(Darwin|Linux)$ ]]; then
-  echo "Usage (macOS/Linux): bash scripts/ci/opencode/opencode-install-check.sh TARBALL_DIR OPENCODE_VERSION [PREVIOUS_VERSION]" >&2
+# Parse optional profiles before legacy positional validation or installation.
+for argument in "$@"; do
+  case "$argument" in
+    --*) exec node "$(dirname "${BASH_SOURCE[0]}")/../shared/native-install-runner.mjs" opencode "$@" ;;
+  esac
+done
+if [[ -n "${MEMORAX_ACCEPTANCE_REPORT_PATH:-}" ]]; then
+  exec node "$(dirname "${BASH_SOURCE[0]}")/../shared/native-install-runner.mjs" opencode "$@"
+fi
+
+if [[ $# -ne 2 || ! "$(uname -s)" =~ ^(Darwin|Linux)$ ]]; then
+  echo "Usage (macOS/Linux): bash scripts/ci/opencode/opencode-install-check.sh TARBALL_DIR OPENCODE_VERSION" >&2
   exit 1
 fi
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 # Capture the evidence location before every command below runs with a cleared environment.
 evidence_dir="${MEMORAX_CI_EVIDENCE_DIR:-}"
+receipt_dir="${MEMORAX_NATIVE_SUITE_RESULT_DIR:-}"
+github_actions="${GITHUB_ACTIONS:-false}"
 evidence_tool="$repo_root/scripts/ci/shared/ci-evidence.mjs"
 tarball_dir="$(cd "$1" && pwd)"
 opencode_version="$2"
-previous_version="${3:-0.1.18}"
 npm_command="$(command -v npm)"
-for version in "$opencode_version" "$previous_version"; do
+for version in "$opencode_version"; do
   [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
-    echo 'Client and previous package versions must be exact stable versions.' >&2
+    echo 'Client versions must be exact stable versions.' >&2
     exit 1
   }
 done
 set -- "$tarball_dir"/memorax-memorax-code-*.tgz
 if [[ $# -ne 1 || ! -f "$1" ]]; then
-  echo 'Expected exactly one MemoraX Code tarball; run make npm-package-check first.' >&2
+  echo 'Expected exactly one MemoraX Code tarball; run make npm-package-build (or make npm-package-check) first.' >&2
   exit 1
 fi
 tarball="$1"
@@ -66,7 +77,7 @@ ledger() {
 }
 # Only the test runners receive the evidence location; npm and product commands do not.
 isolated_suite() {
-  isolated env MEMORAX_CI_EVIDENCE_DIR="$evidence_dir" "$@"
+  isolated env MEMORAX_NATIVE_SUITE_RESULT_DIR="$receipt_dir" GITHUB_ACTIONS="$github_actions" MEMORAX_CI_EVIDENCE_DIR="$evidence_dir" "$@"
 }
 run_suite() {
   local suite="$1" status=0
@@ -106,7 +117,7 @@ package_root="$test_root/npm/lib/node_modules/@memorax/memorax-code"
 opencode="$test_root/npm/bin/opencode"
 ledger phase suites
 run_suite opencode-install-smoke isolated_suite node "$repo_root/scripts/ci/opencode/opencode-install-smoke.mjs" \
-  "$package_root" "$opencode" "$tarball" "$npm_command" "$previous_version" \
+  "$package_root" "$opencode" "$tarball" "$npm_command" \
   "$test_root/terminal/node_modules/node-pty" "$repo_root/scripts/ci/opencode/opencode-setup-pty.mjs" "$opencode_version"
 run_suite opencode-native-check isolated_suite node "$repo_root/scripts/ci/opencode/opencode-native-check.mjs" "$package_root" "$opencode"
 run_suite opencode-permissions-check isolated_suite node "$repo_root/scripts/ci/opencode/opencode-permissions-check.mjs" "$package_root" "$opencode"

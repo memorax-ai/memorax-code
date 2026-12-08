@@ -1214,6 +1214,7 @@ native content records when available. The selected sources are:
 | CodeBuddy/WorkBuddy | Selected transcript user record, when supplied | Selected completed assistant record, when supplied |
 | Trae | Persisted prompt Hook observation | Stop Hook observation |
 | Cursor | Persisted prompt Hook observation | Matching response Hook observation |
+| Qoder | Selected transcript user record, when supplied | Selected terminal assistant record, when supplied |
 | Antigravity | Explicit user step’s `created_at` | Final model step’s `created_at` |
 
 A native record timestamp is not necessarily the exact UI submit or last-token
@@ -1382,9 +1383,10 @@ where the native runner exposes a task-scoped control:
   when that variant exists and leaves provider-specific parameter mapping to
   OpenCode. Otherwise, or if model metadata cannot be read, it preserves the
   native model and agent defaults, including any selected variant.
-- DSH's managed headless Profile and Cursor's and Qoder's inherited-model subagents retain
-  their native reasoning settings. Their current integration paths do not
-  expose an independent per-task effort override. Trae has no automatic runner.
+- DSH's managed headless Profile, Cursor's and Qoder's inherited-model
+  subagents, and Antigravity's native subagent retain their native model and
+  reasoning settings. Their current integration paths do not expose an
+  independent per-task effort override. Trae has no automatic runner.
 
 These overrides leave model selection to the native client and do not modify
 user configuration or foreground conversation settings. Model support and
@@ -1392,13 +1394,14 @@ native client handling determine the effective effort; `medium` is not a fixed
 token budget. Explicit foreground Skill execution keeps the foreground agent's
 settings.
 
-CodeBuddy/WorkBuddy repository jobs run the headless client under a bounded
-worker. `MEMORAX_CODE_REPO_MEMORY_JOB_TIMEOUT_MS` sets the client execution
-limit (default `600000` ms); `MEMORAX_CODE_REPO_MEMORY_JOB_KILL_GRACE_MS` sets
-the grace period before the worker force-terminates a client that ignores
-`SIGTERM` (default `5000` ms). A timeout is recorded as
-`codebuddy_timeout` (or `<runner>_timeout`) in the job state, so a stalled
-headless client cannot leave an active job and repository marker indefinitely.
+Supervised headless CLI repository jobs (such as Codex, Claude Code, DSH,
+CodeBuddy, and WorkBuddy) run under a bounded worker.
+`MEMORAX_CODE_REPO_MEMORY_JOB_TIMEOUT_MS` sets the client execution limit
+(default `600000` ms); `MEMORAX_CODE_REPO_MEMORY_JOB_KILL_GRACE_MS` sets the
+grace period before the worker force-terminates a client that ignores `SIGTERM`
+(default `5000` ms). A timeout is recorded as `<runner>_timeout` (for example,
+`codebuddy_timeout`) in the job state, so a stalled headless client cannot leave
+an active job and repository marker indefinitely.
 
 A relevant repo-read runs supervised maintenance in the background-capable
 client integrations. The configured policy may select a build, update, or
@@ -1633,6 +1636,7 @@ Common operator settings are:
 | `MEMORAX_CODE_BACKEND_ALLOW_EXTERNAL` | Allow an explicitly intended non-loopback bind |
 | `MEMORAX_CODE_BACKEND_LOOPBACK_AUTH` | Control token use on loopback |
 | `MEMORAX_CODE_BACKEND_LOG` | Override the managed Backend log path |
+| `MEMORAX_CODE_BACKEND_DEBUG_REQUESTS` | Set to `true` before starting/restarting the managed Backend to enable verbose local request/event debug logs |
 
 External binds fail unless explicitly allowed and protected by a Backend
 token. Persistent connection, token, and PID records live under

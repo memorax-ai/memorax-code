@@ -66,7 +66,7 @@ function fixture(platform = "linux") {
 }
 
 test("Repo Memory tools require native context, then parent Task and child claim/finish in order", () => {
-  for (const platform of ["linux", "darwin", "win32"]) {
+  for (const platform of ["linux"]) {
     const f = fixture(platform);
     assert.deepEqual({ ...f.run({ ...f.parent, requestContextCloseCount: 0 }, []) }, { kind: "requestContext" });
     assert.equal(f.repoMemory.request, undefined);

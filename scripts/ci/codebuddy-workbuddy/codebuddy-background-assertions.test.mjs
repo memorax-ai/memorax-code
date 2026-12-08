@@ -6,7 +6,7 @@ import { dirname, join, resolve } from "node:path";
 import test from "node:test";
 import { fixtureModel } from "./codebuddy-native-support.mjs";
 import { assertBackgroundJob, assertBackgroundModelRequests, assertBackgroundNoopResult, assertForegroundResult,
-  assertGlobalConfiguration, backgroundInputText, backgroundProcessesExited, modelEnvironmentOverrides,
+  assertGlobalConfiguration, backgroundInputText, backgroundProcessesExited, canonicalizeBackgroundJob, modelEnvironmentOverrides,
   summarizeBackgroundJobs, readBackgroundStartDiagnostic, summarizeBackgroundHookFailures, workerPromptMarker, foregroundPrompt, foregroundPromptForClient, foregroundAnswer, backgroundAnswer,
 } from "./codebuddy-background-assertions.mjs";
 
@@ -78,6 +78,46 @@ test("CodeBuddy background job pins the native launcher, plugin, repository and 
     { jobId: "different" }, { runId: "invalid" }, { status: "unknown" }, { mode: "update" }]) {
     assert.throws(() => assertBackgroundJob({ ...job(), ...change }, context), { nativeCode: "BACKGROUND_JOB_AUTHORITY_MISMATCH" });
   }
+});
+
+test("CodeBuddy background job canonicalizes Windows 8.3 short-path aliases without relaxing path mismatches", async () => {
+  const shortRoot = resolve("fixture-short");
+  const aliasCommand = join(shortRoot, "bin", "codebuddy");
+  const aliasPlugin = join(shortRoot, "plugin");
+  const aliasRepo = join(shortRoot, "repo");
+  const aliasJobDir = join(shortRoot, "jobs", "job-fixture");
+  const aliasMap = new Map([
+    [aliasCommand, context.codebuddyCommand],
+    [aliasPlugin, context.pluginRoot],
+    [aliasRepo, context.repository],
+    [aliasJobDir, dirname(context.jobPath)],
+  ]);
+  const resolvePath = async (value) => {
+    if (aliasMap.has(value)) return aliasMap.get(value);
+    throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+  };
+  const aliased = {
+    ...job(),
+    repo: aliasRepo,
+    command: [aliasCommand, "--plugin-dir", aliasPlugin, ...job().command.slice(3)],
+    finalMessagePath: join(aliasJobDir, "final-message.txt"),
+    outputLogPath: join(aliasJobDir, "output.log"),
+  };
+  assert.throws(
+    () => assertBackgroundJob({ ...job(), command: aliased.command }, context),
+    { nativeCode: "BACKGROUND_JOB_COMMAND_MISMATCH" },
+  );
+  assertBackgroundJob(await canonicalizeBackgroundJob(aliased, resolvePath), context);
+  const canonicalForeign = await canonicalizeBackgroundJob(
+    { ...aliased, command: [aliasCommand, "--plugin-dir", resolve("fixture/other-plugin"), ...job().command.slice(3)] },
+    resolvePath,
+  );
+  assert.throws(() => assertBackgroundJob(canonicalForeign, context), { nativeCode: "BACKGROUND_JOB_COMMAND_MISMATCH" });
+  const canonicalMissing = await canonicalizeBackgroundJob(
+    { ...aliased, command: [aliasCommand, "--plugin-dir", "nonexistent-plugin", ...job().command.slice(3)] },
+    resolvePath,
+  );
+  assert.throws(() => assertBackgroundJob(canonicalMissing, context), { nativeCode: "BACKGROUND_JOB_COMMAND_MISMATCH" });
 });
 
 for (const client of ["codebuddy", "workbuddy"]) {

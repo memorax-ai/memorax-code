@@ -126,13 +126,13 @@ function invocation(fx, { evidence = fx.evidence, failing = {}, failLedger = [],
     // GitHub runs a pwsh step as a dot-sourced script that exits with $LASTEXITCODE.
     const step = join(fx.root, "github-step.ps1");
     const version = { codex: "-CodexVersion", opencode: "-OpenCodeVersion", claude: "-ClaudeVersion", codebuddy: "-CodeBuddyVersion" }[fx.client];
-    const mode = workbuddy ? ` -PreviousVersion '0.1.18' -Client workbuddy -WorkBuddyCommand '${fx.bundled}'` : "";
+    const mode = workbuddy ? ` -Client workbuddy -WorkBuddyCommand '${fx.bundled}'` : "";
     writeFileSync(step, ["$ErrorActionPreference = 'stop'",
       `& '${fx.wrapper}' -TarballDirectory '${join(fx.root, "tarballs")}' ${version} '0.0.0'${mode}`,
       "if ((Test-Path -LiteralPath variable:\\LASTEXITCODE)) { exit $LASTEXITCODE }", ""].join("\r\n"));
     return { command: "pwsh", args: ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", `. '${step}'`], env };
   }
-  const mode = workbuddy ? ["0.1.18", "workbuddy", fx.bundled] : [];
+  const mode = workbuddy ? ["workbuddy", fx.bundled] : [];
   return { command: "bash", args: [fx.wrapper, join(fx.root, "tarballs"), "0.0.0", ...mode], env };
 }
 

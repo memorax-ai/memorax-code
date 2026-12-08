@@ -4,22 +4,21 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
-const usage = "Usage: node scripts/ci/claude/claude-e2e.mjs [TARBALL_DIR] [CLAUDE_VERSION] [PREVIOUS_VERSION]";
+const usage = "Usage: node scripts/ci/claude/claude-e2e.mjs [TARBALL_DIR] [CLAUDE_VERSION]";
 if (process.argv.length === 3 && ["--help", "-h"].includes(process.argv[2])) {
-  console.log(`${usage}\nDefaults: dist/npm/tarballs, Claude 2.1.277, previous package 0.1.18.`);
+  console.log(`${usage}\nDefaults: dist/npm/tarballs, Claude 2.1.277.`);
   process.exit(0);
 }
-const [tarballDirectory = resolve(repoRoot, "dist/npm/tarballs"), version = "2.1.277",
-  previousVersion = "0.1.18"] = process.argv.slice(2);
-if (process.argv.length > 5 || ![version, previousVersion].every((value) => /^\d+\.\d+\.\d+$/.test(value))) {
+const [tarballDirectory = resolve(repoRoot, "dist/npm/tarballs"), version = "2.1.277"] = process.argv.slice(2);
+if (process.argv.length > 4 || !/^\d+\.\d+\.\d+$/.test(version)) {
   throw new Error(usage);
 }
 const windows = process.platform === "win32";
 const command = windows ? "pwsh" : "bash";
 const args = windows
   ? ["-NoProfile", "-File", resolve(repoRoot, "scripts/ci/claude/claude-install-check.ps1"),
-    "-TarballDirectory", resolve(tarballDirectory), "-ClaudeVersion", version, "-PreviousVersion", previousVersion]
-  : [resolve(repoRoot, "scripts/ci/claude/claude-install-check.sh"), resolve(tarballDirectory), version, previousVersion];
+    "-TarballDirectory", resolve(tarballDirectory), "-ClaudeVersion", version]
+  : [resolve(repoRoot, "scripts/ci/claude/claude-install-check.sh"), resolve(tarballDirectory), version];
 const child = spawn(command, args, { cwd: repoRoot, stdio: "inherit" });
 if (!windows) {
   for (const signal of ["SIGINT", "SIGTERM"]) {

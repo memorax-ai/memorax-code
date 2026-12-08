@@ -202,11 +202,11 @@ test("a PID record and its process are separate observations, including a record
 
 test("installed package versions and transition records keep absent, unreadable, unparseable and unrecognized states apart", async (t) => {
   const { entrypoint, stateHome, packageJson, transition } = await stateRoot(t);
-  const readers = stateReaders({ entrypoint, stateHome, argv: ["node", "smoke", "", "", "", "", "0.1.18"], expectedPackageVersion: "0.1.21" });
+  const readers = stateReaders({ entrypoint, stateHome, expectedPackageVersion: "0.1.21" });
   for (const [contents, expected] of [
     [undefined, { file: "absent" }], ["{", { file: "unparseable" }],
     [{ version: "0.1.21" }, { file: "present", version: "0.1.21", relation: "candidate" }],
-    [{ version: "0.1.18" }, { file: "present", version: "0.1.18", relation: "previous" }],
+    [{ version: "0.1.18" }, { file: "present", version: "0.1.18", relation: "other" }],
     [{ version: "0.1.19" }, { file: "present", version: "0.1.19", relation: "other" }],
     [{ version: privateText }, { file: "present", relation: "invalid_version" }],
   ]) {
@@ -236,14 +236,14 @@ test("the failure snapshot keeps every other item when one cannot be observed", 
   await writeState(transition, { version: 1, state: "retired", sourceVersion: "0.1.18" });
   await writeState(pidFile, { pid: process.pid });
   const readers = stateReaders({ entrypoint, stateHome, trackedBackends: [{ pid: process.pid }],
-    argv: ["node", "smoke", "", "", "", "", "0.1.18"], expectedPackageVersion: "0.1.21" });
+    expectedPackageVersion: "0.1.21" });
   // `registryRequests` is declared in the smoke and stays undefined until the upgrade scenario starts its registry.
   const evidence = createEvidenceRecorder({ suite: "codex-install-smoke", client: "codex" });
   const snapshot = async (context) => plain(await runnerFunction("snapshotFailureState",
     { ...readers, evidence, boundedObservation, registryRequests: undefined, ...context })());
   assert.deepEqual(await snapshot({ registryRequests: { manifest: 2, artifact: 0, rejectedArtifact: 1, extra: privateText } }), {
     entrypoint: { status: "present" },
-    installedPackage: { file: "present", version: "0.1.18", relation: "previous" },
+    installedPackage: { file: "present", version: "0.1.18", relation: "other" },
     packageTransition: { file: "present", recordVersion: 1, state: "retired", sourceVersion: "0.1.18" },
     backendPid: { file: "present", process: "alive", tracked: true },
     registryRequests: { manifest: 2, artifact: 0, rejectedArtifact: 1 },

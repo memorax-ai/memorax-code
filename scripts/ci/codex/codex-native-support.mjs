@@ -1,3 +1,4 @@
+import { removeNativeFixture } from "../shared/native-profile.mjs";
 import { execFile, spawn } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
@@ -166,7 +167,7 @@ export async function createNativeHarness({ packageRoot, codexCommand, label = "
         cleanupStage = "TEMPORARY_STATE";
         // Filesystem handles can finish closing after the observed processes exit.
         // A bounded retry must still remove the entire owned directory to pass.
-        await rm(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+        if (!cleanupError) await removeNativeFixture(root);
       } catch (error) { cleanupError ??= describeCleanup(error); }
     }
     if (cleanupError) throw cleanupError;
