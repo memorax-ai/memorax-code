@@ -1,10 +1,11 @@
-import { constants } from "node:fs";
+import { constants, readdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve, win32 } from "node:path";
 import { commandPathAccessible, readPackageMetadata, stringValue } from "../package-command.mjs";
 
 const APP_NAMES = ["WorkBuddy.app", "CodeBuddy.app"];
 const BUNDLED_SEGMENTS = ["Contents", "Resources", "app.asar.unpacked", "cli", "bin", "codebuddy"];
+const WINDOWS_VERSION_SEGMENT = /^(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*)){2,3}$/;
 const WINDOWS_SEGMENTS = [
   ["resources", "app.asar.unpacked", "cli", "bin", "codebuddy"],
   ["resources", "app.asar.unpacked", "cli", "bin", "codebuddy.exe"],
@@ -55,7 +56,7 @@ export function codeBuddyMetadataClient(metadata, { workBuddyHome, env = process
 
 export function isWorkBuddyBundledCommand(command) {
   return typeof command === "string"
-    && /(?:\/(?:WorkBuddy|CodeBuddy)\.app\/Contents\/Resources\/|\/(?:WorkBuddy|CodeBuddy)\/resources\/)app\.asar\.unpacked\/cli\/bin\/codebuddy(?:\.exe)?$/i.test(command.replaceAll("\\", "/"));
+    && /(?:\/(?:WorkBuddy|CodeBuddy)\.app\/Contents\/Resources\/|\/(?:WorkBuddy|CodeBuddy)(?:\/versions\/(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*)){2,3})?\/resources\/)app\.asar\.unpacked\/cli\/bin\/codebuddy(?:\.exe)?$/i.test(command.replaceAll("\\", "/"));
 }
 
 export function readCodeBuddyPackageMetadata(pluginRoot) {
@@ -71,6 +72,7 @@ export function resolveHookCodeBuddyCommand({
   homeDir = homedir(),
   platform = process.platform,
   pathExists = (command) => commandPathAccessible(command, platform === "win32" ? constants.F_OK : constants.X_OK),
+  listDirectory = defaultListDirectory,
 } = {}) {
   const metadata = readCodeBuddyPackageMetadata(stringValue(pluginRoot) ?? stringValue(env.CODEBUDDY_PLUGIN_ROOT));
   const metadataClient = codeBuddyMetadataClient(metadata, { env, platform });
@@ -85,12 +87,12 @@ export function resolveHookCodeBuddyCommand({
     : stringValue(env.MEMORAX_CODE_CODEBUDDY_COMMAND) ?? stringValue(env.CODEBUDDY_CLI_PATH);
   if (configured) return configured;
   if (selectedClient === "codebuddy") return "codebuddy";
-  const bundled = findBundledWorkBuddyCommand({ env, homeDir, platform, pathExists });
+  const bundled = findBundledWorkBuddyCommand({ env, homeDir, platform, pathExists, listDirectory });
   if (bundled) return bundled;
   throw new Error("WorkBuddy runtime is unavailable; set MEMORAX_CODE_WORKBUDDY_COMMAND or WORKBUDDY_CODEBUDDY_PATH");
 }
 
-export function findBundledWorkBuddyCommand({ env, homeDir, platform, pathExists, applicationRoots, windowsRoots }) {
+export function findBundledWorkBuddyCommand({ env, homeDir, platform, pathExists, listDirectory = defaultListDirectory, applicationRoots, windowsRoots }) {
   if (platform === "darwin") {
     const roots = applicationRoots === undefined ? [join(homeDir, "Applications"), "/Applications"] : applicationRoots;
     for (const root of roots) {
@@ -107,6 +109,15 @@ export function findBundledWorkBuddyCommand({ env, homeDir, platform, pathExists
       stringValue(env["ProgramFiles(x86)"]),
     ) : windowsRoots;
     for (const root of roots) {
+      // WorkBuddy 5.12.3+ installs Windows payloads under versions/<version>/;
+      // check newer versioned directories before the legacy flat resources layout.
+      const versions = listWindowsWorkBuddyVersions(win32.join(root, "versions"), listDirectory, platform);
+      for (const version of versions) {
+        for (const segments of WINDOWS_SEGMENTS) {
+          const command = win32.join(root, "versions", version, ...segments);
+          if (pathExists(command, platform)) return command;
+        }
+      }
       for (const segments of WINDOWS_SEGMENTS) {
         const command = win32.join(root, ...segments);
         if (pathExists(command, platform)) return command;
@@ -114,6 +125,35 @@ export function findBundledWorkBuddyCommand({ env, homeDir, platform, pathExists
     }
   }
   return undefined;
+}
+
+function defaultListDirectory(directory) {
+  try {
+    return readdirSync(directory, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory())
+      .map((entry) => entry.name);
+  } catch {
+    return [];
+  }
+}
+
+function listWindowsWorkBuddyVersions(versionsDir, listDirectory, platform) {
+  const entries = listDirectory(versionsDir, platform);
+  if (!Array.isArray(entries)) return [];
+  return entries
+    .filter((entry) => typeof entry === "string" && WINDOWS_VERSION_SEGMENT.test(entry))
+    .sort(compareNumericVersions);
+}
+
+function compareNumericVersions(left, right) {
+  const leftParts = left.split(".").map(Number);
+  const rightParts = right.split(".").map(Number);
+  const length = Math.max(leftParts.length, rightParts.length);
+  for (let index = 0; index < length; index += 1) {
+    const diff = (rightParts[index] ?? 0) - (leftParts[index] ?? 0);
+    if (diff !== 0) return diff;
+  }
+  return rightParts.length - leftParts.length;
 }
 
 export function workBuddyWindowsRoots(localAppData, programFiles = "C:\\Program Files", programFilesX86 = "C:\\Program Files (x86)") {

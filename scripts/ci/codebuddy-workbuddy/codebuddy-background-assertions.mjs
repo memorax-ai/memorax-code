@@ -46,6 +46,32 @@ export function assertForegroundResult(events) {
   return init[0];
 }
 
+async function canonicalizeExistingPath(value, resolvePath) {
+  if (typeof value !== "string" || !value) return value;
+  try { return await resolvePath(value); } catch { return value; }
+}
+
+async function canonicalizeOutputPath(value, resolvePath) {
+  if (typeof value !== "string" || !value) return value;
+  try { return join(await resolvePath(dirname(value)), basename(value)); } catch { return value; }
+}
+
+export async function canonicalizeBackgroundJob(job, resolvePath = realpath) {
+  if (!job || typeof job !== "object" || Array.isArray(job)) return job;
+  const command = Array.isArray(job.command)
+    ? await Promise.all(job.command.map((part, index) => (index === 0 || index === 2
+      ? canonicalizeExistingPath(part, resolvePath)
+      : part)))
+    : job.command;
+  return {
+    ...job,
+    repo: await canonicalizeExistingPath(job.repo, resolvePath),
+    command,
+    finalMessagePath: await canonicalizeOutputPath(job.finalMessagePath, resolvePath),
+    outputLogPath: await canonicalizeOutputPath(job.outputLogPath, resolvePath),
+  };
+}
+
 export function assertBackgroundJob(job, { jobPath, repository, snapshotHead, codebuddyCommand, pluginRoot, client = "codebuddy" }) {
   check(client === "codebuddy" || client === "workbuddy", "NATIVE_CLIENT_INVALID");
   check(job?.version === 1 && job.runner === client && job.mode === "build" && job.repo === repository
