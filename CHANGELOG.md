@@ -6,6 +6,33 @@ behavior.
 
 ## Unreleased
 
+## [0.1.26] - 2026-12-08
+
+### Fixed
+
+- Setup and lifecycle commands now discover the bundled WorkBuddy CLI on
+  Windows under versioned `versions/<version>/resources/app.asar.unpacked/cli/`
+  install layouts (preferring the highest numeric version) while retaining
+  compatibility with legacy flat `resources/` layouts.
+- Setup and lifecycle commands now discover the Codex runtime when macOS
+  `Codex.app` or `ChatGPT.app` stores it inside the nested
+  `codex-cli/CodexCLI.app` bundle, even when no Codex CLI is on `PATH`.
+- Unqualified `memorax-code uninstall` now cleans the union of active and
+  configured clients instead of falsely reporting `partial_client_uninstall`
+  when `activeClients` omits a client still enabled in `config.toml`, while
+  keeping `stop` and explicit `--clients` partial uninstall protection
+  unchanged.
+- `memorax-code update --recover` and automatic update recovery now complete
+  interrupted `retiring` package transitions with bounded lifecycle deadlines
+  and confirmed process-tree termination (including Windows clientless package
+  replacement), and record unconfirmed terminations as
+  `process-tree-unconfirmed` in diagnostics. Installations at or below 0.1.25
+  stuck in `retiring` can upgrade through the one-installation
+  `MEMORAX_CODE_RECOVER_RETIRING=1` recovery entrypoint. See
+  [npm package transition fails](docs/troubleshooting.md#npm-package-transition-fails)
+  and
+  [Upgrade an older installation stuck in `retiring`](docs/troubleshooting.md#upgrade-an-older-installation-stuck-in-retiring).
+
 ## [0.1.25] - 2026-12-01
 
 ### Added
