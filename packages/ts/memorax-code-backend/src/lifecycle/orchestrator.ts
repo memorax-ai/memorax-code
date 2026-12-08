@@ -584,7 +584,7 @@ async function executeMemoraxCodeStop(
   const quiescedDsh = clients.dsh && dshLifecycle
     ? await dshLifecycle.quiesce?.({ argv, serviceOptions })
     : undefined;
-  if (quiescedDsh?.ok === false) {
+  if (packageReplacement ? quiescedDsh?.ok !== true : quiescedDsh?.ok === false) {
     return {
       report: {
         ok: false,
@@ -619,8 +619,12 @@ async function executeMemoraxCodeStop(
       remainingClients: activeClients,
     };
   }
-  const adapters = await disableAdapters({ argv, serviceOptions }, id => clients[id] === true, dshLifecycle);
-  const adaptersOk = Object.values(adapters).every(report => report.ok !== false);
+  const adapters: ClientAdapterReports = packageReplacement
+    ? { dshAdapter: quiescedDsh }
+    : await disableAdapters({ argv, serviceOptions }, id => clients[id] === true, dshLifecycle);
+  const adaptersOk = packageReplacement
+    ? quiescedDsh?.ok === true
+    : Object.values(adapters).every(report => report.ok !== false);
   const backend = stoppedBackend
     ?? (adaptersOk
       ? preservedBackendResult(serviceOptions, "active_clients_remaining")

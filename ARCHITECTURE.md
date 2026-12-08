@@ -174,14 +174,30 @@ Non-obvious control-plane invariants (implementation details live in
   durability are distinct steps (never rewrite a published `retired` record
   back to `retiring`). A failed npm update remains a failed result even when
   the prior Backend service is successfully restored.
+- **DSH package-replacement quiesce**: during package replacement
+  (`MEMORAX_CODE_PACKAGE_REPLACEMENT=1`), `stop` quiesces managed DSH runtime
+  authority in place and stops the Backend without invoking `dsh` or mutating
+  installed Profiles, their runtime generation, managed Profile claims, or
+  active-client intent (which replacement `start` still prefers over
+  `config.toml`); ordinary `stop`, `uninstall`, and explicit deselection still
+  remove the managed plugin via DSH's plugin manager. Quiescence revokes
+  automatic handling and Backend recovery (not a whole-machine power-loss
+  guarantee); the static bundled Skill remains readable, and a DSH process
+  launched while quiescent must restart or reload the plugin after activation.
+  See [DSH configuration](docs/configuration.md#deepseek-harness-integration-paths)
+  and [DSH troubleshooting](docs/troubleshooting.md#deepseek-harness-profile-integration-is-inactive).
 - **Bounded termination & Windows confirmation limit**: on POSIX, the outer
   supervisor owns the transient process group and requires bounded termination
   (`ESRCH`). On Windows, `install.retire` may confirm only a clean
-  `stop --clients none` that executes no external client-native commands (with
-  DSH skipped as `not_managed`); that narrow confirmation **cannot** be
-  extrapolated to prove all historical or third-party child processes exited,
-  and does not cover `start`, managed DSH exits, dead updaters, or power loss.
-  Record age and the absence of an update lock never prove an installer exited.
+  `stop --clients none` that executes no external client-native commands and
+  reports only a successful `dsh-plugin-quiesce` (either skipped/unmanaged with
+  `reason: "not_managed"`, or managed, non-skipped, and quiesced with both
+  `enabled: false` and `authorityEnabled: false`; a `dsh-plugin-disable` report
+  does not qualify). That narrow confirmation **cannot** be extrapolated to
+  prove all historical or third-party child processes exited, and does not cover
+  `start`, failed-stop native-command compensation/reactivation, dead updaters,
+  or power loss. Record age and the absence of an update lock never prove an
+  installer exited.
 - **Install watchdog self-cleanup**: the running managed Backend preloads
   removal handlers in memory so `npm uninstall -g` cleanup still works after
   package files disappear from disk.

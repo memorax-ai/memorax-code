@@ -823,6 +823,135 @@ test("failed rollback removal retains ownership of the residual Profile", async 
   assert.equal(existsSync(statePath), false);
 });
 
+for (const value of [null, false, 0, "", [], true, 1, "invalid"]) {
+  test(`DSH rejects raw JSON state ${JSON.stringify(value)} rather than treating it as absent`, async (t) => {
+    const { initialOptions, statePath } = await createReconciliationFixture(t);
+    writeJson(statePath, value);
+    const original = readFileSync(statePath, "utf8");
+    const options = { ...initialOptions, runDsh: () => assert.fail("invalid state must not invoke DSH") };
+    const status = collectDshAdapterStatus(options);
+    assert.equal(status.ok, false);
+    assert.equal(status.reason, "state_invalid");
+    await withDshPluginLifecycleLock(options, (lifecycle) => {
+      for (const operation of ["status", "quiesce", "disable", "remove", "ensureInstalled", "activate"]) {
+        const report = lifecycle[operation]();
+        assert.equal(report.ok, false, operation);
+        assert.equal(report.reason, "state_invalid", operation);
+        assert.equal(report.skipped, undefined, operation);
+        assert.equal(readFileSync(statePath, "utf8"), original, operation);
+      }
+    });
+  });
+}
+
+test("DSH treats an absent state file as unmanaged without creating it or invoking DSH", async (t) => {
+  const { initialOptions, statePath, profilesRoot } = await createReconciliationFixture(t);
+  // Supply Profile-linked version metadata without a discoverable Windows CLI.
+  const dshPackageRoot = join(profilesRoot, "node_modules", "@deepseek-ai", "dsh");
+  mkdirSync(join(dshPackageRoot, "lib"), { recursive: true });
+  writeJson(join(dshPackageRoot, "package.json"), {
+    name: "@deepseek-ai/dsh", version: "0.1.0-rc.6", bin: { dsh: "lib/bin.js" },
+  });
+  writeFileSync(join(dshPackageRoot, "lib", "bin.js"), "#!/usr/bin/env node\n");
+  rmSync(statePath);
+  assert.equal(existsSync(statePath), false);
+  const runDsh = t.mock.fn(() => assert.fail("absent state must not invoke DSH"));
+  const options = {
+    ...initialOptions,
+    windowsCliResolution: { platform: "win32", whereOutput: "" },
+    runDsh,
+  };
+  const status = collectDshAdapterStatus(options);
+  assert.equal(status.ok, true);
+  assert.equal(status.managed, false);
+  assert.equal(status.reason, "not_managed");
+  assert.equal(status.skipped, true);
+  assert.equal(existsSync(statePath), false);
+  await withDshPluginLifecycleLock(options, (lifecycle) => {
+    assert.deepEqual(lifecycle.status(), {
+      ok: true, action: "dsh-plugin-status", runtime: "dsh",
+      installed: false, enabled: false, managed: false, profiles: [],
+    });
+    assert.equal(existsSync(statePath), false);
+    for (const operation of ["quiesce", "disable", "remove", "activate"]) {
+      assert.deepEqual(lifecycle[operation](), {
+        ok: true, action: `dsh-plugin-${operation}`, runtime: "dsh",
+        installed: false, enabled: false, managed: false, skipped: true, reason: "not_managed",
+      }, operation);
+      assert.equal(existsSync(statePath), false, operation);
+    }
+  });
+  assert.equal(existsSync(statePath), false);
+  assert.equal(runDsh.mock.callCount(), 0);
+});
+
+for (const unreadable of ["malformed JSON", "directory"]) {
+  test(`DSH fails closed on unreadable state (${unreadable})`, async (t) => {
+    const { initialOptions, statePath } = await createReconciliationFixture(t);
+    const malformed = "{not-valid-json\n";
+    if (unreadable === "directory") {
+      rmSync(statePath);
+      mkdirSync(statePath);
+    } else {
+      writeFileSync(statePath, malformed);
+    }
+    const runDsh = t.mock.fn(() => assert.fail("unreadable state must not invoke DSH"));
+    const options = { ...initialOptions, runDsh };
+    await withDshPluginLifecycleLock(options, (lifecycle) => {
+      for (const operation of ["collect", "status", "quiesce", "disable", "remove", "ensureInstalled", "activate"]) {
+        const report = operation === "collect" ? collectDshAdapterStatus(options) : lifecycle[operation]();
+        assert.equal(report.ok, false, operation);
+        assert.equal(report.reason, "state_unreadable", operation);
+        assert.equal(report.skipped, undefined, operation);
+        if (unreadable === "directory") {
+          assert.equal(fs.statSync(statePath).isDirectory(), true, operation);
+          assert.deepEqual(readdirSync(statePath), [], operation);
+        } else {
+          assert.equal(readFileSync(statePath, "utf8"), malformed, operation);
+        }
+      }
+    });
+    assert.equal(runDsh.mock.callCount(), 0);
+  });
+}
+
+test("disabled installed Profiles reuse their generation or replace it with add without removal", async (t) => {
+  const { root, initialOptions, statePath, profilesRoot, priorState, installAdapter } = await createReconciliationFixture(t);
+  await withDshPluginLifecycleLock(initialOptions, lifecycle => lifecycle.quiesce());
+  const mutations = [];
+  const options = {
+    ...initialOptions,
+    runDsh(invocation) {
+      if (invocation.args[0] === "--version") return { status: 0, stdout: "0.1.0-rc.6\n" };
+      const [, , name, operation, spec] = invocation.args;
+      assert.equal(JSON.parse(readFileSync(statePath, "utf8")).enabled, false);
+      assert.equal(operation, "add");
+      mutations.push({ name, spec });
+      installAdapter(name, spec.slice("file:".length));
+      return { status: 0 };
+    },
+  };
+  const reused = await withDshPluginLifecycleLock(options, lifecycle => lifecycle.ensureInstalled({ enabled: false }));
+  assert.equal(reused.ok, true);
+  assert.equal(reused.installed, true);
+  assert.equal(reused.enabled, false);
+  assert.deepEqual(mutations, []);
+  assert.equal(JSON.parse(readFileSync(statePath, "utf8")).runtimeBundleRoot, priorState.runtimeBundleRoot);
+
+  const replaced = await withDshPluginLifecycleLock({ ...options, memoraxCodeCommand: join(root, "next-cli.mjs") },
+    lifecycle => lifecycle.ensureInstalled({ enabled: false }));
+  const current = JSON.parse(readFileSync(statePath, "utf8"));
+  assert.equal(replaced.ok, true);
+  assert.equal(replaced.installed, true);
+  assert.equal(replaced.enabled, false);
+  assert.equal(current.enabled, false);
+  assert.notEqual(current.runtimeBundleRoot, priorState.runtimeBundleRoot);
+  assert.deepEqual(current.profiles, priorState.profiles);
+  assert.deepEqual(mutations, [{ name: "web", spec: `file:${current.runtimeBundleRoot}` }]);
+  assert.equal(JSON.parse(readFileSync(join(profilesRoot, "web", "package.json"), "utf8"))
+    .dependencies["@memorax-code/dsh-memorax-code"], `file:${current.runtimeBundleRoot}`);
+});
+
 test("quiesce publishes the inert authority without invoking DSH or removing Profiles", async (t) => {
   const root = mkdtempSync(join(tmpdir(), "memorax-code-dsh-quiesce-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -1117,124 +1246,128 @@ test("uses the selected DSH installation before the legacy Profile module tree",
   });
 });
 
-test("migrates the managed legacy package identity and restores it if reconciliation fails", async (t) => {
-  const fixture = await createReconciliationFixture(t);
-  const {
-    profilesRoot,
-    statePath,
-    initialOptions,
-    installAdapter,
-    removeAdapter,
-    priorState,
-  } = fixture;
-  const legacyPackageName = "@memorax-code/dsh-adapter";
-  const currentPackageName = "@memorax-code/dsh-memorax-code";
+for (const enabled of [true, false]) {
+  test(`migrates the managed legacy package identity and restores ${enabled ? "enabled" : "disabled"} authority on failure`, async (t) => {
+    const fixture = await createReconciliationFixture(t);
+    const {
+      profilesRoot,
+      statePath,
+      initialOptions,
+      installAdapter,
+      removeAdapter,
+      priorState,
+    } = fixture;
+    const legacyPackageName = "@memorax-code/dsh-adapter";
+    const currentPackageName = "@memorax-code/dsh-memorax-code";
 
-  removeAdapter("web", currentPackageName);
-  const legacyRuntimeBundleRoot = join(dirname(priorState.runtimeBundleRoot), "legacy-generation");
-  cpSync(priorState.runtimeBundleRoot, legacyRuntimeBundleRoot, { recursive: true });
-  const legacyRuntimeManifestPath = join(legacyRuntimeBundleRoot, "package.json");
-  writeJson(legacyRuntimeManifestPath, {
-    ...JSON.parse(readFileSync(legacyRuntimeManifestPath, "utf8")),
-    name: legacyPackageName,
-  });
-  const legacyMetadataPath = join(legacyRuntimeBundleRoot, ".memorax-code-package.json");
-  writeJson(legacyMetadataPath, {
-    ...JSON.parse(readFileSync(legacyMetadataPath, "utf8")),
-    runtimeBundleRoot: legacyRuntimeBundleRoot,
-  });
-  installAdapter("web", legacyRuntimeBundleRoot);
-  writeProfile(profilesRoot, "headless", [HEADLESS_BUNDLE_NAME]);
-  installAdapter("headless", legacyRuntimeBundleRoot);
-  let legacyState = {
-    ...priorState,
-    runtimeBundleRoot: legacyRuntimeBundleRoot,
-    profiles: ["headless", "web"],
-    updatedAt: "2026-08-15T13:00:00.000Z",
-  };
-  writeJson(statePath, legacyState);
+    removeAdapter("web", currentPackageName);
+    const legacyRuntimeBundleRoot = join(dirname(priorState.runtimeBundleRoot), "legacy-generation");
+    cpSync(priorState.runtimeBundleRoot, legacyRuntimeBundleRoot, { recursive: true });
+    const legacyRuntimeManifestPath = join(legacyRuntimeBundleRoot, "package.json");
+    writeJson(legacyRuntimeManifestPath, {
+      ...JSON.parse(readFileSync(legacyRuntimeManifestPath, "utf8")),
+      name: legacyPackageName,
+    });
+    const legacyMetadataPath = join(legacyRuntimeBundleRoot, ".memorax-code-package.json");
+    writeJson(legacyMetadataPath, {
+      ...JSON.parse(readFileSync(legacyMetadataPath, "utf8")),
+      runtimeBundleRoot: legacyRuntimeBundleRoot,
+    });
+    installAdapter("web", legacyRuntimeBundleRoot);
+    writeProfile(profilesRoot, "headless", [HEADLESS_BUNDLE_NAME]);
+    installAdapter("headless", legacyRuntimeBundleRoot);
+    let legacyState = {
+      ...priorState,
+      enabled,
+      runtimeBundleRoot: legacyRuntimeBundleRoot,
+      profiles: ["headless", "web"],
+      updatedAt: "2026-08-15T13:00:00.000Z",
+    };
+    writeJson(statePath, legacyState);
 
-  let failWeb = true;
-  const migrationOptions = {
-    ...initialOptions,
-    runDsh(invocation) {
-      if (invocation.args[0] === "--version") return { status: 0, stdout: "0.1.0-rc.6\n" };
-      const profileName = invocation.args[2];
-      const operation = invocation.args[3];
-      if (operation === "add") {
-        if (failWeb
-          && profileName === "web"
-          && invocation.args[4] !== `file:${legacyState.runtimeBundleRoot}`) {
-          return { status: 1 };
+    let failWeb = true;
+    const migrationOptions = {
+      ...initialOptions,
+      runDsh(invocation) {
+        if (invocation.args[0] === "--version") return { status: 0, stdout: "0.1.0-rc.6\n" };
+        const profileName = invocation.args[2];
+        const operation = invocation.args[3];
+        if (operation === "add") {
+          if (failWeb
+            && profileName === "web"
+            && invocation.args[4] !== `file:${legacyState.runtimeBundleRoot}`) {
+            return { status: 1 };
+          }
+          installAdapter(profileName, invocation.args[4].slice("file:".length));
+        } else {
+          removeAdapter(profileName, invocation.args[4]);
         }
-        installAdapter(profileName, invocation.args[4].slice("file:".length));
-      } else {
-        removeAdapter(profileName, invocation.args[4]);
-      }
-      return { status: 0 };
-    },
-  };
+        return { status: 0 };
+      },
+    };
 
-  const statusBeforeMigration = collectDshAdapterStatus(migrationOptions);
-  assert.equal(statusBeforeMigration.ok, true);
-  assert.equal(statusBeforeMigration.installed, true);
-  assert.equal(statusBeforeMigration.enabled, true);
-  const reactivated = await withDshPluginLifecycleLock(migrationOptions, (lifecycle) => {
-    const quiesced = lifecycle.quiesce();
-    assert.equal(quiesced.previouslyEnabled, true);
-    assert.equal(lifecycle.status().installed, true);
-    return lifecycle.activate();
-  });
-  assert.equal(reactivated.ok, true);
-  assert.equal(reactivated.enabled, true);
-  legacyState = JSON.parse(readFileSync(statePath, "utf8"));
+    const statusBeforeMigration = collectDshAdapterStatus(migrationOptions);
+    assert.equal(statusBeforeMigration.ok, true);
+    assert.equal(statusBeforeMigration.installed, true);
+    assert.equal(statusBeforeMigration.enabled, enabled);
+    const reactivated = await withDshPluginLifecycleLock(migrationOptions, (lifecycle) => {
+      const quiesced = lifecycle.quiesce();
+      assert.equal(quiesced.previouslyEnabled, enabled);
+      assert.equal(lifecycle.status().installed, true);
+      return enabled ? lifecycle.activate() : quiesced;
+    });
+    assert.equal(reactivated.ok, true);
+    assert.equal(reactivated.enabled, enabled);
+    legacyState = JSON.parse(readFileSync(statePath, "utf8"));
 
-  const failed = await withDshPluginLifecycleLock(migrationOptions, (lifecycle) => (
-    lifecycle.ensureInstalled()
-  ));
-  assert.equal(failed.ok, false);
-  assert.deepEqual(failed.failedProfiles.map(({ failure, ...profile }) => profile), [
-    { name: "web", reason: "dsh_command_failed", status: 1 },
-  ]);
-  assert.equal(failed.rollbackFailedProfiles, undefined);
-  assert.deepEqual(JSON.parse(readFileSync(statePath, "utf8")), legacyState);
-  for (const profileName of legacyState.profiles) {
-    const manifest = JSON.parse(readFileSync(
-      join(profilesRoot, profileName, "package.json"),
-      "utf8",
+    const failed = await withDshPluginLifecycleLock(migrationOptions, (lifecycle) => (
+      lifecycle.ensureInstalled({ enabled })
     ));
-    assert.equal(Object.hasOwn(manifest.dependencies, legacyPackageName), true);
-    assert.equal(Object.hasOwn(manifest.dependencies, currentPackageName), false);
-  }
+    assert.equal(failed.ok, false);
+    assert.deepEqual(failed.failedProfiles.map(({ failure, ...profile }) => profile), [
+      { name: "web", reason: "dsh_command_failed", status: 1 },
+    ]);
+    assert.equal(failed.rollbackFailedProfiles, undefined);
+    assert.deepEqual(JSON.parse(readFileSync(statePath, "utf8")), legacyState);
+    for (const profileName of legacyState.profiles) {
+      const manifest = JSON.parse(readFileSync(
+        join(profilesRoot, profileName, "package.json"),
+        "utf8",
+      ));
+      assert.equal(Object.hasOwn(manifest.dependencies, legacyPackageName), true);
+      assert.equal(Object.hasOwn(manifest.dependencies, currentPackageName), false);
+    }
 
-  failWeb = false;
-  const migrated = await withDshPluginLifecycleLock(migrationOptions, (lifecycle) => (
-    lifecycle.ensureInstalled()
-  ));
-  assert.equal(migrated.ok, true);
-  assert.equal(migrated.installed, true);
-  assert.equal(migrated.enabled, true);
-  for (const profileName of legacyState.profiles) {
-    const profileRoot = join(profilesRoot, profileName);
-    const manifest = JSON.parse(readFileSync(join(profileRoot, "package.json"), "utf8"));
-    assert.equal(Object.hasOwn(manifest.dependencies, legacyPackageName), false);
-    assert.equal(Object.hasOwn(manifest.dependencies, currentPackageName), true);
-    assert.equal(existsSync(join(
-      profileRoot,
-      "node_modules",
-      ...legacyPackageName.split("/"),
-    )), false);
-    assert.equal(existsSync(join(
-      profileRoot,
-      "node_modules",
-      ...currentPackageName.split("/"),
-    )), true);
-  }
-  const status = await withDshPluginLifecycleLock(initialOptions, (lifecycle) => lifecycle.status());
-  assert.equal(status.ok, true);
-  assert.equal(status.installed, true);
-  assert.equal(status.enabled, true);
-});
+    failWeb = false;
+    const migrated = await withDshPluginLifecycleLock(migrationOptions, (lifecycle) => (
+      lifecycle.ensureInstalled({ enabled })
+    ));
+    assert.equal(migrated.ok, true);
+    assert.equal(migrated.installed, true);
+    assert.equal(migrated.enabled, enabled);
+    assert.equal(JSON.parse(readFileSync(statePath, "utf8")).enabled, enabled);
+    for (const profileName of legacyState.profiles) {
+      const profileRoot = join(profilesRoot, profileName);
+      const manifest = JSON.parse(readFileSync(join(profileRoot, "package.json"), "utf8"));
+      assert.equal(Object.hasOwn(manifest.dependencies, legacyPackageName), false);
+      assert.equal(Object.hasOwn(manifest.dependencies, currentPackageName), true);
+      assert.equal(existsSync(join(
+        profileRoot,
+        "node_modules",
+        ...legacyPackageName.split("/"),
+      )), false);
+      assert.equal(existsSync(join(
+        profileRoot,
+        "node_modules",
+        ...currentPackageName.split("/"),
+      )), true);
+    }
+    const status = await withDshPluginLifecycleLock(initialOptions, (lifecycle) => lifecycle.status());
+    assert.equal(status.ok, true);
+    assert.equal(status.installed, true);
+    assert.equal(status.enabled, enabled);
+  });
+}
 
 test("managed DSH discovery failures are not optional skips", async (t) => {
   const root = mkdtempSync(join(tmpdir(), "memorax-code-dsh-managed-discovery-"));
@@ -1557,6 +1690,10 @@ test("uses the DSH runtime already linked by Profiles and refreshes it on reconc
   );
   const installed = await import(pathToFileURL(join(installedRoot, "src", "index.mjs")).href);
   assert.equal(installed.name, "memorax-code");
+  await withDshPluginLifecycleLock(options, lifecycle => {
+    assert.equal(lifecycle.activate().ok, true);
+    assert.equal(lifecycle.quiesce().ok, true);
+  });
   let contextRead = false;
   const inactiveContext = new Proxy({}, {
     get() {
@@ -1592,6 +1729,15 @@ test("uses the DSH runtime already linked by Profiles and refreshes it on reconc
   ));
   assert.equal(activated.ok, true, JSON.stringify(activated));
   assert.equal(activated.enabled, true);
+  assert.equal(contextRead, false, "activation must not register listeners for an apply skipped during quiescence");
+  const reloadedListeners = new Map();
+  t.mock.method(globalThis, "fetch", async () => Response.json({ ok: true, service: "memorax-code-backend" }));
+  installed.apply({
+    sessions: { flush: async () => true },
+    sessionPersistence: { readFrom: async () => ({ events: [] }) },
+    on: (name, listener) => reloadedListeners.set(name, listener),
+  });
+  assert.ok(reloadedListeners.has("agent/pre-step"), "a DSH reload must apply the plugin again");
   directDshVersion = "0.1.1-rc.2";
   rmSync(dshPackageRoot, { recursive: true, force: true });
   const stale = collectDshAdapterStatus(options);

@@ -100,19 +100,24 @@ test("Backend lifecycle stages, activates, retains, package-retires, and restore
     assert.equal(readJson(fixture.statePath).enabled, true);
     assert.equal(existsSync(fixture.pidPath), true);
 
+    const stateBeforeRetirement = readJson(fixture.statePath);
     const retired = runCli(fixture, "stop", ["--clients", "none"], {
       MEMORAX_CODE_PACKAGE_REPLACEMENT: "1",
     });
     assert.equal(retired.status, 0, retired.stderr);
     const retireReport = JSON.parse(retired.stdout);
     assert.equal(retireReport.backend.ok, true);
-    assert.equal(retireReport.dshAdapter.action, "dsh-plugin-disable");
+    assert.equal(retireReport.dshAdapter.action, "dsh-plugin-quiesce");
+    assert.equal(retireReport.dshAdapter.enabled, false);
+    assert.equal(retireReport.dshAdapter.authorityEnabled, false);
     assert.equal(Object.hasOwn(retireReport, "codexAdapter"), false);
     assert.equal(Object.hasOwn(retireReport, "claudeAdapter"), false);
     assert.equal(readJson(fixture.statePath).enabled, false);
-    assert.equal(profileHasAdapter(fixture.profilePath), false);
+    assert.equal(profileHasAdapter(fixture.profilePath), true);
+    assert.equal(readJson(fixture.statePath).runtimeBundleRoot, stateBeforeRetirement.runtimeBundleRoot);
+    assert.deepEqual(readJson(fixture.statePath).profiles, stateBeforeRetirement.profiles);
     assert.equal(existsSync(fixture.pidPath), false);
-    assert.match(readFileSync(fixture.dshLog, "utf8"), /^remove enabled=false$/m);
+    assert.doesNotMatch(readFileSync(fixture.dshLog, "utf8"), /^remove /m);
 
     const activeClientsPath = join(fixture.memoraxCodeHome, "runtime", "backend", "managed-clients.json");
     assert.deepEqual(readJson(activeClientsPath), {
@@ -121,6 +126,9 @@ test("Backend lifecycle stages, activates, retains, package-retires, and restore
       dsh: true,
       opencode: false,
     });
+    writeDshOnlyConfig(fixture);
+    const configPath = join(fixture.memoraxCodeHome, "config.toml");
+    writeFileSync(configPath, readFileSync(configPath, "utf8").replace("dsh = true", "dsh = false"));
     const restored = runCli(fixture, "start", [], {
       MEMORAX_CODE_PACKAGE_REPLACEMENT: "1",
     });
@@ -128,6 +136,33 @@ test("Backend lifecycle stages, activates, retains, package-retires, and restore
     assert.equal(JSON.parse(restored.stdout).dshAdapter.enabled, true);
     assert.equal(readJson(fixture.statePath).enabled, true);
     assert.equal(profileHasAdapter(fixture.profilePath), true);
+  } finally {
+    runCli(fixture, "stop", ["--clients", "none"]);
+    rmSync(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test("invalid DSH state prevents package retirement from stopping the Backend", async () => {
+  const fixture = await createFixture();
+  try {
+    const started = runCli(fixture, "start", ["--clients", "dsh"]);
+    assert.equal(started.status, 0, started.stdout + started.stderr);
+    const originalBackend = readFileSync(fixture.pidPath, "utf8");
+    const nativeCalls = readFileIfExists(fixture.dshLog);
+    for (const value of [null, false, 0, "", [], { version: 999 }]) {
+      writeJson(fixture.statePath, value);
+      const stopped = runCli(fixture, "stop", ["--clients", "none"], { MEMORAX_CODE_PACKAGE_REPLACEMENT: "1" });
+      assert.equal(stopped.status, 1, stopped.stdout + stopped.stderr);
+      const report = JSON.parse(stopped.stdout);
+      assert.equal(report.ok, false);
+      assert.equal(report.dshAdapter.reason, "state_invalid");
+      assert.equal(report.backend.skipped, true);
+      assert.equal(report.backend.reason, "dsh_adapter_quiesce_failed");
+      assert.equal(readFileSync(fixture.pidPath, "utf8"), originalBackend);
+      process.kill(JSON.parse(originalBackend).pid, 0);
+      assert.equal(profileHasAdapter(fixture.profilePath), true);
+      assert.equal(readFileIfExists(fixture.dshLog), nativeCalls);
+    }
   } finally {
     runCli(fixture, "stop", ["--clients", "none"]);
     rmSync(fixture.root, { recursive: true, force: true });
@@ -198,8 +233,8 @@ test("failed Backend ownership checks restore the previously enabled DSH authori
       instanceId: "unverified-backend-instance",
     });
 
-    for (const command of ["start", "stop"]) {
-      const failed = runCli(fixture, command, ["--clients", "dsh"]);
+    for (const [command, env] of [["start", {}], ["stop", {}], ["stop", { MEMORAX_CODE_PACKAGE_REPLACEMENT: "1" }]]) {
+      const failed = runCli(fixture, command, ["--clients", "dsh"], env);
       assert.equal(failed.status, 1, `${failed.stdout}\n${failed.stderr}`);
       const report = JSON.parse(failed.stdout);
       assert.equal(report.backend.ok, false);

@@ -24,14 +24,25 @@ behavior.
   unchanged.
 - `memorax-code update --recover` and automatic update recovery now complete
   interrupted `retiring` package transitions with bounded lifecycle deadlines
-  and confirmed process-tree termination (including Windows clientless package
-  replacement), and record unconfirmed terminations as
-  `process-tree-unconfirmed` in diagnostics. Installations at or below 0.1.25
-  stuck in `retiring` can upgrade through the one-installation
-  `MEMORAX_CODE_RECOVER_RETIRING=1` recovery entrypoint. See
+  and confirmed process-tree termination (including clean Windows
+  package-replacement stops without external client-native commands), and record
+  unconfirmed terminations as `process-tree-unconfirmed` in diagnostics.
+  Installations at or below 0.1.25 stuck in `retiring` can upgrade through the
+  one-installation `MEMORAX_CODE_RECOVER_RETIRING=1` recovery entrypoint. See
   [npm package transition fails](docs/troubleshooting.md#npm-package-transition-fails)
   and
   [Upgrade an older installation stuck in `retiring`](docs/troubleshooting.md#upgrade-an-older-installation-stuck-in-retiring).
+- Package replacement (`MEMORAX_CODE_PACKAGE_REPLACEMENT=1`) now quiesces
+  managed DeepSeek Harness (DSH) runtime authority in place and stops the
+  Backend without invoking `dsh plugin remove`, preserving installed Profiles
+  and allowing Windows `install.retire` confirmation for managed quiesced DSH
+  as well as unmanaged DSH. DSH `state.json` reading also fails closed on
+  non-object JSON values (`state_invalid`) and unreadable state
+  (`state_unreadable`) instead of misclassifying malformed state as unmanaged.
+  See
+  [DeepSeek Harness integration paths](docs/configuration.md#deepseek-harness-integration-paths)
+  and
+  [DeepSeek Harness Profile integration is inactive](docs/troubleshooting.md#deepseek-harness-profile-integration-is-inactive).
 
 ## [0.1.25] - 2026-12-01
 

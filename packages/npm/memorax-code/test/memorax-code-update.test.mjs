@@ -6,6 +6,7 @@ import { basename, delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { stageAdapterCommon } from "./support/stage-package-fixture.mjs";
+import { configureManagedDsh } from "./support/real-package-transition-fixture.mjs";
 import { resolveNpmInvocation } from "../lib/npm-invocation.mjs";
 import { freePort } from "../../../ts/memorax-code-backend/test/support/helpers.mjs";
 import { writeBackendConnectionAuthority } from "../../../ts/memorax-code-adapter-common/src/backend-connection.mjs";
@@ -107,6 +108,162 @@ test("an offline legacy recovery install obtains Backend permission and respects
       });
     }
   } finally { await rm(source, { recursive: true, force: true }); }
+});
+
+test("real v0.1.25 restores quiesced DSH after package rollback but still rejects retiring", { timeout: 180_000 }, async (t) => {
+  const repoRoot = join(packageRoot, "..", "..", "..");
+  const release = spawnSync("git", ["rev-parse", "--verify", "refs/tags/v0.1.25^{commit}"], { cwd: repoRoot, encoding: "utf8" });
+  assert.ifError(release.error);
+  if (release.status !== 0) {
+    const shallow = spawnSync("git", ["rev-parse", "--is-shallow-repository"], { cwd: repoRoot, encoding: "utf8" });
+    assert.ifError(shallow.error);
+    assert.equal(shallow.status, 0, shallow.stderr);
+    const tagRef = spawnSync("git", ["show-ref", "--verify", "--quiet", "refs/tags/v0.1.25"], { cwd: repoRoot, encoding: "utf8" });
+    assert.ifError(tagRef.error);
+    if (process.env.MEMORAX_CODE_REQUIRE_RELEASE_TAG_TESTS !== "1"
+      && shallow.stdout.trim() === "true" && tagRef.status === 1) {
+      t.skip("the v0.1.25 source tag is absent from this shallow checkout");
+      return;
+    }
+    assert.equal(release.status, 0, `requires a valid v0.1.25 source tag: ${release.stderr}`);
+  }
+  const root = await mkdtemp(join(tmpdir(), "memorax-code-v0125-rollback-"));
+  const candidate = await createPackageFixture("0.1.26-test");
+  t.after(async () => { await rm(root, { recursive: true, force: true }); await rm(candidate, { recursive: true, force: true }); });
+  const backendRoot = join(repoRoot, "packages", "ts", "memorax-code-backend");
+  const archiveRoot = join(root, "v0.1.25");
+  const archivePath = join(root, "v0.1.25.tar");
+  await mkdir(archiveRoot);
+  const run = (command, args, cwd, env = process.env) => {
+    const result = spawnSync(command, args, { cwd, env, encoding: "utf8", timeout: 60_000 });
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    return result;
+  };
+  run("git", ["archive", "v0.1.25", "--output", archivePath], repoRoot);
+  run("tar", ["-xf", archivePath, "-C", archiveRoot], root);
+  const oldBackend = join(archiveRoot, "packages", "ts", "memorax-code-backend");
+  await symlink(join(backendRoot, "node_modules"), join(oldBackend, "node_modules"), process.platform === "win32" ? "junction" : "dir");
+  run(process.execPath, [join(backendRoot, "node_modules", "typescript", "bin", "tsc")], oldBackend);
+  // The release's own assembler reads its archived tracked-file inventory from
+  // a private index. Neither its source nor the working index is rewritten.
+  const archiveEnv = { ...process.env,
+    GIT_DIR: run("git", ["rev-parse", "--absolute-git-dir"], repoRoot).stdout.trim(),
+    GIT_WORK_TREE: archiveRoot, GIT_INDEX_FILE: join(root, "archive.index") };
+  run("git", ["read-tree", "v0.1.25"], archiveRoot, archiveEnv);
+  run(process.execPath, [join(archiveRoot, "scripts", "build-npm-packages.mjs")], archiveRoot, archiveEnv);
+  const oldPackage = join(archiveRoot, "dist", "npm", "memorax-code");
+  const oldManifest = JSON.parse(await readFile(join(oldPackage, "package.json"), "utf8"));
+  assert.equal(oldManifest.version, "0.1.25");
+  await cp(join(backendRoot, "dist"), join(candidate, "lib", "memorax-code-backend", "dist"), { recursive: true });
+  await cp(join(backendRoot, "package.json"), join(candidate, "lib", "memorax-code-backend", "package.json"));
+  const dshRoot = join(backendRoot, "..", "memorax-code-dsh-adapter");
+  for (const path of ["src", "hooks", "package.json", "cordis.patch.yml"]) {
+    await cp(join(dshRoot, path), join(candidate, "lib", "memorax-code-dsh-adapter", path), { recursive: true });
+  }
+  await cp(join(backendRoot, "..", "memorax-code-codex-adapter", "skills", "memorax-code"),
+    join(candidate, "lib", "memorax-code-dsh-adapter", "skills", "memorax-code"), { recursive: true });
+  for (const entry of ["memorax-code-npm-preinstall", "memorax-code-plugin-postinstall"]) {
+    await cp(join(packageRoot, "bin", entry + ".mjs"), join(candidate, "bin", entry + ".mjs"));
+  }
+  await writeFile(join(candidate, "bin", "fail-after-retire.mjs"), "process.exit(23);\n");
+  const userHome = join(root, "user");
+  const home = join(root, "state");
+  const port = await freePort();
+  const env = { ...process.env, HOME: userHome, USERPROFILE: userHome,
+    APPDATA: join(userHome, "AppData", "Roaming"), LOCALAPPDATA: join(userHome, "AppData", "Local"),
+    MEMORAX_CODE_HOME: home, DSH_HOME: join(userHome, ".dsh"),
+    npm_config_cache: join(root, "npm-cache"), npm_config_update_notifier: "false",
+    MEMORAX_CODE_AUTO_UPDATE: "0", MEMORAX_CODE_INSTALL_WATCHDOG: "0", MEMORAX_CODE_MEMORAX_WRITEBACK_ENABLED: "false",
+    MEMORAX_CODE_DEFER_CLIENT_HOOK_RUNTIME_ACTIVATION: "1", MEMORAX_CODE_BACKEND_HOST: "127.0.0.1",
+    MEMORAX_CODE_BACKEND_PORT: String(port), MEMORAX_CODE_BACKEND_TOKEN: "rollback-fixture-token" };
+  await mkdir(userHome, { recursive: true });
+  await mkdir(home, { recursive: true });
+  await writeFile(join(home, "config.toml"), "[clients]\n" +
+    ["codex", "claude", "dsh", "opencode", "codebuddy", "workbuddy", "trae", "cursor", "qoder", "antigravity"]
+      .map(id => id + " = false").join("\n") +
+    '\n[memorax]\napi_key = "rollback-fixture-key"\nuser_id = "rollback-fixture-user"\nendpoint = "http://127.0.0.1:1"\n');
+  const fixture = { root, home, env };
+  await configureManagedDsh(fixture);
+  const tarballs = [];
+  for (const source of [oldPackage, candidate]) {
+    // Bundle the already-installed parser so both tarballs install offline;
+    // all v0.1.25 runtime code and its version come from the actual tag.
+    await cp(join(backendRoot, "node_modules", "smol-toml"), join(source, "node_modules", "smol-toml"), { recursive: true });
+    const manifestPath = join(source, "package.json");
+    const manifest = JSON.parse(await readFile(manifestPath, "utf8"));
+    manifest.bundleDependencies = ["smol-toml"];
+    if (source === candidate) manifest.scripts.preinstall += " && node ./bin/fail-after-retire.mjs";
+    await writeFile(manifestPath, JSON.stringify(manifest));
+    const packed = offlineNpm(["pack", "--json", "--ignore-scripts", "--offline", "--pack-destination", root], source, env);
+    assert.equal(packed.status, 0, packed.stdout + packed.stderr);
+    tarballs.push(join(root, JSON.parse(packed.stdout)[0].filename));
+  }
+  const prefix = join(root, "prefix");
+  const installedRoot = join(prefix, process.platform === "win32" ? "node_modules" : "lib/node_modules", "@memorax", "memorax-code");
+  const cli = join(installedRoot, "bin", "memorax-code.mjs");
+  const transitionPath = join(home, "runtime", "install", "package-transition.json");
+  const pidPath = join(home, "runtime", "backend", "backend.pid.json");
+  const install = (tarball, extra = []) => offlineNpm(["install", "-g", "--prefix", prefix,
+    "--offline", "--no-audit", "--no-fund", "--foreground-scripts", ...extra, tarball], root, env);
+  let completed = false;
+  try {
+    const initial = install(tarballs[0], ["--ignore-scripts"]);
+    assert.equal(initial.status, 0, initial.stdout + initial.stderr);
+    const started = run(process.execPath, [cli, "start", "--home", home, "--clients", "dsh", "--json"], root, env);
+    const originalBackend = JSON.parse(started.stdout).backend.state;
+    const originalDshState = JSON.parse(await readFile(fixture.dshStatePath, "utf8"));
+    const originalProfile = await readFile(fixture.dshProfilePath, "utf8");
+    assert.equal(originalDshState.enabled, true);
+    await writeFile(fixture.dshCallsPath, "");
+    const failed = install(tarballs[1]);
+    assert.equal(failed.status, 23, failed.stdout + failed.stderr);
+    const retired = JSON.parse(await readFile(transitionPath, "utf8"));
+    assert.equal(retired.state, "retired");
+    const quiesced = JSON.parse(await readFile(fixture.dshStatePath, "utf8"));
+    assert.equal(quiesced.enabled, false);
+    assert.equal(quiesced.runtimeBundleRoot, originalDshState.runtimeBundleRoot);
+    assert.deepEqual(quiesced.profiles, originalDshState.profiles);
+    assert.equal(await readFile(fixture.dshProfilePath, "utf8"), originalProfile);
+    assert.equal(await readFile(fixture.dshCallsPath, "utf8"), "");
+    await assert.rejects(readFile(pidPath), { code: "ENOENT" });
+
+    // Replay package-file rollback with the genuine offline release, without
+    // lifecycle scripts consuming the pending transition during installation.
+    const rollback = install(tarballs[0], ["--ignore-scripts", "--force"]);
+    assert.equal(rollback.status, 0, rollback.stdout + rollback.stderr);
+    assert.equal(JSON.parse(await readFile(join(installedRoot, "package.json"), "utf8")).version, "0.1.25");
+    const transitionSource = "lib/package-transition.mjs";
+    assert.equal(await readFile(join(installedRoot, transitionSource), "utf8"),
+      await readFile(join(oldPackage, transitionSource), "utf8"));
+    const { retiredAt: _retiredAt, ...retiring } = retired;
+    await writeFile(transitionPath, JSON.stringify({ ...retiring, state: "retiring" }));
+    const rejected = spawnSync(process.execPath, [cli, "update", "--recover", "--home", home], { env, encoding: "utf8" });
+    assert.equal(rejected.status, 1, rejected.stdout + rejected.stderr);
+    assert.match(rejected.stderr, /PACKAGE_TRANSITION_NOT_RETIRED/);
+    assert.equal(JSON.parse(await readFile(transitionPath, "utf8")).state, "retiring");
+    assert.equal(JSON.parse(await readFile(fixture.dshStatePath, "utf8")).enabled, false);
+    await assert.rejects(readFile(pidPath), { code: "ENOENT" });
+
+    await writeFile(transitionPath, JSON.stringify(retired));
+    run(process.execPath, [join(installedRoot, "bin", "memorax-code-plugin-postinstall.mjs")], installedRoot, env);
+    await assert.rejects(readFile(transitionPath), { code: "ENOENT" });
+    const restored = JSON.parse(await readFile(pidPath, "utf8"));
+    assert.ok(Number.isSafeInteger(restored.pid));
+    assert.notEqual(restored.instanceId, originalBackend.instanceId);
+    const health = await fetch(`http://127.0.0.1:${port}/health`).then(response => response.json());
+    assert.equal(health.instanceId, restored.instanceId);
+    assert.equal(JSON.parse(await readFile(fixture.dshStatePath, "utf8")).enabled, true);
+    const status = JSON.parse(run(process.execPath, [cli, "status", "--home", home, "--clients", "dsh", "--json"], root, env).stdout);
+    assert.equal(status.backend.ok, true);
+    assert.equal(status.dshAdapter.enabled, true);
+    assert.equal(await readFile(fixture.dshProfilePath, "utf8"), originalProfile);
+    completed = true;
+  } finally {
+    const stopped = spawnSync(process.execPath, [join(backendRoot, "dist", "memorax-code.js"), "stop", "--home", home, "--clients", "none", "--json"], {
+      cwd: root, env, encoding: "utf8", timeout: 60_000,
+    });
+    if (completed) assert.equal(stopped.status, 0, stopped.stdout + stopped.stderr);
+  }
 });
 
 function offlineNpm(args, cwd, env) {

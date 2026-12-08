@@ -315,15 +315,16 @@ exits, including after rollback.
 
 On Windows, a clean package-replacement `stop --clients none` can provide the
 required confirmation when the Backend stop succeeds and the only adapter
-report is skipped, unmanaged DSH (`reason: "not_managed"`). This stop executes
-no external client-native commands. If installation then fails before any
-restoration starts, the surviving updater can restore service, provided its
+report is a successful `dsh-plugin-quiesce`: either skipped, unmanaged DSH
+(`reason: "not_managed"`), or non-skipped, managed DSH with `enabled: false` and
+`authorityEnabled: false`. This stop executes no external client-native commands.
+If installation then fails before any restoration starts, the surviving updater can restore service, provided its
 control evidence is valid, the installed package supports recovery, permission
 has not been revoked, and restoration succeeds.
 
-This exception does not confirm `start` or managed DSH commands that exit on
-their own. It does not recover a dead updater, power loss, forced termination,
-or a historical pending transition. Existing confirmation from successful
+This exception does not confirm `start`, `dsh-plugin-disable`, or failed-stop
+reactivation and other native-command compensation. It does not recover a dead
+updater, power loss, forced termination, or a historical pending transition. Existing confirmation from successful
 outer `taskkill /T /F` cancellation remains valid; an unconfirmed restoration
 still prevents another automatic start even after a confirmed stop.
 
@@ -383,8 +384,17 @@ package remains immutable; do not copy or edit the generated state or runtime
 directories by hand. When at least one valid Profile exists but none provides
 a loadable `@deepseek-ai/dsh-headless` bundle, MemoraX Code asks the same native
 plugin command to initialize the standard `headless` Profile when that name is
-available. Stop and uninstall remove the MemoraX Code adapter from this Profile
-but preserve the Profile and its native data.
+available. Ordinary stop and uninstall remove the MemoraX Code adapter from this
+Profile but preserve the Profile and its native data.
+
+A successful package-replacement stop (`MEMORAX_CODE_PACKAGE_REPLACEMENT=1`)
+instead quiesces DSH and stops the Backend without invoking DSH or changing its
+Profiles. The installed plugin, generation, and managed Profile list remain in
+place with runtime authority disabled. Active-client intent is retained, and
+replacement start prefers it over `config.toml`. The static bundled Skill remains
+discoverable and readable during this window; automatic handling and Backend
+recovery are disabled. A DSH process started during the window needs a restart or
+plugin reload after activation.
 
 For npm-installed DSH, built-in bundle checks resolve from the selected DSH
 installation first, then the Profile module tree for legacy installations.
@@ -393,7 +403,9 @@ A first session is not required to create `profiles/node_modules` before setup.
 The reserved `desktop` Profile is managed through the installed Desktop
 application's own launcher, even when an npm CLI is also available. Open the
 Desktop application once to initialize that Profile, then fully quit it before
-plugin installation or removal. Desktop supplies its own package manager.
+plugin installation, in-place replacement, or removal. Package retirement's
+quiesce does not remove this requirement for subsequent plugin changes. Desktop
+supplies its own package manager.
 An installation containing only Desktop can also supply the native launcher
 for the managed `headless` worker Profile.
 

@@ -810,6 +810,8 @@ test("Windows clientless replacement stop proof requires every report and invoca
     ["skipped Backend", value => { value.outcome.report.backend.skipped = true; }],
     ["missing DSH", value => { delete value.outcome.report.dshAdapter; }],
     ["failed DSH", value => { value.outcome.report.dshAdapter.ok = false; }],
+    ["legacy DSH disable", value => { value.outcome.report.dshAdapter.action = "dsh-plugin-disable"; }],
+    ["missing DSH action", value => { delete value.outcome.report.dshAdapter.action; }],
     ["missing DSH success", value => { delete value.outcome.report.dshAdapter.ok; }],
     ["DSH executed", value => { value.outcome.report.dshAdapter.skipped = false; }],
     ["missing DSH skipped", value => { delete value.outcome.report.dshAdapter.skipped; }],
@@ -823,11 +825,36 @@ test("Windows clientless replacement stop proof requires every report and invoca
     const changed = structuredClone(candidate);
     mutate(changed);
     assert.equal(confirms(changed), false, name);
+    if (!["DSH executed", "missing DSH skipped", "managed DSH", "different DSH reason", "missing DSH reason"].includes(name)) {
+      const managed = structuredClone(candidate);
+      managed.outcome.report.dshAdapter = managedQuiesceReport();
+      mutate(managed);
+      assert.equal(confirms(managed), false, `managed: ${name}`);
+    }
+  }
+  const managed = structuredClone(candidate);
+  managed.outcome.report.dshAdapter = managedQuiesceReport();
+  assert.equal(confirms(managed), true);
+  for (const extras of [{ skipped: false }, { installed: false, previouslyEnabled: false, profiles: [] }]) {
+    const changed = structuredClone(managed);
+    Object.assign(changed.outcome.report.dshAdapter, extras);
+    assert.equal(confirms(changed), true);
+  }
+  for (const [field, values] of [
+    ["skipped", [true]], ["managed", [undefined, false, 1, "true"]],
+    ["enabled", [undefined, null, true, 0, "false"]],
+    ["authorityEnabled", [undefined, null, true, 0, "false"]],
+  ]) {
+    for (const value of values) {
+      const changed = structuredClone(managed);
+      changed.outcome.report.dshAdapter[field] = value;
+      assert.equal(confirms(changed), false, `${field}=${value}`);
+    }
   }
 });
 
 test("Windows retirement relay preserves native-command exclusions and existing taskkill proof", async (t) => {
-  for (const scenario of ["clientless", "managed-dsh", "nonzero", "signal", "invalid-json", "not-ok", "timeout-exit", "taskkill"]) {
+  for (const scenario of ["clientless", "managed-dsh", "legacy-disable", "failed-dsh", "degraded", "nonzero", "signal", "invalid-json", "not-ok", "timeout-exit", "taskkill"]) {
     await t.test(scenario, async () => {
       const fixture = await createFixture({ withDshState: true });
       t.after(fixture.cleanup);
@@ -853,7 +880,10 @@ test("Windows retirement relay preserves native-command exclusions and existing 
                 return; // A descendant retains the output pipe beyond the deadline.
               }
               const report = clientlessStopReport();
-              if (scenario === "managed-dsh") report.dshAdapter = { ok: true, managed: true, installed: false, enabled: false };
+              if (scenario === "managed-dsh") report.dshAdapter = managedQuiesceReport();
+              if (scenario === "legacy-disable") report.dshAdapter.action = "dsh-plugin-disable";
+              if (scenario === "failed-dsh") report.dshAdapter.ok = false;
+              if (scenario === "degraded") report.degraded = true;
               if (scenario === "not-ok") report.ok = false;
               finishSimulatedChild(child, scenario === "nonzero" ? 7 : scenario === "signal" ? null : 0,
                 scenario === "invalid-json" ? "invalid-json" : JSON.stringify(report), scenario === "signal" ? "SIGTERM" : null);
@@ -861,59 +891,77 @@ test("Windows retirement relay preserves native-command exclusions and existing 
             return leader;
           },
         });
-        if (["clientless", "managed-dsh"].includes(scenario)) assert.equal((await command).disposition, "retired");
+        if (["clientless", "managed-dsh", "legacy-disable", "failed-dsh", "degraded"].includes(scenario)) assert.equal((await command).disposition, "retired");
         else await assert.rejects(command);
         return { exitCode: 23 };
       }, { MEMORAX_CODE_PACKAGE_TRANSITION_ID: validTransition().transitionId, MEMORAX_CODE_PACKAGE_UPDATE_PARENT: "1" });
-      assert.equal(installation.transitionControl.confirmed, ["clientless", "taskkill"].includes(scenario));
+      assert.equal(installation.transitionControl.confirmed, ["clientless", "managed-dsh", "taskkill"].includes(scenario));
     });
   }
 });
 
-test("confirmed Windows retirement of a live clientless Backend enables parent recovery before restoration begins", { timeout: 30_000 }, async t => {
-  const fixture = await createFixture({ publicUpdate: true, npmMode: "before-postinstall", lifecyclePlatform: "win32" });
-  t.after(() => fixture.cleanup());
-  await attachRealBackendRuntime(fixture);
-  assert.equal(await pathExists(join(fixture.home, dshStateRelativePath)), false);
-  const failed = await runEntry(fixture, "update");
-  assert.equal(failed.code, 23, failed.stdout + failed.stderr);
-  const summary = (await readDiagnostics(fixture)).find(record => record.operation === "update");
-  assert.equal(summary.recoveryStatus, "restored", failed.stderr);
-  const control = JSON.parse(await readFile(fixture.controlPath, "utf8"));
-  assert.deepEqual(control.map(({ operation, phase, processTreeTerminated }) => ({ operation, phase, processTreeTerminated })), [
-    { operation: "install.retire", phase: "started", processTreeTerminated: undefined },
-    { operation: "install.retire", phase: "ended", processTreeTerminated: true },
-  ]);
-  const calls = await readCalls(fixture);
-  assert.deepEqual(calls.map(({ command }) => command), ["stop", "start", "status"]);
-  assert.equal(calls[0].npmExit, undefined);
-  assert.equal(calls[1].npmExit.exitCode, 23, "the real follow-up start runs only after the synthetic npm process has exited");
-  const reports = await fixture.readReports();
-  const stopped = reports.find(({ command }) => command === "stop").report;
-  assert.equal(stopped.ok, true);
-  assert.equal(stopped.backend.state.pid, fixture.originalBackend.pid);
-  assert.equal(stopped.dshAdapter.reason, "not_managed");
-  assert.equal(stopped.dshAdapter.managed, false);
-  assert.equal(stopped.dshAdapter.skipped, true);
-  assert.deepEqual(Object.keys(stopped).filter(key => key.endsWith("Adapter")), ["dshAdapter"]);
-  const restored = JSON.parse(await readFile(fixture.pidPath, "utf8"));
-  assert.ok(Number.isSafeInteger(restored.pid));
-  assert.notEqual(restored.instanceId, fixture.originalBackend.instanceId);
-  const health = await fetch(`${fixture.backendUrl}/health`).then(response => response.json());
-  assert.equal(health.instanceId, restored.instanceId);
-  assert.equal(reports.find(({ command }) => command === "status").report.ok, true);
-  assert.equal(await pathExists(fixture.transitionPath), false);
-  assert.equal(await pathExists(fixture.nativeCallsPath), false);
-});
+for (const managedDsh of [false, true]) {
+  test(`confirmed Windows retirement with ${managedDsh ? "managed" : "unmanaged"} DSH enables parent recovery before restoration begins`, { timeout: 30_000 }, async t => {
+    const fixture = await createFixture({ publicUpdate: true, npmMode: "before-postinstall", lifecyclePlatform: "win32" });
+    t.after(() => fixture.cleanup());
+    await attachRealBackendRuntime(fixture, { managedDsh });
+    assert.equal(await pathExists(join(fixture.home, dshStateRelativePath)), managedDsh);
+    const originalDshState = managedDsh ? JSON.parse(await readFile(fixture.dshStatePath, "utf8")) : undefined;
+    const originalProfile = managedDsh ? JSON.parse(await readFile(fixture.dshProfilePath, "utf8")) : undefined;
+    const failed = await runEntry(fixture, "update");
+    assert.equal(failed.code, 23, failed.stdout + failed.stderr);
+    const summary = (await readDiagnostics(fixture)).find(record => record.operation === "update");
+    assert.equal(summary.recoveryStatus, "restored", failed.stderr);
+    const control = JSON.parse(await readFile(fixture.controlPath, "utf8"));
+    assert.deepEqual(control.map(({ operation, phase, processTreeTerminated }) => ({ operation, phase, processTreeTerminated })), [
+      { operation: "install.retire", phase: "started", processTreeTerminated: undefined },
+      { operation: "install.retire", phase: "ended", processTreeTerminated: true },
+    ]);
+    const calls = await readCalls(fixture);
+    assert.deepEqual(calls.map(({ command }) => command), ["stop", "start", "status"]);
+    assert.equal(calls[0].npmExit, undefined);
+    assert.equal(calls[1].npmExit.exitCode, 23, "the real follow-up start runs only after the synthetic npm process has exited");
+    const reports = await fixture.readReports();
+    const stopped = reports.find(({ command }) => command === "stop").report;
+    assert.equal(stopped.ok, true);
+    assert.equal(stopped.backend.state.pid, fixture.originalBackend.pid);
+    assert.equal(stopped.dshAdapter.action, "dsh-plugin-quiesce");
+    assert.equal(stopped.dshAdapter.managed, managedDsh);
+    const retirement = reports.find(({ command }) => command === "stop");
+    assert.deepEqual(retirement.dshCalls, [], "retirement must never invoke dsh, including version probes");
+    if (managedDsh) {
+      assert.equal(stopped.dshAdapter.enabled, false);
+      assert.equal(stopped.dshAdapter.authorityEnabled, false);
+      assert.equal(retirement.dshState.enabled, false);
+      assert.equal(retirement.dshState.runtimeBundleRoot, originalDshState.runtimeBundleRoot);
+      assert.deepEqual(retirement.dshState.profiles, originalDshState.profiles);
+      assert.deepEqual(retirement.profile, originalProfile);
+      assert.equal(JSON.parse(await readFile(fixture.dshStatePath, "utf8")).enabled, true);
+      assert.deepEqual(JSON.parse(await readFile(fixture.dshProfilePath, "utf8")), originalProfile);
+    } else {
+      assert.equal(stopped.dshAdapter.reason, "not_managed");
+      assert.equal(stopped.dshAdapter.skipped, true);
+    }
+    assert.deepEqual(Object.keys(stopped).filter(key => key.endsWith("Adapter")), ["dshAdapter"]);
+    const restored = JSON.parse(await readFile(fixture.pidPath, "utf8"));
+    assert.ok(Number.isSafeInteger(restored.pid));
+    assert.notEqual(restored.instanceId, fixture.originalBackend.instanceId);
+    const health = await fetch(`${fixture.backendUrl}/health`).then(response => response.json());
+    assert.equal(health.instanceId, restored.instanceId);
+    assert.equal(reports.find(({ command }) => command === "status").report.ok, true);
+    assert.equal(await pathExists(fixture.transitionPath), false);
+    assert.equal(await pathExists(fixture.nativeCallsPath), false);
+  });
+}
 
-test("a confirmed Windows retire never substitutes for an unconfirmed real restoration", { timeout: 60_000 }, async t => {
+test("a confirmed Windows retire never substitutes for an unconfirmed real managed DSH restoration", { timeout: 60_000 }, async t => {
   for (const scenario of ["status-fails", "start-fails", "start-interrupted"]) {
     await t.test(scenario, async subtest => {
       const fixture = await createFixture({ publicUpdate: true, npmMode: "restore-failure", lifecyclePlatform: "win32",
         startMode: scenario === "start-fails" ? "fail" : scenario === "start-interrupted" ? "signal" : "ok",
         statusMode: scenario === "status-fails" ? "fail" : "ok" });
       subtest.after(() => fixture.cleanup());
-      await attachRealBackendRuntime(fixture);
+      await attachRealBackendRuntime(fixture, { managedDsh: true });
       const failed = await runEntry(fixture, "update");
       assert.equal(failed.code, 23, failed.stdout + failed.stderr);
       const summary = (await readDiagnostics(fixture)).find(record => record.operation === "update");
@@ -937,9 +985,60 @@ test("a confirmed Windows retire never substitutes for an unconfirmed real resto
       } else {
         assert.equal(await pathExists(fixture.pidPath), false);
       }
+      const reports = await fixture.readReports();
+      assert.deepEqual(reports.find(({ command }) => command === "stop").dshCalls, []);
+      assert.equal(JSON.parse(await readFile(fixture.dshStatePath, "utf8")).enabled, scenario === "status-fails");
+      assert.ok(JSON.parse(await readFile(fixture.dshProfilePath, "utf8")).dependencies["@memorax-code/dsh-memorax-code"]);
       assert.equal(await pathExists(fixture.nativeCallsPath), false);
     });
   }
+});
+
+test("a user stop after confirmed managed DSH retirement revokes parent restoration", { timeout: 30_000 }, async t => {
+  const fixture = await createFixture({ publicUpdate: true, npmMode: "user-stop-after-retire", lifecyclePlatform: "win32" });
+  t.after(() => fixture.cleanup());
+  await attachRealBackendRuntime(fixture, { managedDsh: true });
+  const failed = await runEntry(fixture, "update");
+  assert.equal(failed.code, 23, failed.stdout + failed.stderr);
+  const control = JSON.parse(await readFile(fixture.controlPath, "utf8"));
+  assert.equal(control.find(({ phase }) => phase === "ended").processTreeTerminated, true);
+  const summary = (await readDiagnostics(fixture)).find(record => record.operation === "update");
+  assert.equal(summary.recoveryStatus, "failed");
+  assert.match(failed.stderr, /PACKAGE_RECOVERY_PERMISSION_INVALID/);
+  assert.equal(JSON.parse(await readFile(fixture.transitionPath, "utf8")).state, "retired");
+  assert.equal(await pathExists(fixture.pidPath), false);
+  assert.equal(JSON.parse(await readFile(fixture.dshStatePath, "utf8")).enabled, false);
+  assert.equal(JSON.parse(await readFile(fixture.dshProfilePath, "utf8")).dependencies["@memorax-code/dsh-memorax-code"], undefined);
+  const permission = JSON.parse(await readFile(join(fixture.home, "runtime", "install", "package-recovery.json"), "utf8"));
+  assert.ok(permission.stoppedId);
+  assert.equal(permission.transitionId, undefined);
+  const reports = await fixture.readReports();
+  assert.deepEqual(reports.map(({ command }) => command), ["stop", "stop", "start"]);
+  assert.equal(reports.at(-1).report.ok, false);
+});
+
+test("invalid DSH state produces no Windows retirement proof and leaves the live Backend intact", { timeout: 30_000 }, async t => {
+  const fixture = await createFixture({ publicUpdate: true, npmMode: "before-postinstall", lifecyclePlatform: "win32" });
+  t.after(() => fixture.cleanup());
+  await attachRealBackendRuntime(fixture, { managedDsh: true });
+  const originalPidRecord = await readFile(fixture.pidPath, "utf8");
+  await writeFile(fixture.dshStatePath, "null\n");
+  const failed = await runEntry(fixture, "update");
+  assert.equal(failed.code, 23, failed.stdout + failed.stderr);
+  const summary = (await readDiagnostics(fixture)).find(record => record.operation === "update");
+  assert.equal(summary.recoveryStatus, "process-tree-unconfirmed");
+  const control = JSON.parse(await readFile(fixture.controlPath, "utf8"));
+  assert.equal(control.find(({ phase }) => phase === "ended").processTreeTerminated, false);
+  const reports = await fixture.readReports();
+  assert.deepEqual(reports.map(({ command }) => command), ["stop"]);
+  assert.equal(reports[0].report.ok, false);
+  assert.equal(reports[0].report.dshAdapter.reason, "state_invalid");
+  assert.equal(reports[0].report.backend.reason, "dsh_adapter_quiesce_failed");
+  assert.deepEqual(reports[0].dshCalls, []);
+  assert.equal(JSON.parse(await readFile(fixture.transitionPath, "utf8")).state, "retiring");
+  assert.equal(await readFile(fixture.pidPath, "utf8"), originalPidRecord);
+  const health = await fetch(`${fixture.backendUrl}/health`).then(response => response.json());
+  assert.equal(health.instanceId, fixture.originalBackend.instanceId);
 });
 
 test("the update parent never retries an unconfirmed stop or restore invocation", async (t) => {
@@ -1457,9 +1556,13 @@ function finishSimulatedChild(child, code, stdout = "", signal = null) {
   child.emit("close", code, signal);
 }
 
+function managedQuiesceReport() {
+  return { ok: true, action: "dsh-plugin-quiesce", managed: true, enabled: false, authorityEnabled: false };
+}
+
 function clientlessStopReport() {
   return { ok: true, action: "stop", backend: { ok: true },
-    dshAdapter: { ok: true, skipped: true, managed: false, reason: "not_managed" } };
+    dshAdapter: { ok: true, action: "dsh-plugin-quiesce", skipped: true, managed: false, reason: "not_managed" } };
 }
 
 async function createFixture({
@@ -1598,6 +1701,12 @@ function fakeNpmSource({ root, npmLogPath, npmMode, lifecyclePlatform }) {
     '  process.exit(23);',
     '}',
     'if (process.env.MEMORAX_CODE_TEST_NPM_MODE === "before-postinstall") process.exit(23);',
+    'if (process.env.MEMORAX_CODE_TEST_NPM_MODE === "user-stop-after-retire") {',
+    '  const { spawnSync } = await import("node:child_process");',
+    '  const stopped = spawnSync(process.execPath, [options.memoraxCodeBin, "stop", "--home", options.memoraxCodeHome, "--json"], { stdio: "inherit" });',
+    '  if (stopped.status !== 0) throw new Error("fixture user stop failed");',
+    '  process.exit(23);',
+    '}',
     'if (process.env.MEMORAX_CODE_TEST_NPM_MODE === "unconfirmed-start") { options.killImpl = cannotConfirm; options.retryRestore = true; process.env.MEMORAX_CODE_TEST_START_MODE = "fail"; }',
     'if (process.env.MEMORAX_CODE_TEST_NPM_MODE === "killed-restore-owner") process.env.MEMORAX_CODE_TEST_START_MODE = "kill-owner";',
     'if (process.env.MEMORAX_CODE_TEST_NPM_MODE === "foreign-transition") {',

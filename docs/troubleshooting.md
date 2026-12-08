@@ -311,8 +311,12 @@ alone cannot authorize another start after an unconfirmed restoration attempt.
 The diagnostic `recoveryStatus` distinguishes `restored`, `failed`,
 `not-attempted` (no matching transition), `process-tree-unconfirmed` (missing or
 unconfirmed invocation results), and `unsupported-package`.
-A restored Backend does not make a failed npm installation successful. The update
-still exits with failure and must be retried to complete installation and setup.
+`Backend restored` does not necessarily mean `DSH ready`: the unqualified `start`
+used for restoration can succeed with optional DSH reported as degraded. Check
+`memorax-code status --clients dsh` for strict DSH readiness, resolve any reported
+Profile problem, and rerun `memorax-code start --clients dsh`. A restored Backend
+does not make a failed npm installation successful; retry the update to complete
+installation and setup.
 An intervening user stop, restart or uninstall revokes the old update's recovery
 permission. A pre-existing transition requires inspection and explicit recovery;
 its age alone does not prove the original installer has exited.
@@ -395,17 +399,20 @@ failed preinstall left the previous package files untouched.
 
 On Windows, successful stop reports do not block an ordinary installation.
 When package replacement runs a clean `stop --clients none`, stops the Backend
-successfully, and reports only skipped, unmanaged DSH (`reason: "not_managed"`),
-that invocation can be confirmed without running external client-native commands.
+successfully, and reports only successful `dsh-plugin-quiesce`, that invocation
+can be confirmed without running external client-native commands. DSH must be
+either skipped and unmanaged (`reason: "not_managed"`), or non-skipped and managed
+with both `enabled: false` and `authorityEnabled: false`. Installed Profiles and
+their generation remain intact; a `dsh-plugin-disable` report does not qualify.
 If npm fails after retirement but before any restoration starts, the surviving
 updater can use this result to restore service. It starts a new Backend instance
 from the package actually left on disk, provided control evidence is valid, the
 package supports recovery, permission has not been revoked, and restoration
 succeeds. The original update still reports failure.
 
-This completion rule does not cover failures after `start` has begun, managed
-DSH commands that exit on their own, a dead updater, power loss, forced
-termination, or historical pending transitions. Successful outer
+This completion rule does not cover failures after `start` has begun (including
+a later status failure), failed-stop native compensation, a dead updater, power
+loss, forced termination, or historical pending transitions. Successful outer
 `taskkill /T /F` cancellation can still confirm a process tree under the existing
 rules. Otherwise, `process-tree-unconfirmed` leaves the transition in place
 rather than starting another modifying command. Inspect the processes and use
@@ -1004,6 +1011,13 @@ Automatic DSH discovery is optional: an unavailable DSH integration is
 reported as degraded without blocking the Backend or another detected client.
 The explicit commands above are strict and return a failure until DSH is ready.
 
+During package replacement, DSH runtime authority is quiesced while its installed
+Profile plugin and static Skill remain in place. A DSH process launched during
+this window skips plugin listener registration. Even when Backend restoration
+and DSH activation later succeed, that process needs a restart or plugin reload
+to register its listeners. Reading the bundled Skill is not proof that automatic
+memory handling is active.
+
 MemoraX Code discovers existing Profiles under `$DSH_HOME/profiles`;
 `DSH_HOME` defaults to `~/.dsh`. A `no_existing_profiles` result means DSH has
 not created a valid Profile in that home. A `dsh_version_unavailable` result
@@ -1030,7 +1044,7 @@ start command and restart or refresh DSH. `profile_drift`,
 `profile_manifest_unreadable`, and `runtime_authority_invalid` are managed-state
 failures rather than reasons to edit the Profile or
 `$MEMORAX_CODE_HOME/adapters/dsh/state.json` manually. The lifecycle command
-uses DSH's plugin manager to reconcile the integration. Stop and uninstall
+uses DSH's plugin manager to reconcile the integration. Ordinary stop and uninstall
 remove the managed MemoraX Code plugin, not the DSH Profile or its session
 data.
 

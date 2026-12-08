@@ -44,7 +44,6 @@ const skillRoot = existsSync(join(stagedSkillRoot, "SKILL.md"))
   : sourceSkillRoot;
 const {
   atomicWriteJson,
-  readAdapterState,
   withJsonFileLockAsync,
 } = await import(pathToFileURL(join(commonRoot, "config-utils.mjs")).href);
 const { resolveWindowsCliInvocation } = await import(
@@ -1098,6 +1097,18 @@ function persistedDshHome(paths, homeDir) {
   if (!value) return undefined;
   const dshHome = resolveHomePath(value, homeDir);
   return validateState(state, { ...paths, dshHome }) ? undefined : dshHome;
+}
+
+function readAdapterState(statePath) {
+  try {
+    const state = JSON.parse(readFileSync(statePath, "utf8"));
+    // Only ENOENT denotes unmanaged state; every other JSON value must validate.
+    return state !== null && typeof state === "object" && !Array.isArray(state)
+      ? state
+      : {};
+  } catch (error) {
+    return error?.code === "ENOENT" ? undefined : { unreadable: true };
+  }
 }
 
 function validateState(state, paths) {
