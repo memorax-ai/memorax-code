@@ -46,7 +46,7 @@ test("managed clients use persisted config", () => {
 });
 
 test("--clients accepts exact client sets and overrides persisted configuration", () => {
-  for (const client of ["codex", "claude", "dsh", "opencode", "codebuddy", "workbuddy", "trae", "cursor", "qoder", "antigravity"]) {
+  for (const client of ["codex", "claude", "dsh", "opencode", "codebuddy", "workbuddy", "trae", "cursor", "qoder", "antigravity", "pi"]) {
     const expected = { codex: false, claude: false, dsh: false, opencode: false, [client]: true };
     assert.deepEqual(parseManagedClients(client), expected);
     assert.deepEqual(parseManagedClients(` ${client.toUpperCase()}, ${client} `), expected);
@@ -54,7 +54,7 @@ test("--clients accepts exact client sets and overrides persisted configuration"
   }
   assert.deepEqual(parseManagedClients("codex,dsh,opencode"), { codex: true, claude: false, dsh: true, opencode: true });
   assert.deepEqual(parseManagedClients("codex,claude,dsh,opencode,trae"), { codex: true, claude: true, dsh: true, opencode: true, trae: true });
-  assert.deepEqual(parseManagedClients("all"), { codex: true, claude: true, dsh: true, opencode: true, codebuddy: true, workbuddy: true, trae: true, cursor: true, qoder: true, antigravity: true });
+  assert.deepEqual(parseManagedClients("all"), { codex: true, claude: true, dsh: true, opencode: true, codebuddy: true, workbuddy: true, trae: true, cursor: true, qoder: true, antigravity: true, pi: true });
   assert.deepEqual(parseManagedClients("none"), { codex: false, claude: false, dsh: false, opencode: false });
 });
 
@@ -65,7 +65,7 @@ test("optional managed clients are omitted unless explicitly enabled", () => {
     dsh: true,
     opencode: false,
   });
-  for (const client of ["codebuddy", "workbuddy", "trae", "cursor", "qoder", "antigravity"]) {
+  for (const client of ["codebuddy", "workbuddy", "trae", "cursor", "qoder", "antigravity", "pi"]) {
     assert.deepEqual(resolveManagedClients([], { clients: { [client]: true, dsh: false } }), {
       codex: false,
       claude: false,
@@ -148,11 +148,11 @@ test("active managed clients persist and clear independently of config", async (
   const home = await mkdtemp(join(tmpdir(), "memorax-code-active-client-selection-"));
   try {
     assert.equal(readActiveManagedClients(home), undefined);
-    writeActiveManagedClients(home, { codex: false, claude: true, dsh: true, opencode: true, trae: true });
-    assert.deepEqual(readActiveManagedClients(home), { codex: false, claude: true, dsh: true, opencode: true, trae: true });
+    writeActiveManagedClients(home, { codex: false, claude: true, dsh: true, opencode: true, trae: true, pi: true });
+    assert.deepEqual(readActiveManagedClients(home), { codex: false, claude: true, dsh: true, opencode: true, trae: true, pi: true });
     assert.deepEqual(
       JSON.parse(await readFile(join(home, "runtime", "backend", "managed-clients.json"), "utf8")),
-      { codex: false, claude: true, dsh: true, opencode: true, trae: true },
+      { codex: false, claude: true, dsh: true, opencode: true, trae: true, pi: true },
     );
     clearActiveManagedClients(home);
     assert.equal(readActiveManagedClients(home), undefined);

@@ -11,6 +11,7 @@ import { prepareClientPluginRemovalCleanup } from "../../dist/lifecycle/client-p
 import { enableTraeAdapter } from "../../../memorax-code-trae-adapter/src/config.mjs";
 import { enableCursorAdapter } from "../../../memorax-code-cursor-adapter/src/config.mjs";
 import { enableAntigravityAdapter } from "../../../memorax-code-antigravity-adapter/src/config.mjs";
+import { enablePiAdapter } from "../../../memorax-code-pi-adapter/src/config.mjs";
 import { enableQoderAdapter } from "../../../memorax-code-qoder-adapter/src/config.mjs";
 
 // Give every staged module its own ESM identity. Removing this private package
@@ -77,6 +78,7 @@ test("package-removal cleanup is prepared before shutdown and removes all client
   const cursorHome = join(home, "cursor-home");
   const qoderHome = join(home, "qoder-home");
   const antigravityHome = join(home, "antigravity-home");
+  const piHome = join(root, "custom-pi-home");
   const qoderSettings = join(qoderHome, "settings.json");
   const qoderSkill = join(qoderHome, "skills", "memorax-code");
   const cursorHooks = join(cursorHome, "hooks.json");
@@ -195,6 +197,9 @@ writeFileSync(path, JSON.stringify(manifest, null, 2) + "\\n");
     await mkdir(antigravityHome);
     await writeFile(join(antigravityHome, "hooks.json"), JSON.stringify(userBundle));
     assert.equal((await enableAntigravityAdapter({ memoraxCodeHome, antigravityHome })).enabled, true);
+    await mkdir(piHome);
+    await writeFile(join(piHome, "settings.json"), "{}");
+    assert.equal((await enablePiAdapter({ memoraxCodeHome, piHome })).enabled, true);
 
     const cleanup = await prepare({
       memoraxCodeHome,
@@ -234,6 +239,11 @@ writeFileSync(path, JSON.stringify(manifest, null, 2) + "\\n");
     assert.equal(report.cursorPlugin?.ok, true);
     assert.equal(report.qoderPlugin?.ok, true);
     assert.equal(report.antigravityPlugin?.ok, true);
+    assert.equal(report.piPlugin?.ok, true);
+    await assert.rejects(stat(join(piHome, "extensions", "memorax-code")), { code: "ENOENT" });
+    await assert.rejects(stat(join(piHome, "skills", "memorax-code")), { code: "ENOENT" });
+    await assert.rejects(stat(join(memoraxCodeHome, "adapters", "pi", "state.json")), { code: "ENOENT" });
+    assert.equal(await readFile(join(piHome, "settings.json"), "utf8"), "{}");
     await assert.rejects(stat(join(antigravityHome, "plugins", "memorax-code")), /ENOENT/);
     assert.deepEqual(JSON.parse(await readFile(join(antigravityHome, "hooks.json"), "utf8")), userBundle);
     await assert.rejects(stat(qoderSkill), /ENOENT/);

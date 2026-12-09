@@ -306,6 +306,7 @@ async function startBackendServiceWithinDeadline(
   try {
     const env = { ...process.env };
     delete env.MEMORAX_CODE_HOOK_RECOVERY_CLIENT;
+    delete env.MEMORAX_CODE_HOOK_RECOVERY_DIGEST;
     delete env.MEMORAX_CODE_DSH_ADAPTER_RECOVERY;
     delete env.MEMORAX_CODE_DSH_ADAPTER_EXPECTED_REVISION;
     delete env[LIFECYCLE_DEADLINE_ENV];

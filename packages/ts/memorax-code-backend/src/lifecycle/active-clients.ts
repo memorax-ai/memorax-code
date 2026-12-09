@@ -25,6 +25,7 @@ export function readActiveManagedClients(memoraxCodeHome: string): ManagedClient
       ...(value.cursor === true ? { cursor: true } : {}),
       ...(value.qoder === true ? { qoder: true } : {}),
       ...(value.antigravity === true ? { antigravity: true } : {}),
+      ...(value.pi === true ? { pi: true } : {}),
     };
   } catch {
     return undefined;

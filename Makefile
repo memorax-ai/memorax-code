@@ -1,4 +1,4 @@
-.PHONY: lint test test-ts test-adapter-common test-shared-skill test-codex-adapter test-claude-adapter test-claude-e2e test-dsh-adapter test-dsh-e2e test-opencode-adapter test-opencode-e2e test-codebuddy-adapter test-codebuddy-e2e test-trae-adapter test-cursor-adapter test-qoder-adapter test-antigravity-adapter test-npm-package docs-check npm-package-build npm-package-check npm-publish-dry-run release-version-check clean
+.PHONY: lint test test-ts test-adapter-common test-shared-skill test-codex-adapter test-claude-adapter test-claude-e2e test-dsh-adapter test-dsh-e2e test-opencode-adapter test-opencode-e2e test-codebuddy-adapter test-codebuddy-e2e test-trae-adapter test-cursor-adapter test-qoder-adapter test-antigravity-adapter test-pi-adapter test-npm-package docs-check npm-package-build npm-package-check npm-publish-dry-run release-version-check clean
 
 NPM ?= npm
 
@@ -19,6 +19,7 @@ test-ts:
 	$(MAKE) test-cursor-adapter
 	$(MAKE) test-qoder-adapter
 	$(MAKE) test-antigravity-adapter
+	$(MAKE) test-pi-adapter
 
 test-adapter-common:
 	node --test "packages/ts/memorax-code-adapter-common/test/**/*.test.mjs"
@@ -61,6 +62,9 @@ test-qoder-adapter:
 
 test-antigravity-adapter:
 	$(NPM) test --prefix packages/ts/memorax-code-antigravity-adapter
+
+test-pi-adapter:
+	$(NPM) test --prefix packages/ts/memorax-code-pi-adapter
 
 test-opencode-e2e: npm-package-check
 	node scripts/ci/opencode/opencode-e2e.mjs

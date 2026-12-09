@@ -30,6 +30,7 @@ export function resolveManagedClients(argv: readonly string[], config: MemoraxCo
       ...(config.clients.cursor === true ? { cursor: true } : {}),
       ...(config.clients.qoder === true ? { qoder: true } : {}),
       ...(config.clients.antigravity === true ? { antigravity: true } : {}),
+      ...(config.clients.pi === true ? { pi: true } : {}),
     };
   }
 

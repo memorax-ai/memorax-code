@@ -69,7 +69,7 @@ test("an offline legacy recovery install obtains Backend permission and respects
         const permissionPath = join(home, "runtime", "install", "package-recovery.json");
         const port = await freePort();
         await mkdir(dirname(transitionPath), { recursive: true });
-        await writeFile(join(home, "config.toml"), "[clients]\n" + ["codex", "claude", "dsh", "opencode", "codebuddy", "workbuddy", "trae", "cursor", "qoder", "antigravity"].map((id) => id + " = false").join("\n") + "\n");
+        await writeFile(join(home, "config.toml"), "[clients]\n" + ["codex", "claude", "dsh", "opencode", "codebuddy", "workbuddy", "trae", "cursor", "qoder", "antigravity", "pi"].map((id) => id + " = false").join("\n") + "\n");
         writeBackendConnectionAuthority({ memoraxCodeHome: home, url: `http://127.0.0.1:${port}` });
         const install = (tarball, extra = [], overrides = {}) => offlineNpm(["install", "-g", "--prefix", prefix,
           "--offline", "--no-audit", "--no-fund", "--foreground-scripts", "--force", ...extra, tarball], source, { ...selectedEnv, ...overrides });
@@ -179,7 +179,7 @@ test("real v0.1.25 restores quiesced DSH after package rollback but still reject
   await mkdir(userHome, { recursive: true });
   await mkdir(home, { recursive: true });
   await writeFile(join(home, "config.toml"), "[clients]\n" +
-    ["codex", "claude", "dsh", "opencode", "codebuddy", "workbuddy", "trae", "cursor", "qoder", "antigravity"]
+    ["codex", "claude", "dsh", "opencode", "codebuddy", "workbuddy", "trae", "cursor", "qoder", "antigravity", "pi"]
       .map(id => id + " = false").join("\n") +
     '\n[memorax]\napi_key = "rollback-fixture-key"\nuser_id = "rollback-fixture-user"\nendpoint = "http://127.0.0.1:1"\n');
   const fixture = { root, home, env };

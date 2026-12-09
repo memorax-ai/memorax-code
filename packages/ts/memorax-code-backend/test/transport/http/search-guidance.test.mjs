@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { buildPiTurnId } from "../../../../memorax-code-adapter-common/src/clients/pi-turn-id.mjs";
+import { clientTracePaths } from "../../../dist/trace/config.js";
 import { createMemoryService } from "../../../dist/memory/service.js";
 import { createMemoryReminderTraceRecorder } from "../../../dist/memory/reminder-trace-recorder.js";
 import { handleMemoryHookRequest } from "../../../dist/transport/http/memory-hook.js";
@@ -115,6 +117,24 @@ test("Jev guidance uses native prior final text without Add or trace and isolate
     assert.equal((await post("/memory/search-guidance", third)).ok, true);
     assert.deepEqual(requests[2].state, { current_prompt: third.prompt },
       "a late superseded completion must not replace the next prompt's context");
+
+    const pi = {
+      version: 1, client: "pi", sessionId: interval.sessionId, cwd, transcriptPath: join(root, "pi.jsonl"),
+      turnId: buildPiTurnId("Unexpanded input."), prompt: "Unexpanded input.", anchorLeafId: null, writebackEligible: false,
+    };
+    assert.equal((await post("/memory/turn-start", pi)).recorded, true);
+    assert.deepEqual(await post("/memory/search-guidance", { ...pi, writebackEligible: true }), { ok: false, reason: "context_unavailable" });
+    assert.equal(requests.length, 3, "a forged evaluation must not override ineligible start metadata");
+    const eligible = { ...pi, turnId: buildPiTurnId("A human question."), prompt: "A human question.", writebackEligible: true };
+    assert.equal((await post("/memory/turn-start", eligible)).recorded, true);
+    assert.equal((await post("/memory/search-guidance", eligible)).ok, true);
+    assert.deepEqual(requests[3].state, { current_prompt: eligible.prompt });
+    const { writebackEligible, anchorLeafId, prompt: piPrompt, ...reminder } = eligible;
+    await post("/memory/skill-reminder", { ...reminder, triggers: ["post_compaction"], content: "Pi system context." });
+    const events = (await readFile(clientTracePaths("pi", home).eventsJsonl(pi.sessionId), "utf8")).trim().split("\n").map(line => JSON.parse(line));
+    assert.deepEqual(events.at(-1).response, { role: "system", content: "Pi system context." });
+    assert.doesNotMatch(JSON.stringify(events), /Unexpanded input/);
+
   } finally {
     await new Promise((resolve) => server.close(resolve));
     await memoryService.drain();

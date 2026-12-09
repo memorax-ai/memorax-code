@@ -346,7 +346,7 @@ test("reconcile has no retained state across consecutive calls", async () => {
 });
 
 test("a client setup failure leaves the recovered Backend running", async (t) => {
-  for (const client of ["cursor", "qoder", "antigravity"]) await t.test(client, async () => {
+  for (const client of ["cursor", "qoder", "antigravity", "pi"]) await t.test(client, async () => {
     const calls = [];
     const events = [];
     const result = await reconcileSetup({

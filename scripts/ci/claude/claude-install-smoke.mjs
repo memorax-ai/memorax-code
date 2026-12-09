@@ -18,7 +18,7 @@ import { selectLifecyclePlugin, assertLifecycleMarketplace, snapshotClaudeSettin
   assertLifecycleHooks, assertLifecycleIntegrationAbsent, classifyLifecycleRequest } from "./claude-lifecycle-assertions.mjs";
 
 const pluginName = "memorax-code-claude-adapter";
-const otherClients = ["codex", "opencode", "dsh", "codebuddy", "workbuddy", "trae", "cursor", "qoder", "antigravity"];
+const otherClients = ["codex", "opencode", "dsh", "codebuddy", "workbuddy", "trae", "cursor", "qoder", "antigravity", "pi"];
 const fixtureKey = `sk_${"E".repeat(43)}`;
 const fixtureUser = "lifecycle-saved-account";
 const searchFixture = "LIFECYCLE_SAVED_ACCOUNT_SEARCH_RESULT";
@@ -881,6 +881,7 @@ function isolatedEnv(userHome, claudeCommand) {
     TRAE_CN_HOME: join(userHome, ".trae-cn"), TRAE_HOME: join(userHome, ".trae-cn"), CURSOR_HOME: join(userHome, ".cursor"),
     QODER_CONFIG_DIR: join(userHome, ".qoder"),
     ANTIGRAVITY_CONFIG_DIR: join(userHome, ".gemini", "config"), GEMINI_CLI_HOME: userHome,
+    PI_CODING_AGENT_DIR: join(userHome, ".pi", "agent"),
     MEMORAX_CODE_CLAUDE_TRACE_ENABLED: "false",
   };
   if (process.platform === "win32") {

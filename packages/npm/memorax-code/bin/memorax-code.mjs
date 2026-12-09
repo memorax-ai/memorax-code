@@ -60,7 +60,8 @@ Commands:
 
 Run \`memorax-code setup\` to complete first-time setup or repair an installation.
 Run \`memorax-code\` with no command to show setup guidance or current status.
-Run \`memorax-code <command> --help\` for command-specific options.`);
+Run \`memorax-code <command> --help\` for command-specific options.
+To inspect a single client, use \`--clients\`, for example \`memorax-code status --clients pi\`.`);
 }
 
 function printAccountHelp() {

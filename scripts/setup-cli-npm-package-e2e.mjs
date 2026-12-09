@@ -18,7 +18,7 @@ const workspace = join(root, "private-setup-workspace-canary");
 const apiKey = `sk_${"E".repeat(43)}`;
 const configCanary = "private-config-secret-canary";
 const malformedPid = "{private-setup-pid-canary\n";
-const clients = ["codex", "claude", "dsh", "opencode", "codebuddy", "workbuddy", "trae", "cursor", "qoder", "antigravity"];
+const clients = ["codex", "claude", "dsh", "opencode", "codebuddy", "workbuddy", "trae", "cursor", "qoder", "antigravity", "pi"];
 const disabledClients = `[clients]\n${clients.map((client) => `${client} = false`).join("\n")}\n`;
 const healthyHome = join(root, "healthy-state");
 let healthyPort;
@@ -160,6 +160,7 @@ function isolatedEnv(stateHome, port) {
     TRAE_CN_HOME: join(userHome, ".trae-cn"), TRAE_HOME: join(userHome, ".trae-cn"),
     CURSOR_HOME: join(userHome, ".cursor"), QODER_CONFIG_DIR: join(userHome, ".qoder"),
     ANTIGRAVITY_CONFIG_DIR: join(userHome, ".gemini", "config"), GEMINI_CLI_HOME: userHome,
+    PI_CODING_AGENT_DIR: join(userHome, ".pi", "agent"),
   };
   for (const client of clients) {
     env[`MEMORAX_CODE_${client.toUpperCase()}_COMMAND`] = join(root, "unused-synthetic-client");

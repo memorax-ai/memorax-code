@@ -26,6 +26,7 @@ import {
   activatePackagedClientHookRuntime,
   stagePackagedClientHookRuntime,
 } from "../lib/client-hook-runtime.mjs";
+import { piInstallationDetected } from "../lib/client-discovery.mjs";
 import { discoverDshProfiles } from "../lib/dsh-plugin-install.mjs";
 import { ensureClaudeCommandEnv } from "../lib/resolve-claude-command.mjs";
 import { ensureCodexCommandEnv } from "../lib/resolve-codex-command.mjs";
@@ -100,6 +101,7 @@ const skipTraeAdapterInstall = truthyEnv(process.env.MEMORAX_CODE_SKIP_TRAE_ADAP
 const skipCursorAdapterInstall = truthyEnv(process.env.MEMORAX_CODE_SKIP_CURSOR_ADAPTER_INSTALL);
 const skipQoderAdapterInstall = truthyEnv(process.env.MEMORAX_CODE_SKIP_QODER_ADAPTER_INSTALL);
 const skipAntigravityAdapterInstall = truthyEnv(process.env.MEMORAX_CODE_SKIP_ANTIGRAVITY_ADAPTER_INSTALL);
+const skipPiAdapterInstall = truthyEnv(process.env.MEMORAX_CODE_SKIP_PI_ADAPTER_INSTALL);
 const updateMode = truthyEnv(process.env.MEMORAX_CODE_SETUP_UPDATE);
 const reuseRestoredBackend = updateMode && truthyEnv(process.env.MEMORAX_CODE_SETUP_REUSE_RESTORED_BACKEND);
 const automaticUpdateMode = truthyEnv(process.env.MEMORAX_CODE_SETUP_AUTOMATIC_UPDATE);
@@ -240,6 +242,9 @@ const antigravityPreflight = requestedClients.includes("antigravity") && !skipAn
       integrationSelected: !existingSetup || previousClients.includes("antigravity"),
     })
   : { ok: true };
+const piPreflight = requestedClients.includes("pi") && !skipPiAdapterInstall
+  ? { ok: piInstallationDetected() }
+  : { ok: true };
 const failedBuddyClients = [
   ["codebuddy", codebuddyPreflight],
   ["workbuddy", workbuddyPreflight],
@@ -259,7 +264,8 @@ const detectedClients = requestedClients.filter((client) => {
   if (client === "trae") return !skipTraeAdapterInstall && traePreflight.ok;
   if (client === "cursor") return !skipCursorAdapterInstall && cursorPreflight.ok;
   if (client === "qoder") return !skipQoderAdapterInstall && qoderPreflight.ok;
-  return client === "antigravity" && !skipAntigravityAdapterInstall && antigravityPreflight.ok;
+  if (client === "antigravity") return !skipAntigravityAdapterInstall && antigravityPreflight.ok;
+  return client === "pi" && !skipPiAdapterInstall && piPreflight.ok;
 });
 const newlyDetectedClients = existingSetup
   ? detectedClients.filter((client) => (
@@ -300,6 +306,7 @@ const clientPreflights = {
   cursor: cursorPreflight,
   qoder: qoderPreflight,
   antigravity: antigravityPreflight,
+  pi: piPreflight,
 };
 // A client missing from [clients] is undecided and can be activated when it
 // appears. Earlier first setups wrote false for every client they did not find,
@@ -312,8 +319,8 @@ const undecidedClients = !existingSetup
   ? requestedClients.filter((client) => !detectedClients.includes(client))
   : clientSelectionMigrationDue && earlierSetupCompleted
     ? requestedClients.filter((client) => (
-        // Antigravity support postdates the legacy setup that wrote false for absent clients.
-        client !== "antigravity"
+        // These integrations postdate the legacy setup that wrote false for absent clients.
+        client !== "antigravity" && client !== "pi"
         && explicitClientChoices.includes(client)
         && !previousClients.includes(client)
         && !clientPreflights[client].ok
@@ -357,6 +364,9 @@ if (requestedClients.includes("qoder") && !skipQoderAdapterInstall && !qoderPref
 }
 if (requestedClients.includes("antigravity") && !skipAntigravityAdapterInstall && !antigravityPreflight.ok) {
   log("Antigravity runtime or data directory was not detected; skipping its adapter setup.");
+}
+if (requestedClients.includes("pi") && !skipPiAdapterInstall) {
+  log(piPreflight.ok ? "Pi application: detected" : "Pi runtime or data directory was not detected; skipping its adapter setup.");
 }
 const selectedConfigText = setManagedClientSelection(
   defaultMemoraxCodeConfig(), selectedClients, { configuredClients: clientsWithPersistedIntent, undecidedClients, existingSetup },
@@ -407,6 +417,7 @@ const traeClientEnabled = installClients.includes("trae");
 const cursorClientEnabled = installClients.includes("cursor");
 const qoderClientEnabled = installClients.includes("qoder");
 const antigravityClientEnabled = installClients.includes("antigravity");
+const piClientEnabled = installClients.includes("pi");
 const codexClientNewlyEnabled = codexClientEnabled
   && existingSetup
   && !previousClients.includes("codex");
@@ -505,6 +516,11 @@ const antigravitySkipReason = setupClientSkipReason({
   selected: selectedClients.includes("antigravity"),
   enabled: antigravityClientEnabled,
 });
+const piSkipReason = setupClientSkipReason({
+  explicitlySkipped: skipPiAdapterInstall,
+  selected: selectedClients.includes("pi"),
+  enabled: piClientEnabled,
+});
 
 const canReuseRestoredBackend = reuseRestoredBackend
   && existingSetup
@@ -518,7 +534,7 @@ const backendAndAdapters = await startBackendAndCheck({
   statusClients,
   requiredClients: installClients,
   skipReasons: { codexSkipReason, claudeSkipReason, opencodeSkipReason, codebuddySkipReason, workbuddySkipReason,
-    traeSkipReason, cursorSkipReason, qoderSkipReason, antigravitySkipReason },
+    traeSkipReason, cursorSkipReason, qoderSkipReason, antigravitySkipReason, piSkipReason },
   reuseRestoredBackend: canReuseRestoredBackend,
 });
 const backendAndAdaptersStatus = backendAndAdapters.status;
@@ -537,6 +553,7 @@ if (backendAndAdaptersStatus === "enabled") {
     cursorAdapterEnabled: cursorClientEnabled,
     qoderAdapterEnabled: qoderClientEnabled,
     antigravityAdapterEnabled: antigravityClientEnabled,
+    piAdapterEnabled: piClientEnabled,
     traeGlobalHooksActivationRequired: backendAndAdapters.traeGlobalHooksActivationRequired,
   });
   printCommonCommands({
@@ -549,6 +566,7 @@ if (backendAndAdaptersStatus === "enabled") {
     cursorAdapterEnabled: cursorClientEnabled,
     qoderAdapterEnabled: qoderClientEnabled,
     antigravityAdapterEnabled: antigravityClientEnabled,
+    piAdapterEnabled: piClientEnabled,
   });
 }
 printPostinstallSummary(
@@ -1180,6 +1198,7 @@ function defaultMemoraxCodeConfig() {
     "cursor = true # Manage the Cursor adapter.",
     "qoder = true # Manage the Qoder adapter.",
     "antigravity = true # Manage the Antigravity adapter.",
+    "pi = true # Manage the Pi adapter.",
     "",
     "# MemoraX remote-memory connection.",
     "[memorax]",
@@ -1274,6 +1293,9 @@ function runCommonPreflight() {
   }
   if (skipAntigravityAdapterInstall) {
     log("Antigravity adapter setup is disabled for this setup; other client setup can still continue.");
+  }
+  if (skipPiAdapterInstall) {
+    log("Pi adapter setup is disabled for this setup; other client setup can still continue.");
   }
   return {};
 }
@@ -1814,6 +1836,7 @@ function printNextSteps({
   cursorAdapterEnabled = true,
   qoderAdapterEnabled = true,
   antigravityAdapterEnabled = true,
+  piAdapterEnabled = true,
   traeGlobalHooksActivationRequired = false,
 } = {}) {
   const clientText = enabledClientText({
@@ -1826,6 +1849,7 @@ function printNextSteps({
     cursorAdapterEnabled,
     qoderAdapterEnabled: qoderAdapterEnabled && !existingSetup,
     antigravityAdapterEnabled: antigravityAdapterEnabled && !existingSetup,
+    piAdapterEnabled: piAdapterEnabled && !existingSetup,
   });
   if (clientText && existingSetup) {
     logGreen(`${bold("The new Hook runtime is active")}; existing sessions with the stable shell select it on their next user prompt.`);
@@ -1835,7 +1859,7 @@ function printNextSteps({
   }
   if (dshAdapterEnabled) {
     logGreen(`${bold("Restart or refresh DeepSeek Harness")} so its Profiles load the installed MemoraX Code plugin.`);
-  } else if (!clientText && !qoderAdapterEnabled && !antigravityAdapterEnabled) {
+  } else if (!clientText && !qoderAdapterEnabled && !antigravityAdapterEnabled && !piAdapterEnabled) {
     logGreen(`${bold("MemoraX Code backend is running")}; client adapters were skipped for this install.`);
   }
   if (codexAdapterEnabled && !existingSetup) {
@@ -1850,6 +1874,9 @@ function printNextSteps({
   if (antigravityAdapterEnabled && existingSetup) {
     logGreen(`${bold("Restart Antigravity and open a new task")} to load the updated MemoraX Code Hooks and Skill.`);
   }
+  if (piAdapterEnabled && existingSetup) {
+    logGreen(`${bold("Reload Pi with /reload")} to load the updated MemoraX Code extension and Skill.`);
+  }
   const statusCommands = statusCommandText({
     codexAdapterEnabled,
     claudeAdapterEnabled,
@@ -1860,8 +1887,9 @@ function printNextSteps({
     cursorAdapterEnabled,
     qoderAdapterEnabled,
     antigravityAdapterEnabled,
+    piAdapterEnabled,
   });
-  if (clientText || qoderAdapterEnabled || antigravityAdapterEnabled || !dshAdapterEnabled) {
+  if (clientText || qoderAdapterEnabled || antigravityAdapterEnabled || piAdapterEnabled || !dshAdapterEnabled) {
     log(`If MemoraX Code is not active ${existingSetup ? "on the next prompt" : "in new sessions"}, run ${statusCommands}.`);
   }
   if (dshAdapterEnabled) {
@@ -1951,10 +1979,10 @@ function readMemoraxInstallStatus({ diagnose = false } = {}) {
   }
 }
 
-function printUnavailableDiagnostics({ codexSkipReason, claudeSkipReason, opencodeSkipReason, codebuddySkipReason, workbuddySkipReason, traeSkipReason, cursorSkipReason, qoderSkipReason, antigravitySkipReason } = {}) {
+function printUnavailableDiagnostics({ codexSkipReason, claudeSkipReason, opencodeSkipReason, codebuddySkipReason, workbuddySkipReason, traeSkipReason, cursorSkipReason, qoderSkipReason, antigravitySkipReason, piSkipReason } = {}) {
   logRed("MemoraX Code is not enabled for new client sessions.");
   logRed("Check `memorax-code status` and the selected adapter status commands for Backend and integration details.");
-  logRed("If Codex, Claude Code, OpenCode, CodeBuddy CLI, WorkBuddy, Trae, Cursor, Qoder, Antigravity, or DeepSeek Harness is open, restart or refresh it after fixing the reported status.");
+  logRed("If Codex, Claude Code, OpenCode, CodeBuddy CLI, WorkBuddy, Trae, Cursor, Qoder, Antigravity, Pi, or DeepSeek Harness is open, restart or refresh it after fixing the reported status.");
   if (codexSkipReason) printCodexSkippedDiagnostics(codexSkipReason);
   if (claudeSkipReason) printClaudeSkippedDiagnostics(claudeSkipReason);
   if (opencodeSkipReason) printOpenCodeSkippedDiagnostics(opencodeSkipReason);
@@ -1964,6 +1992,7 @@ function printUnavailableDiagnostics({ codexSkipReason, claudeSkipReason, openco
   if (cursorSkipReason) printCursorSkippedDiagnostics(cursorSkipReason);
   if (qoderSkipReason) printQoderSkippedDiagnostics(qoderSkipReason);
   if (antigravitySkipReason) printAntigravitySkippedDiagnostics(antigravitySkipReason);
+  if (piSkipReason) log("Pi setup was skipped. After installing Pi, run `memorax-code start --clients pi`, then use `/reload` in Pi.");
   printCommonCommands({
     codexAdapterEnabled: !codexSkipReason,
     claudeAdapterEnabled: !claudeSkipReason,
@@ -1974,6 +2003,7 @@ function printUnavailableDiagnostics({ codexSkipReason, claudeSkipReason, openco
     cursorAdapterEnabled: !cursorSkipReason,
     qoderAdapterEnabled: !qoderSkipReason,
     antigravityAdapterEnabled: !antigravitySkipReason,
+    piAdapterEnabled: !piSkipReason,
   });
 }
 
@@ -2055,6 +2085,7 @@ function printCommonCommands({
   cursorAdapterEnabled = true,
   qoderAdapterEnabled = true,
   antigravityAdapterEnabled = true,
+  piAdapterEnabled = true,
 } = {}) {
   log("Common commands:");
   log("- `memorax-code status`: check the local backend and adapter state.");
@@ -2070,6 +2101,7 @@ function printCommonCommands({
   if (cursorAdapterEnabled) log("- `memorax-code-cursor status`: verify the managed Cursor Hooks and Skill integration.");
   if (qoderAdapterEnabled) log("- `memorax-code-qoder status`: verify the managed Qoder Hooks and Skill integration.");
   if (antigravityAdapterEnabled) log("- `memorax-code-antigravity status`: verify the managed Antigravity Hooks and Skill integration.");
+  if (piAdapterEnabled) log("- `memorax-code-pi status`: check the managed Pi extension and Skill; use `memorax-code-pi doctor` to verify Backend health.");
 }
 
 function printSetupStatus(checked, statusClients) {

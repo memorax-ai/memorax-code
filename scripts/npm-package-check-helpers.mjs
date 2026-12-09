@@ -58,7 +58,7 @@ function checkStagedPackage(root, docsManifest) {
   const commands = [
     "memorax-code", "memorax-cli", "memorax-code-backend", "memorax-code-claude",
     "memorax-code-codex", "memorax-code-opencode", "memorax-code-codebuddy",
-    "memorax-code-trae", "memorax-code-cursor", "memorax-code-qoder", "memorax-code-antigravity",
+    "memorax-code-trae", "memorax-code-cursor", "memorax-code-qoder", "memorax-code-antigravity", "memorax-code-pi",
   ];
   const bins = Object.fromEntries(commands.map((name) => [name, `bin/${name}.mjs`]));
   assert.deepEqual(pkg.bin, bins);
@@ -69,7 +69,7 @@ function checkStagedPackage(root, docsManifest) {
     "memorax-code-adapter-common", "memorax-code-antigravity-adapter", "memorax-code-backend", "memorax-code-claude-adapter",
     "memorax-code-claude-marketplace", "memorax-code-codebuddy-adapter", "memorax-code-codex-adapter",
     "memorax-code-cursor-adapter", "memorax-code-dsh-adapter", "memorax-code-opencode-adapter",
-    "memorax-code-qoder-adapter", "memorax-code-trae-adapter",
+    "memorax-code-pi-adapter", "memorax-code-qoder-adapter", "memorax-code-trae-adapter",
   ]);
   checkDocs(join(root, "docs"), docsManifest);
   const defaults = readText(join(lib, "memorax-code-adapter-common/src/memorax-defaults.mjs"));
@@ -96,7 +96,7 @@ function checkStagedPackage(root, docsManifest) {
   }
   const skill = "skills/memorax-code/SKILL.md";
   const canonical = readFileSync(join(lib, "memorax-code-codex-adapter", skill));
-  for (const client of ["dsh", "trae", "cursor", "qoder", "antigravity"]) {
+  for (const client of ["dsh", "trae", "cursor", "qoder", "antigravity", "pi"]) {
     assert.ok(readFileSync(join(lib, `memorax-code-${client}-adapter`, skill)).equals(canonical), `${client} SKILL.md differs`);
   }
 }
@@ -111,7 +111,7 @@ function checkSetup(home, codexHome, version) {
   assert.deepEqual(new Set(headers.map((header) => header.slice(1, -1))), new Set([
     "clients", "jev", "memorax", "memory.add", "memory.repo_update", "memory.skill_reminder", "memory.writeback",
     "trace.claude", "trace.codex", "trace.codebuddy", "trace.workbuddy", "trace.dsh", "trace.opencode",
-    "trace.trae", "trace.cursor", "trace.qoder", "trace.antigravity",
+    "trace.trae", "trace.cursor", "trace.qoder", "trace.antigravity", "trace.pi",
   ]));
   assert.ok(config.includes('user_id = "package-check-user"'));
   assert.ok(config.includes('api_key = "package-check-key"'));

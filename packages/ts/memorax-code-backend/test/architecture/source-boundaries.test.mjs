@@ -32,6 +32,7 @@ const nativeReaders = [
   "clients/cursor/database-turn.ts",
   "clients/qoder/transcript-turn.ts",
   "clients/antigravity/transcript-turn.ts",
+  "clients/pi/session-turn.ts",
 ];
 const clientMemoryRuntimes = [];
 for (const module of clientModules) {
@@ -253,7 +254,7 @@ test("every native client has a memory runtime covered by shared source boundari
 
 test("trace runtime covers every descriptor trace ID in the established order", () => {
   assert.deepEqual(TRACE_RUNTIME_CLIENTS, [
-    "codex", "claude", "dsh", "opencode", "codebuddy", "workbuddy", "trae", "cursor", "qoder", "antigravity",
+    "codex", "claude", "dsh", "opencode", "codebuddy", "workbuddy", "trae", "cursor", "qoder", "antigravity", "pi",
   ]);
   assert.deepEqual(TRACE_RUNTIME_CLIENTS, CLIENT_DESCRIPTORS.map(({ traceClientId }) => traceClientId));
 });

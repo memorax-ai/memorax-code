@@ -66,12 +66,12 @@ export function isolatedEnvironment(paths, desktopCommand) {
     GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null",
   };
   for (const name of ["CODEX_HOME", "CLAUDE_CONFIG_DIR", "CLAUDE_HOME", "OPENCODE_CONFIG_DIR", "CODEBUDDY_HOME",
-    "WORKBUDDY_HOME", "TRAE_CN_HOME", "TRAE_HOME", "CURSOR_HOME", "ANTIGRAVITY_CONFIG_DIR", "GEMINI_CLI_HOME"]) env[name] = join(paths.home, name.toLowerCase());
+    "WORKBUDDY_HOME", "TRAE_CN_HOME", "TRAE_HOME", "CURSOR_HOME", "ANTIGRAVITY_CONFIG_DIR", "GEMINI_CLI_HOME", "PI_CODING_AGENT_DIR"]) env[name] = join(paths.home, name.toLowerCase());
   for (const client of ["CODEX", "CLAUDE", "OPENCODE", "CODEBUDDY", "WORKBUDDY"]) {
     env[`MEMORAX_CODE_${client}_COMMAND`] = "/usr/bin/false";
   }
   env.MEMORAX_CODE_SKIP_CODEX_PLUGIN_INSTALL = "1";
-  for (const client of ["CLAUDE", "OPENCODE", "CODEBUDDY", "WORKBUDDY", "TRAE", "CURSOR", "ANTIGRAVITY"]) {
+  for (const client of ["CLAUDE", "OPENCODE", "CODEBUDDY", "WORKBUDDY", "TRAE", "CURSOR", "ANTIGRAVITY", "PI"]) {
     env[`MEMORAX_CODE_SKIP_${client}_ADAPTER_INSTALL`] = "1";
   }
   return env;

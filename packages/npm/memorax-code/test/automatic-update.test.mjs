@@ -287,9 +287,9 @@ test("npm registry JSON preserves recognized causes without retaining response t
   })), {});
 });
 
-test("update diagnostics relay all ten client failures including Antigravity within the input bound", async (t) => {
+test("update diagnostics relay all client failures including Pi within the input bound", async (t) => {
   const { diagnostics, memoraxCodeHome } = await fixture(t);
-  const clients = ["codex", "claude", "dsh", "opencode", "codebuddy", "workbuddy", "trae", "cursor", "qoder", "antigravity"];
+  const clients = ["codex", "claude", "dsh", "opencode", "codebuddy", "workbuddy", "trae", "cursor", "qoder", "antigravity", "pi"];
   const clientFailures = clients.map((client, index) => ({
     client,
     failure: { errorCode: "CLIENT_HOOKS_WRITE_FAILED", stage: "hooks-write", systemCode: "EACCES",
@@ -306,7 +306,7 @@ test("update diagnostics relay all ten client failures including Antigravity wit
   const output = [];
   diagnostics.reportUpdateFailure(failure, { home: memoraxCodeHome, write: line => output.push(line) });
   assert.equal(output.filter(line => line.startsWith("Diagnostic:")).length, clients.length);
-  assert.match(output.join("\n"), /CLIENT_HOOKS_WRITE_FAILED.*antigravity\.hooks-write/);
+  assert.match(output.join("\n"), /CLIENT_HOOKS_WRITE_FAILED.*pi\.hooks-write/);
   assert.doesNotMatch(output.join("\n"), /private-client-failure-canary|UPDATE_RECONCILE_FAILED/);
 });
 

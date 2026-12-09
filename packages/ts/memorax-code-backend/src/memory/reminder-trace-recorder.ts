@@ -18,6 +18,7 @@ const REMINDER_SOURCES = {
   cursor: "cursor-hook",
   qoder: "qoder-hook",
   antigravity: "antigravity-hook",
+  pi: "pi-extension",
 } satisfies Record<SkillReminderCommand["client"], string>;
 
 export type MemoryReminderTraceRecorderOptions = {
@@ -60,7 +61,7 @@ export function createMemoryReminderTraceRecorder(
           triggers: request.triggers,
         },
         response: {
-          role: request.client === "dsh" ? "user" : "developer",
+          role: request.client === "pi" ? "system" : request.client === "dsh" ? "user" : "developer",
           content: request.content,
         },
       }), options.diagnosticLogger);

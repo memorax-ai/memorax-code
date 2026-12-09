@@ -18,6 +18,7 @@ export type TraceContextOrigin =
   | "cursor-hook-body"
   | "qoder-hook-body"
   | "antigravity-hook-body"
+  | "pi-hook-body"
   | "current-turn-file"
   | "manual";
 export type TraceClient = ClientDescriptor["traceClientId"];
@@ -182,8 +183,15 @@ export function traceContextFromAntigravityHookBody(
   return traceContextFromTranscriptHook("antigravity", body, capturedAt);
 }
 
+export function traceContextFromPiHookBody(
+  body: unknown,
+  capturedAt = new Date().toISOString(),
+): TraceContext | undefined {
+  return traceContextFromTranscriptHook("pi", body, capturedAt);
+}
+
 function traceContextFromTranscriptHook(
-  client: "qoder" | "antigravity", body: unknown, capturedAt: string,
+  client: "qoder" | "antigravity" | "pi", body: unknown, capturedAt: string,
 ): TraceContext | undefined {
   if (!isRecord(body) || body.client !== client) return undefined;
   const sessionId = stringField(body, "sessionId");
@@ -249,6 +257,7 @@ export const TRACE_HOOK_BODY_PARSERS = {
   cursor: traceContextFromCursorHookBody,
   qoder: traceContextFromQoderHookBody,
   antigravity: traceContextFromAntigravityHookBody,
+  pi: traceContextFromPiHookBody,
 } satisfies Record<Exclude<TraceClient, "dsh">, typeof traceContextFromCodexHookBody>;
 
 export function traceContextFromCurrentTurnRecord(
@@ -262,7 +271,7 @@ export function traceContextFromCurrentTurnRecord(
   if (!capturedAt || !Number.isFinite(Date.parse(capturedAt))) return undefined;
   const client = stringField(trace, "client");
   if (!isTraceClient(client)) return undefined;
-  const readPathField = (client === "cursor" || client === "qoder" || client === "antigravity") ? pathField : stringField;
+  const readPathField = (client === "cursor" || client === "qoder" || client === "antigravity" || client === "pi") ? pathField : stringField;
   const cwd = readPathField(trace, "cwd");
   return pruneTraceContext({
     schemaVersion: "1",

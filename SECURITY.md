@@ -1,7 +1,7 @@
 # Security Policy
 
 MemoraX Code is a local-first integration for Codex, Claude Code,
-CodeBuddy/WorkBuddy, DeepSeek Harness (DSH), OpenCode, Trae, Cursor, Qoder, and Antigravity.
+CodeBuddy/WorkBuddy, DeepSeek Harness (DSH), OpenCode, Trae, Cursor, Qoder, Antigravity, and Pi.
 The Backend supports optional external binding and contacts MemoraX for cloud-backed memory. Security reports should
 distinguish the local Backend, client-owned provider traffic, MemoraX
 memory traffic, and the optional Jev evaluation provider.
@@ -30,7 +30,7 @@ Please allow time for triage and remediation before public disclosure.
 ### Client and local Backend
 
 - Codex, Claude Code, CodeBuddy/WorkBuddy, DeepSeek Harness, OpenCode, Trae,
-  Cursor, Qoder, and Antigravity own provider credentials, models, native tools, and
+  Cursor, Qoder, Antigravity, and Pi own provider credentials, models, native tools, and
   provider traffic. MemoraX Code does not proxy
   model-provider traffic and does not need client provider credentials. The
   optional Jev evaluation adapter uses its own explicit configuration and key;
@@ -104,6 +104,13 @@ Please allow time for triage and remediation before public disclosure.
   or log directories, unstable reads, cancellation, tool calls, and private
   thinking cannot supply writeback content. Quota notices use the user-only
   Markdown channel, separate from model context.
+- Pi loads only the managed extension generation selected by local adapter state.
+  Backend recovery rechecks that generation while holding the lifecycle lock.
+  The Backend accepts automatic writeback only for a settled, unambiguous
+  human turn in the same session file and canonical workspace. Branch changes,
+  edits to either selected message, and interrupted or ephemeral sessions do
+  not authorize writeback. Tool calls and private thinking are not answers.
+  Automatic quota notices go to Pi's interactive UI, outside the model context.
 - The Cursor adapter manages only its marked native user Hooks, shared Skill,
   and managed Repo Memory subagent under `CURSOR_HOME` (default `~/.cursor`),
   independently of Claude Code. It
@@ -186,7 +193,7 @@ Repo Memory runners use the following native execution permissions:
 | CodeBuddy/WorkBuddy | `--dangerously-skip-permissions` |
 | OpenCode | A dedicated session allows `edit`, `bash`, `webfetch`, `doom_loop`, and `external_directory` for `*` |
 | DSH | Uses the selected managed headless Profile via `--profile`; the adapter supplies no additional permission flag |
-| Trae | No automatic background runner |
+| Trae, Pi | No automatic background runner |
 | Cursor | Native `Task` dispatches the managed `memorax-repo-memory` background subagent, inherits the parent model, and uses Cursor's normal tool permissions |
 | Qoder | Native `Agent` dispatches the managed `memorax-repo-memory` subagent with `run_in_background: true` under Qoder's normal tool permissions |
 | Antigravity | Native `invoke_subagent` dispatches `memorax-repo-memory` with `read_file`, `edit_file`, `write_file`, and `run_command` under the client's tool permissions |
@@ -251,7 +258,8 @@ memory. Automatic writeback may include selected user instructions and the
 matching final assistant response from an exact Codex rollout, Claude Code or
 CodeBuddy/WorkBuddy transcript, DSH persisted Session Event Log interval,
 OpenCode SDK session-message Turn, Cursor's correlated native SQLite turn and
-steps, Qoder's or Antigravity's native JSONL transcript, or Trae's validated Hook pair. Qoder
+steps, Qoder's or Antigravity's native JSONL transcript, Pi's active JSONL branch,
+or Trae's validated Hook pair. Qoder
 matches the human request by `uuid` and `requestSetId`, follows its
 `parentUuid` branch, and selects the final assistant `end_turn`. Writeback does not
 send the retained trace file, raw transcript path, raw DSH interval, SDK
@@ -394,7 +402,7 @@ sharing, especially if edited by another local process. Current status and raw
 Backend logs can include additional local information and require separate review.
 
 Local trace capture is enabled by default for Codex, Claude Code, CodeBuddy/WorkBuddy,
-DSH, OpenCode, Trae, Cursor, Qoder, and Antigravity.
+DSH, OpenCode, Trae, Cursor, Qoder, Antigravity, and Pi.
 Depending on the enabled client capabilities, traces may include prompts,
 responses, recalled memory, writeback content, reminder text, and local paths.
 Trace files stay under `MEMORAX_CODE_HOME`. The shipped package has no trace

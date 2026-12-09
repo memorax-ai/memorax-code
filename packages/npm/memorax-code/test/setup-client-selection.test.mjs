@@ -28,8 +28,8 @@ test("Setup uses the client catalog in checkout and installed package layouts", 
   assert.equal(staged.setManagedClientSelection("", ["cursor"], { configuredClients: ["cursor"] }),
     "[clients]\ndsh = true\ncursor = true\n");
   assert.deepEqual(failedLifecycleAdapters({
-    qoderAdapter: { ok: false }, antigravityAdapter: { ok: false }, codexAdapter: { ok: true }, dshAdapter: { ok: false },
-  }).map(({ client }) => client), ["dsh", "qoder", "antigravity"]);
+    qoderAdapter: { ok: false }, antigravityAdapter: { ok: false }, piAdapter: { ok: false }, codexAdapter: { ok: true }, dshAdapter: { ok: false },
+  }).map(({ client }) => client), ["dsh", "qoder", "antigravity", "pi"]);
 });
 
 test("selection rewrites keep comments, unrelated fields and existing DSH intent", () => {
@@ -89,9 +89,9 @@ test("Setup displays clients in catalog order with the native DSH and WorkBuddy 
   const disabled = Object.fromEntries(SETUP_CLIENTS.map((id) => [`${id}AdapterEnabled`, false]));
   assert.equal(enabledClientText(disabled), "");
   assert.equal(statusCommandText(disabled), "`memorax-code status`");
-  const enabled = { ...disabled, codexAdapterEnabled: true, workbuddyAdapterEnabled: true, qoderAdapterEnabled: true, antigravityAdapterEnabled: true };
-  assert.equal(enabledClientText(enabled), "Codex, WorkBuddy, Qoder, or Antigravity");
-  assert.equal(statusCommandText(enabled), "`memorax-code status`, `memorax-code-codex status`, `memorax-code status --clients workbuddy`, `memorax-code-qoder status`, and `memorax-code-antigravity status`");
+  const enabled = { ...disabled, codexAdapterEnabled: true, workbuddyAdapterEnabled: true, qoderAdapterEnabled: true, antigravityAdapterEnabled: true, piAdapterEnabled: true };
+  assert.equal(enabledClientText(enabled), "Codex, WorkBuddy, Qoder, Antigravity, or Pi");
+  assert.equal(statusCommandText(enabled), "`memorax-code status`, `memorax-code-codex status`, `memorax-code status --clients workbuddy`, `memorax-code-qoder status`, `memorax-code-antigravity status`, and `memorax-code-pi status`");
 });
 
 test("scripted answers retain interior blanks and drop only the final line terminator", () => {

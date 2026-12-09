@@ -8,7 +8,7 @@ import { stageAdapterCommon } from "./support/stage-package-fixture.mjs";
 
 const packageRoot = dirname(dirname(fileURLToPath(import.meta.url)));
 const tsRoot = join(packageRoot, "..", "..", "ts");
-const SETUP_CLIENTS = ["codex", "claude", "opencode", "codebuddy", "workbuddy", "trae", "cursor", "qoder", "antigravity"];
+const SETUP_CLIENTS = ["codex", "claude", "opencode", "codebuddy", "workbuddy", "trae", "cursor", "qoder", "antigravity", "pi"];
 
 async function fixture(t) {
   const root = await mkdtemp(join(tmpdir(), "memorax-code-client-discovery-"));
@@ -17,7 +17,7 @@ async function fixture(t) {
     ...["client-discovery", "resolve-claude-command", "resolve-codebuddy-command", "resolve-codex-command",
       "vscode-extension-command", "windows-cli-invocation"]
       .map((name) => [join(packageRoot, "lib", `${name}.mjs`), join("lib", `${name}.mjs`)]),
-    ...["trae", "cursor", "qoder", "antigravity"].map((client) => [
+    ...["trae", "cursor", "qoder", "antigravity", "pi"].map((client) => [
       join(tsRoot, `memorax-code-${client}-adapter`, "src", "adapter-paths.mjs"),
       join("lib", `memorax-code-${client}-adapter`, "src", "adapter-paths.mjs"),
     ]),
@@ -36,6 +36,9 @@ async function fixture(t) {
   const { discoverNewClients } = await import(pathToFileURL(join(root, "lib", "client-discovery.mjs")).href);
   // Every detector short-circuits on these values, so local installs cannot change the result.
   const env = {
+    HOME: join(root, "user"), USERPROFILE: join(root, "user"),
+    PI_CODING_AGENT_DIR: join(root, "pi"),
+    MEMORAX_CODE_PI_COMMAND: process.execPath,
     PATH: join(root, "empty-bin"),
     MEMORAX_CODE_CODEX_COMMAND: process.execPath,
     MEMORAX_CODE_CLAUDE_COMMAND: process.execPath,
@@ -78,14 +81,14 @@ test("discovery skips clients waiting for their next attempt", async (t) => {
 
 test("discovery requires a runtime that actually starts", async (t) => {
   const { discover, root, writeConfig } = await fixture(t);
-  await writeConfig("[clients]\ncodex = true\nopencode = true\ncodebuddy = true\nworkbuddy = true\ntrae = true\ncursor = true\nqoder = true\nantigravity = false\n");
+  await writeConfig("[clients]\ncodex = true\nopencode = true\ncodebuddy = true\nworkbuddy = true\ntrae = true\ncursor = true\nqoder = true\nantigravity = false\npi = false\n");
   assert.deepEqual(discover({ MEMORAX_CODE_CLAUDE_COMMAND: join(root, "missing-claude") }), []);
   assert.deepEqual(discover(), ["claude"]);
 });
 
 test("discovery finds OpenCode from its configuration or PATH", async (t) => {
   const { discover, root, writeConfig } = await fixture(t);
-  await writeConfig("[clients]\ncodex = true\nclaude = true\ncodebuddy = true\nworkbuddy = true\ntrae = true\ncursor = true\nqoder = true\nantigravity = false\n");
+  await writeConfig("[clients]\ncodex = true\nclaude = true\ncodebuddy = true\nworkbuddy = true\ntrae = true\ncursor = true\nqoder = true\nantigravity = false\npi = false\n");
   const absent = { OPENCODE_CONFIG_DIR: "", XDG_CONFIG_HOME: join(root, "xdg"), PATHEXT: ".CMD" };
   assert.deepEqual(discover(absent), []);
 
@@ -109,4 +112,30 @@ test("discovery does nothing without a completed client selection", async (t) =>
     await writeConfig(text);
     assert.deepEqual(discover(), [], text);
   }
+});
+
+test("Pi discovery requires an existing agent directory or a working upstream CLI", async (t) => {
+  const { discover, env, root, writeConfig } = await fixture(t);
+  const choices = ["[clients]", ...SETUP_CLIENTS.filter((id) => id !== "pi").map((id) => `${id} = false`)];
+  await writeConfig(choices.join("\n"));
+  const noCommand = { MEMORAX_CODE_PI_COMMAND: join(root, "absent-pi") };
+  await mkdir(join(env.HOME, ".omp", "agent"), { recursive: true });
+  assert.deepEqual(discover(noCommand), [], "a different client and a missing override are not Pi");
+  await writeFile(env.PI_CODING_AGENT_DIR, "not a directory");
+  assert.deepEqual(discover(noCommand), []);
+  await rm(env.PI_CODING_AGENT_DIR);
+  await mkdir(env.PI_CODING_AGENT_DIR);
+  assert.deepEqual(discover(noCommand), ["pi"]);
+  await rm(env.PI_CODING_AGENT_DIR, { recursive: true });
+  assert.deepEqual(discover(), ["pi"], "a working --version is sufficient before first launch");
+  if (process.platform !== "win32") {
+    const bin = join(root, "synthetic-bin");
+    await mkdir(bin);
+    await symlink(process.execPath, join(bin, "pi"));
+    assert.deepEqual(discover({ MEMORAX_CODE_PI_COMMAND: "", PATH: bin }), ["pi"], "lookup on PATH before the first Pi session");
+  }
+  await mkdir(join(env.HOME, ".pi", "agent"), { recursive: true });
+  assert.deepEqual(discover(noCommand), ["pi"]);
+  await writeConfig([...choices, "pi = false"].join("\n"));
+  assert.deepEqual(discover(), []);
 });

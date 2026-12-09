@@ -48,6 +48,7 @@ test("shared recovery maps lifecycle and wire identities and preserves the DSH r
     'import { writeFileSync } from "node:fs";',
     'writeFileSync(process.env.TEST_RECORD_PATH, JSON.stringify({',
     '  client: process.env.MEMORAX_CODE_HOOK_RECOVERY_CLIENT,',
+    '  digest: process.env.MEMORAX_CODE_HOOK_RECOVERY_DIGEST,',
     '  dsh: process.env.MEMORAX_CODE_DSH_ADAPTER_RECOVERY,',
     '  revision: process.env.MEMORAX_CODE_DSH_ADAPTER_EXPECTED_REVISION,',
     '}));',
@@ -57,10 +58,12 @@ test("shared recovery maps lifecycle and wire identities and preserves the DSH r
     ["claude-code", { client: "claude" }], ["claude", { client: "claude" }],
     ...["codex", "codebuddy", "workbuddy", "opencode", "cursor", "trae", "qoder"].map(id => [id, { client: id }]),
     [undefined, {}], ["unrecognized", { client: "unknown" }],
+    ["pi", { client: "pi", digest: "generation" }, dshEnv],
     ["dsh", { dsh: "1", revision: "revision-1" }, dshEnv], [undefined, { dsh: "1", revision: "revision-1" }, dshEnv],
   ]) {
     await ensureBackendAvailable({
       client, memoraxCodeCommand: command, resolveHomes: () => ({ memoraxCodeHome: home }),
+      expectedRuntimeDigest: client === "pi" ? "generation" : undefined,
       backendConnection: { url: "http://127.0.0.1:9", source: "environment" },
       buildStartArgs: () => ["start"],
       recoveryEnv: { TEST_RECORD_PATH: recordPath, ...extra },

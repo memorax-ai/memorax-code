@@ -79,6 +79,7 @@ async function stageMainPackage(destination) {
     "lib/memorax-code-cursor-adapter",
     "lib/memorax-code-qoder-adapter",
     "lib/memorax-code-antigravity-adapter",
+    "lib/memorax-code-pi-adapter",
   ]) {
     await mkdir(join(destination, path), { recursive: true });
   }
@@ -139,6 +140,10 @@ async function stageMainPackage(destination) {
   await copyFile(
     "packages/ts/memorax-code-antigravity-adapter/package.json",
     join(destination, "lib/memorax-code-antigravity-adapter/package.json"),
+  );
+  await copyFile(
+    "packages/ts/memorax-code-pi-adapter/package.json",
+    join(destination, "lib/memorax-code-pi-adapter/package.json"),
   );
   await copyFile(
     "packages/ts/memorax-code-antigravity-adapter/plugin.json",

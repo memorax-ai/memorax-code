@@ -25,6 +25,7 @@ const clients = [
   { id: "cursor", name: "Cursor", reportKey: "cursorAdapter", skillKey: "cursorSkills", hookKey: "cursorHooks" },
   { id: "qoder", name: "Qoder", reportKey: "qoderAdapter", skillKey: "qoderSkills", hookKey: "qoderHooks" },
   { id: "antigravity", name: "Antigravity", reportKey: "antigravityAdapter", skillKey: "antigravitySkills", hookKey: "antigravityHooks" },
+  { id: "pi", name: "Pi", reportKey: "piAdapter", skillKey: "piSkills", hookKey: "piExtension" },
 ];
 
 function installedAdapter(client) {

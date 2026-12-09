@@ -18,7 +18,7 @@ import { projectError, projectPathAlias, projectProductDiagnostics, semver, sign
 const execFileAsync = promisify(execFile);
 const pluginName = "memorax-code-codex-adapter";
 const pluginId = `${pluginName}@memorax-code`;
-const otherClients = ["claude", "dsh", "opencode", "codebuddy", "workbuddy", "trae", "cursor", "qoder", "antigravity"];
+const otherClients = ["claude", "dsh", "opencode", "codebuddy", "workbuddy", "trae", "cursor", "qoder", "antigravity", "pi"];
 const fixtureKey = `sk_${"E".repeat(43)}`;
 const fixtureUser = "lifecycle-saved-account";
 const searchFixture = "LIFECYCLE_SAVED_ACCOUNT_SEARCH_RESULT";
@@ -1260,6 +1260,7 @@ function isolatedEnv(userHome, codexCommand) {
     TRAE_CN_HOME: join(userHome, ".trae-cn"), TRAE_HOME: join(userHome, ".trae-cn"), CURSOR_HOME: join(userHome, ".cursor"),
     QODER_CONFIG_DIR: join(userHome, ".qoder"),
     ANTIGRAVITY_CONFIG_DIR: join(userHome, ".gemini", "config"), GEMINI_CLI_HOME: userHome,
+    PI_CODING_AGENT_DIR: join(userHome, ".pi", "agent"),
     MEMORAX_CODE_CODEX_TRACE_ENABLED: "false",
   };
   if (process.platform === "win32") Object.assign(isolated, {

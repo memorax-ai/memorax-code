@@ -11,6 +11,7 @@ import { backendServiceHome } from "../../dist/lifecycle/lock.js";
 import { runMemoryCli } from "../../dist/memory/cli.js";
 import {
   traceContextFromAntigravityHookBody,
+  traceContextFromPiHookBody,
   traceContextFromClaudeHookBody,
   traceContextFromCodeBuddyHookBody,
   traceContextFromCursorHookBody,
@@ -1783,6 +1784,60 @@ test("memory CLI binds native ANTIGRAVITY_CONVERSATION_ID for projectless scope 
   } finally {
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test("Pi shell Search and Add bind its session, omit ambiguous nested traces, and retain cwd fallback", async t => {
+  const root = await mkdtemp(join(tmpdir(), "memorax-code-cli-pi-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const home = join(root, "state");
+  const workspace = join(root, "project");
+  const subdir = join(workspace, "child");
+  await mkdir(subdir, { recursive: true });
+  const sessionId = "pi-session";
+  const env = {
+    MEMORAX_CODE_HOME: home, MEMORAX_CODE_MEMORAX_USER_ID: "fixture-user",
+    MEMORAX_CODE_MEMORAX_API_KEY: "synthetic-key", MEMORAX_CODE_MEMORAX_ENDPOINT: "http://127.0.0.1:1",
+    PI_SESSION_ID: sessionId,
+  };
+  await writeCurrentTraceTurn(traceContextFromPiHookBody({ client: "pi", turnId: "turn", sessionId, cwd: workspace }), { memoraxCodeHome: home });
+  const outerClients = ["dsh", "codex", "antigravity", "codebuddy"];
+  for (const client of outerClients) {
+    await writeCurrentTraceTurn({
+      schemaVersion: "1", client, sessionId: "outer", turnId: "outer-turn", cwd: workspace,
+      contextOrigin: "manual", capturedAt: new Date().toISOString(),
+    }, { memoraxCodeHome: home });
+  }
+  const bodies = [];
+  const run = (markers, args = ["search", "--query", "Look this up."]) => runMemoryCli(args, {
+    cwd: subdir, env: { ...env, ...markers }, fetchImpl: async (url, init) => {
+      bodies.push(JSON.parse(init.body));
+      return Response.json({ success: true, data: { data: [] } });
+    },
+  });
+  for (const [markers, args] of [[{ AI_AGENT: "pi" }], [{ PI_CODING_AGENT: "true" }, ["add", "--memory", "A synthetic note.", "--type", "procedural", "--reason", "Explicit test save."]]]) {
+    assert.equal((await run(markers, args)).effectiveUserId, "fixture-user@project");
+  }
+  const path = clientTracePaths("pi", home).eventsJsonl(sessionId);
+  const recorded = await readFile(path, "utf8");
+  assert.match(recorded, /memory_cli_search/);
+  assert.match(recorded, /memory_cli_add/);
+  for (const outer of [
+    { DSH_SHELL: "1", DSH_SESSION_ID: "outer" }, { CODEX_THREAD_ID: "outer" },
+    { ANTIGRAVITY_CONVERSATION_ID: "outer" }, { CODEBUDDY_SESSION_ID: "outer" },
+  ]) {
+    assert.equal((await run({ AI_AGENT: "pi", ...outer })).effectiveUserId, "fixture-user@child");
+  }
+  assert.equal((await run({ AI_AGENT: "pi", PI_SESSION_ID: "missing" })).effectiveUserId, "fixture-user@child");
+  for (const client of outerClients) {
+    await assert.rejects(readFile(clientTracePaths(client, home).eventsJsonl("outer")), { code: "ENOENT" });
+  }
+  assert.equal(await readFile(path, "utf8"), recorded);
+  assert.equal((await run({
+    PI_CODING_AGENT: "true", DSH_SHELL: "1", DSH_SESSION_ID: "outer",
+    MEMORAX_CODE_MEMORY_CLI_TRACE_CLIENT: "pi", MEMORAX_CODE_MEMORY_CLI_TRACE_SESSION_ID: sessionId,
+  })).effectiveUserId, "fixture-user@project");
+  assert.ok((await readFile(path, "utf8")).length > recorded.length);
+  assert.ok(bodies.every(body => body.session_id !== sessionId));
 });
 
 async function createRepositoryMetadata(workspace, repositoryName) {

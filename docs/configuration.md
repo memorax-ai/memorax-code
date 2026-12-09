@@ -68,10 +68,10 @@ fails rather than performing an unlocked update.
 ## Client selection
 
 If `[clients]` is absent, lifecycle commands select Codex, Claude Code, DSH,
-and OpenCode; CodeBuddy/WorkBuddy, Trae, Cursor, Qoder, and Antigravity are opt-in unless detected during
+and OpenCode; CodeBuddy/WorkBuddy, Trae, Cursor, Qoder, Antigravity, and Pi are opt-in unless detected during
 foreground setup. If the table is present, `codex`, `claude`, `dsh`,
-`opencode`, `codebuddy`, `workbuddy`, `trae`, `cursor`, `qoder`, and `antigravity` are boolean fields. Direct lifecycle
-commands treat omitted `codex`, `claude`, `opencode`, `codebuddy`, `workbuddy`, `trae`, `cursor`, `qoder`, or `antigravity`
+`opencode`, `codebuddy`, `workbuddy`, `trae`, `cursor`, `qoder`, `antigravity`, and `pi` are boolean fields. Direct lifecycle
+commands treat omitted `codex`, `claude`, `opencode`, `codebuddy`, `workbuddy`, `trae`, `cursor`, `qoder`, `antigravity`, or `pi`
 values as disabled. Setup and update reconciliation retain an omitted field as
 an undecided choice, so a client installed or supported after the configuration
 was written can still be enabled. An omitted `dsh` value remains enabled so configurations written
@@ -80,7 +80,7 @@ explicitly to disable that integration. The command-line override accepts a
 comma-separated subset:
 
 ```text
---clients codex|claude|dsh|opencode|codebuddy|workbuddy|trae|cursor|qoder|antigravity|<comma-separated subset>|all|none
+--clients codex|claude|dsh|opencode|codebuddy|workbuddy|trae|cursor|qoder|antigravity|pi|<comma-separated subset>|all|none
 ```
 
 The first `memorax-code setup` records `true` for each client available at that
@@ -99,6 +99,10 @@ default `~/.qoder` directory exists, or its macOS application is detected.
 Antigravity is available when its configuration root is explicitly selected,
 its default configuration or runtime data directory exists, or a supported app
 or `agy` installation is found.
+Pi is available when `PI_CODING_AGENT_DIR` names an existing directory,
+`~/.pi/agent` exists, or the upstream `pi` command can report its version.
+Set `[clients].pi = false` to keep setup and subsequent discovery from
+enabling it.
 
 On later setup runs, explicit `true` and `false` client choices are preserved.
 This also applies to partial `[clients]` tables that omit `codex` or `claude`.
@@ -819,7 +823,8 @@ conversation: the installation's `MEMORAX_CODE_HOME`,
 `MEMORAX_CODE_MEMORY_CLI_TRACE_SESSION_ID` set to the exact conversation ID.
 When explicit trace variables are absent, `memorax-cli` also binds to the
 native `ANTIGRAVITY_CONVERSATION_ID` injected by Antigravity shell tools.
-Session-binding precedence is `DSH_SHELL=1` (`DSH_SESSION_ID`), then the
+Outside a [Pi shell](#pi-integration-paths),
+session-binding precedence is `DSH_SHELL=1` (`DSH_SESSION_ID`), then the
 explicit `MEMORAX_CODE_MEMORY_CLI_TRACE_CLIENT` and
 `MEMORAX_CODE_MEMORY_CLI_TRACE_SESSION_ID` pair, then `CODEBUDDY_SESSION_ID`,
 then `CODEX_THREAD_ID`, and finally `ANTIGRAVITY_CONVERSATION_ID`. Precedence
@@ -840,6 +845,49 @@ automatic Add. The Backend matches the user step, prompt, and final model text
 in the native log, using the sibling full transcript only for fields marked
 truncated in the compact record.
 See [Antigravity troubleshooting](troubleshooting.md#antigravity-hooks-or-writeback-is-inactive).
+
+## Pi integration paths
+
+For upstream Pi (`@earendil-works/pi-coding-agent` 1.8.0), set
+`PI_CODING_AGENT_DIR` before setup if Pi uses a custom agent directory.
+For lifecycle commands, `--pi-home DIR` selects that directory explicitly.
+The default is `~/.pi/agent`. To probe a nonstandard Pi executable, set
+`MEMORAX_CODE_PI_COMMAND`; to omit the Pi adapter from a setup run, set
+`MEMORAX_CODE_SKIP_PI_ADAPTER_INSTALL=1`. Setup installs two entries in the
+agent directory:
+
+| Path relative to the Pi agent directory | Purpose |
+| --- | --- |
+| `extensions/memorax-code/` | A Pi extension manifest and loader for the enabled generation in `$MEMORAX_CODE_HOME/adapters/pi/runtime/generations/` |
+| `skills/memorax-code/` | The shared Skill and its MemoraX installation metadata |
+
+Start Pi or use `/reload` to load both. Use `/skill:memorax-code` for explicit
+Search or Add. Check `memorax-code-pi doctor --json` for installation, Backend
+health, and whether Pi has observed this generation. `pi list` shows packages,
+not the activation state of this extension. Setup does not edit `settings.json`.
+Stop removes the managed extension and Skill; uninstall also removes the
+adapter's private generation and state. Pi keeps its sessions and settings.
+Set `MEMORAX_CODE_PI_ENSURE_BACKEND=false` before starting Pi to suppress
+automatic Backend recovery. `MEMORAX_CODE_PI_EXTENSION_DEBUG=1` enables
+extension error messages for local troubleshooting.
+
+A new user turn receives reminders and personal memory in the named system
+prompt section `memorax_code`; compaction requests another reminder for the
+next turn. With a UI, quota notices appear as notifications; they never enter
+the system prompt. Only an unchanged, unambiguous human input in a persisted
+session is eligible for Jev or automatic writeback. After Pi settles, the
+Backend reads the exact branch between the starting leaf and the final leaf
+and verifies the recorded assistant entry. A skipped writeback does not
+disable Skill-driven Search or Add. Pi has no background Repo Memory worker.
+
+Pi's shell sets `PI_SESSION_ID` together with `AI_AGENT=pi` or
+`PI_CODING_AGENT=true`. With Pi and another native session identity present,
+`memorax-cli` does not attribute the command to either trace unless an explicit
+`MEMORAX_CODE_MEMORY_CLI_TRACE_CLIENT` and
+`MEMORAX_CODE_MEMORY_CLI_TRACE_SESSION_ID` pair selects one. Without a
+current-turn record, the CLI checks the command's working directory for the
+usual repository scope. A conflicting or invalid binding still fails closed.
+See [Pi troubleshooting](troubleshooting.md#pi-extension-or-writeback-is-inactive).
 
 ## MemoraX connection
 
@@ -1216,6 +1264,7 @@ native content records when available. The selected sources are:
 | Cursor | Persisted prompt Hook observation | Matching response Hook observation |
 | Qoder | Selected transcript user record, when supplied | Selected terminal assistant record, when supplied |
 | Antigravity | Explicit user step’s `created_at` | Final model step’s `created_at` |
+| Pi | Selected user message’s millisecond `timestamp` | Matched final assistant message’s millisecond `timestamp` |
 
 A native record timestamp is not necessarily the exact UI submit or last-token
 time. Missing or invalid native timestamps use a known Turn-start observation
@@ -1312,7 +1361,7 @@ to `commit-count` and `adaptive`, so it does not bypass the default interval.
 In Codex, Claude Code, CodeBuddy/WorkBuddy, DSH, OpenCode, Cursor, Qoder, and Antigravity, an eligible
 prompt checks initialization when the Backend has authorized a Git worktree and
 its repository has no shared baseline. Backend or workspace-authority failures
-skip the attempt. Trae reads through the shared Skill but has no automatic worker.
+skip the attempt. Trae and Pi read through the shared Skill without an automatic worker.
 A relevant repo-read can check maintenance after reading an existing baseline;
 commits, merges, and elapsed time do not themselves start a timer or Agent.
 
@@ -1386,7 +1435,7 @@ where the native runner exposes a task-scoped control:
 - DSH's managed headless Profile, Cursor's and Qoder's inherited-model
   subagents, and Antigravity's native subagent retain their native model and
   reasoning settings. Their current integration paths do not expose an
-  independent per-task effort override. Trae has no automatic runner.
+  independent per-task effort override. Trae and Pi have no automatic runner.
 
 These overrides leave model selection to the native client and do not modify
 user configuration or foreground conversation settings. Model support and
@@ -1571,7 +1620,7 @@ nor configuration or response content. See
 ## Local traces
 
 `[trace.codex]`, `[trace.claude]`, `[trace.dsh]`, `[trace.opencode]`,
-`[trace.codebuddy]`, `[trace.workbuddy]`, `[trace.trae]`, `[trace.cursor]`, `[trace.qoder]`, and `[trace.antigravity]` support the same fields:
+`[trace.codebuddy]`, `[trace.workbuddy]`, `[trace.trae]`, `[trace.cursor]`, `[trace.qoder]`, `[trace.antigravity]`, and `[trace.pi]` support the same fields:
 
 | Field | Codex environment | Claude environment | DSH environment | OpenCode environment | CodeBuddy CLI environment | Trae environment | Fallback |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -1586,8 +1635,8 @@ falling back to the older `MEMORAX_CODE_CODEBUDDY_TRACE_*` variables when absent
 When `[trace.workbuddy]` is absent, its configuration inherits the older
 `[trace.codebuddy]` settings so existing trace preferences survive migration.
 Cursor uses the corresponding `MEMORAX_CODE_CURSOR_TRACE_*` environment variables.
-Qoder and Antigravity use `MEMORAX_CODE_QODER_TRACE_*` and
-`MEMORAX_CODE_ANTIGRAVITY_TRACE_*`, respectively. Native transcripts stay local.
+Qoder, Antigravity, and Pi use `MEMORAX_CODE_QODER_TRACE_*`,
+`MEMORAX_CODE_ANTIGRAVITY_TRACE_*`, and `MEMORAX_CODE_PI_TRACE_*`, respectively. Native transcripts stay local.
 
 Depending on the enabled client capabilities, content capture can include
 prompts, responses, recalled memory, writeback content, reminder text, and
@@ -1675,6 +1724,7 @@ memorax-code-trae status --json
 memorax-code-cursor status --json
 memorax-code-qoder status --json
 memorax-code-antigravity status --json
+memorax-code-pi doctor --json
 ```
 
 The status commands do not print the MemoraX API key or Backend token.

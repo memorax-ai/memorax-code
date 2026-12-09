@@ -15,6 +15,7 @@ memorax-code-trae status --json
 memorax-code-cursor status --json
 memorax-code-qoder status --json
 memorax-code-antigravity status --json
+memorax-code-pi doctor --json
 memorax-code logs
 ```
 
@@ -25,9 +26,9 @@ same command once with `memorax-cli.cmd`, preserving its arguments and working
 directory. Do not run `Set-ExecutionPolicy` for MemoraX commands.
 
 `memorax-code status` checks the Backend and selected client integrations,
-including DSH, OpenCode, CodeBuddy/WorkBuddy, Trae, Cursor, Qoder, and Antigravity. `memorax-cli status`
+including DSH, OpenCode, CodeBuddy/WorkBuddy, Trae, Cursor, Qoder, Antigravity, and Pi. `memorax-cli status`
 checks credentials, scope, and memory switches without printing secrets.
-Codex, Claude Code, and OpenCode provide client-specific `doctor` commands;
+Codex, Claude Code, OpenCode, and Pi provide client-specific `doctor` commands;
 CodeBuddy/WorkBuddy, Trae, Cursor, Qoder, and Antigravity provide adapter status commands, and DSH uses the
 shared lifecycle status.
 
@@ -608,7 +609,7 @@ is emitted when the corresponding remaining quota reaches 10% or less and
 again at 0%; raw quota counts are not shown.
 
 Automatic Hook quota reminders are currently supported in Codex, Claude Code,
-CodeBuddy/WorkBuddy, OpenCode, Trae, Qoder, and Antigravity. DeepSeek Harness
+CodeBuddy/WorkBuddy, OpenCode, Trae, Qoder, Antigravity, and Pi (interactive UI). DeepSeek Harness
 and Cursor do not currently surface automatic Hook quota reminders (explicit
 `memorax-cli` commands still surface `quotaNotice` when returned).
 
@@ -925,6 +926,23 @@ native record, check the client's access to its log directory and the sibling
 file over 32 MiB cannot supply writeback content. Do not copy the transcript
 into a support report.
 
+## Pi extension or writeback is inactive
+
+Run `memorax-code-pi doctor --json` using the
+[agent directory](configuration.md#pi-integration-paths) selected at setup.
+If enabled but not yet observed, start Pi or run `/reload`. If the extension
+or Skill conflicts with files you own, back them up and move them out of the
+reported directory before running `memorax-code start --clients pi`.
+You do not need to edit Pi's `settings.json`.
+
+If explicit Search works but automatic Add does not, send a plain prompt in a
+persisted session and let the assistant finish. `--no-session`, expanded Skills
+or templates, multiple user messages within one run, switching branches during
+the run, and edits to either selected message all skip writeback. An aborted,
+truncated, or tool-only reply cannot supply a final answer. If you moved the
+workspace, start a session from its new location rather than editing the JSONL
+header. Keep the transcript local when sharing diagnostics.
+
 ## Qoder Hooks or Skill is inactive
 
 ```bash
@@ -1140,6 +1158,7 @@ memorax-code-trae status --json
 memorax-code-cursor status --json
 memorax-code-qoder status --json
 memorax-code-antigravity status --json
+memorax-code-pi doctor --json
 ```
 
 Common causes are:

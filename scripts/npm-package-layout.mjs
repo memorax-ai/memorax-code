@@ -16,6 +16,7 @@ const packagePrefixes = [
   "lib/memorax-code-cursor-adapter/",
   "lib/memorax-code-qoder-adapter/",
   "lib/memorax-code-antigravity-adapter/",
+  "lib/memorax-code-pi-adapter/",
 ];
 const packageFiles = new Set([
   "bin",
@@ -30,6 +31,7 @@ const packageFiles = new Set([
   "bin/memorax-code-cursor.mjs",
   "bin/memorax-code-qoder.mjs",
   "bin/memorax-code-antigravity.mjs",
+  "bin/memorax-code-pi.mjs",
   "bin/memorax-code-npm-preinstall.mjs",
   "bin/memorax-code.mjs",
   "bin/memorax-cli.mjs",
@@ -142,6 +144,9 @@ export function requiredNpmPackagePaths(manifest) {
     "lib/memorax-code-dsh-adapter/cordis.patch.yml",
     "lib/memorax-code-dsh-adapter/src/index.mjs",
     "lib/memorax-code-opencode-adapter/src/plugin.mjs",
+    "lib/memorax-code-pi-adapter/src/config.mjs",
+    "lib/memorax-code-pi-adapter/src/extension.mjs",
+    "lib/memorax-code-pi-adapter/src/runtime-observation.mjs",
     "lib/memorax-code-codebuddy-adapter/.codebuddy-plugin/plugin.json",
     "lib/memorax-code-codebuddy-adapter/hooks/hooks.json",
     "lib/memorax-code-codebuddy-adapter/hooks/runtime-hook.mjs",

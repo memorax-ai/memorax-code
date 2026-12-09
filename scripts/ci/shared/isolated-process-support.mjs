@@ -6,7 +6,7 @@ import { createServer } from "node:net";
 import { delimiter, dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
-export const CLIENTS = ["codex", "claude", "dsh", "opencode", "codebuddy", "workbuddy", "trae", "cursor", "qoder", "antigravity"];
+export const CLIENTS = ["codex", "claude", "dsh", "opencode", "codebuddy", "workbuddy", "trae", "cursor", "qoder", "antigravity", "pi"];
 export const DISABLED_CLIENTS = `[clients]\n${CLIENTS.map((client) => `${client} = false`).join("\n")}\n`;
 export const OS = { linux: "ubuntu-24.04", darwin: "macos-15", win32: "windows-2025" };
 export const readJson = async (path) => JSON.parse((await readFile(path, "utf8")).replace(/^\uFEFF/, ""));
@@ -41,6 +41,7 @@ export function isolatedEnv(root, port, { asciiPaths = false } = {}) {
     TRAE_CN_HOME: join(home, ".trae-cn"), TRAE_HOME: join(home, ".trae-cn"), CURSOR_HOME: join(home, ".cursor"),
     QODER_CONFIG_DIR: join(home, ".qoder"), QODER_CLI_HOME: join(home, ".qoder"),
     ANTIGRAVITY_CONFIG_DIR: join(home, ".gemini/config"), GEMINI_CLI_HOME: home,
+    PI_CODING_AGENT_DIR: join(home, ".pi", "agent"),
   };
   for (const client of CLIENTS) {
     env[`MEMORAX_CODE_${client.toUpperCase()}_COMMAND`] = join(root, "absent-client");

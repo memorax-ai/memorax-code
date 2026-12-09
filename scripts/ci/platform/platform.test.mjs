@@ -25,7 +25,7 @@ test("L1 plans exactly three current-OS Node 24 units and the product Node 20 fl
 test("L1 isolates all client command sources, homes and npm state without inheriting credentials", () => {
   const root = process.platform === "win32" ? "C:\\fixture 空间" : "/tmp/fixture 空间";
   const env = isolatedEnv(root, 12345);
-  for (const field of ["HOME", "USERPROFILE", "MEMORAX_CODE_HOME", "CODEX_HOME", "DSH_HOME", "CLAUDE_CONFIG_DIR", "CLAUDE_HOME", "OPENCODE_CONFIG_DIR", "CODEBUDDY_HOME", "WORKBUDDY_HOME", "TRAE_HOME", "CURSOR_HOME", "QODER_CONFIG_DIR", "ANTIGRAVITY_CONFIG_DIR", "GEMINI_CLI_HOME", "npm_config_prefix", "npm_config_cache", "npm_config_userconfig", "TMPDIR"])
+  for (const field of ["HOME", "USERPROFILE", "MEMORAX_CODE_HOME", "CODEX_HOME", "DSH_HOME", "CLAUDE_CONFIG_DIR", "CLAUDE_HOME", "OPENCODE_CONFIG_DIR", "CODEBUDDY_HOME", "WORKBUDDY_HOME", "TRAE_HOME", "CURSOR_HOME", "QODER_CONFIG_DIR", "ANTIGRAVITY_CONFIG_DIR", "GEMINI_CLI_HOME", "PI_CODING_AGENT_DIR", "npm_config_prefix", "npm_config_cache", "npm_config_userconfig", "TMPDIR"])
     assert.ok(env[field].startsWith(root), field);
   assert.equal(env.GH_TOKEN, undefined); assert.equal(env.NODE_OPTIONS, undefined); assert.equal(env.MEMORAX_CODE_BACKEND_PORT, "12345");
   assert.equal(env.MEMORAX_CODE_CODEX_COMMAND, join(root, "absent-client"));

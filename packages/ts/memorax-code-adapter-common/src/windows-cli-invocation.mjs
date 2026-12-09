@@ -83,6 +83,12 @@ function cliEntrypointCandidates(name, command, env, pathApi) {
       pathApi.join(root, "..", "@anthropic-ai", "claude-code", "cli.js"),
     ];
   }
+  if (name === "pi") {
+    return [
+      pathApi.join(root, "node_modules", "@earendil-works", "pi-coding-agent", "dist", "bundle", "cli.js"),
+      pathApi.join(root, "..", "@earendil-works", "pi-coding-agent", "dist", "bundle", "cli.js"),
+    ];
+  }
   if (name === "dsh") {
     return [
       env.MEMORAX_CODE_DSH_CLI_JS,

@@ -56,6 +56,9 @@ export type AdapterReport = {
   cursorSkills?: { ok?: boolean; status?: string };
   qoderSkills?: { ok?: boolean; status?: string };
   antigravitySkills?: { ok?: boolean; status?: string };
+  piSkills?: { ok?: boolean; status?: string };
+  piExtension?: { ok?: boolean; status?: string; configured?: boolean; runtimeObserved?: boolean };
+  runtimeDigest?: string;
   codebuddyHooks?: {
     ok?: boolean;
     status?: string;
@@ -133,6 +136,7 @@ export type ClientPluginRemovalOptions = {
   cursorHome?: string;
   qoderHome?: string;
   antigravityHome?: string;
+  piHome?: string;
   codexCommand?: string;
   claudeCommand?: string;
   dshCommand?: string;

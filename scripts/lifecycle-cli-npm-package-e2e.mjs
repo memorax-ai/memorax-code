@@ -507,8 +507,9 @@ function isolatedEnv(stateHome) {
     TRAE_CN_HOME: join(userHome, ".trae-cn"), TRAE_HOME: join(userHome, ".trae-cn"),
     CURSOR_HOME: join(userHome, ".cursor"), QODER_CONFIG_DIR: join(userHome, ".qoder"),
     ANTIGRAVITY_CONFIG_DIR: join(userHome, ".gemini", "config"), GEMINI_CLI_HOME: userHome,
+    PI_CODING_AGENT_DIR: join(userHome, ".pi", "agent"),
   };
-  for (const client of ["CODEX", "CLAUDE", "CODEBUDDY", "WORKBUDDY", "DSH", "OPENCODE", "TRAE", "CURSOR", "QODER", "ANTIGRAVITY"]) {
+  for (const client of ["CODEX", "CLAUDE", "CODEBUDDY", "WORKBUDDY", "DSH", "OPENCODE", "TRAE", "CURSOR", "QODER", "ANTIGRAVITY", "PI"]) {
     env[`MEMORAX_CODE_${client}_COMMAND`] = join(root, "unused-synthetic-client");
     env[`MEMORAX_CODE_${client}_TRACE_ENABLED`] = "false";
   }

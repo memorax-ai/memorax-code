@@ -13,6 +13,7 @@ export const CLIENT_DESCRIPTORS = Object.freeze([
   descriptor("cursor", "Cursor"),
   descriptor("qoder", "Qoder"),
   descriptor("antigravity", "Antigravity"),
+  descriptor("pi", "Pi"),
 ]);
 
 const byWireClientId = new Map(CLIENT_DESCRIPTORS.map((client) => [client.wireClientId, client]));

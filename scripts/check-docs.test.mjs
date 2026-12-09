@@ -262,7 +262,7 @@ test("documentation contract checks default config sections when config-defaults
       "[memory.skill_reminder]",
       "[memory.repo_update]",
       "[trace.codex] [trace.claude] [trace.dsh] [trace.opencode] [trace.codebuddy]",
-      "[trace.workbuddy] [trace.trae] [trace.cursor] [trace.qoder] [trace.antigravity]",
+      "[trace.workbuddy] [trace.trae] [trace.cursor] [trace.qoder] [trace.antigravity] [trace.pi]",
     ].join("\n"),
   );
   assert.deepEqual(checkDocumentation(root), []);
@@ -271,6 +271,7 @@ test("documentation contract checks default config sections when config-defaults
   const errors = checkDocumentation(root);
   assert.ok(errors.some((error) => error.includes("missing default config section [memory.writeback]")));
   assert.ok(errors.some((error) => error.includes("missing default config section [trace.qoder]")));
+  assert.ok(errors.some((error) => error.includes("missing default config section [trace.pi]")));
 });
 
 for (const [label, files, status] of [
@@ -346,7 +347,7 @@ test("README sync falls back when automatic origin/main is unrelated", async (t)
   assert.match(result.stdout, /README language sync check passed/);
 });
 
-const clientList = "Codex, Claude Code, DSH, OpenCode, CodeBuddy/WorkBuddy, Trae, Cursor, Qoder, Antigravity";
+const clientList = "Codex, Claude Code, DSH, OpenCode, CodeBuddy/WorkBuddy, Trae, Cursor, Qoder, Antigravity, Pi";
 
 async function fixture(t) {
   const root = await mkdtemp(join(tmpdir(), "memorax-code-docs-check-"));
