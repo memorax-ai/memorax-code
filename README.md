@@ -279,7 +279,7 @@ the current repository.
 | --- | --- | --- |
 | **Coding&nbsp;Memory** | What engineering lessons should carry into the next task? | Verified fixes, failed approaches, design rationale, pitfalls, and regression checks |
 | **Repo&nbsp;Memory** | What should an agent know about this repository? | Architecture maps, module ownership, entry points, and commit/PR/MR/issue evidence |
-| **Work&nbsp;Memory** | What details live in indexed work documents or business discussions? | Indexed office documents, business policies, specs, and prior business discussions |
+| **Work&nbsp;Memory** | What details live in indexed work documents, images, or business discussions? | Indexed office documents (`PDF`/`DOCX`/`XLSX`/`PPTX`), Markdown/text docs, images (`PNG`/`JPEG`/`WEBP`/`GIF`), business policies, and prior business discussions (supported user-sent attachments are uploaded by default unless declined) |
 | **Personal&nbsp;Memory** | How should the agent communicate and collaborate with you? | User Profile preferences such as language, tone, explanation depth, and result format |
 | **Procedure&nbsp;Memory** | How should this kind of task be carried out? | Reusable steps, checklists, prerequisites, exceptions, and validation gates |
 

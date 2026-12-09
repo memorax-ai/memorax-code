@@ -1167,13 +1167,37 @@ The 12000 ceiling matches the server's default `MEMORY.INPUT_MAX_LENGTH`. Set
 uses code chunks and their existing retry behavior. Automatic writeback always
 uses default mode, independently of explicit Add's configured mode.
 
+`memorax-cli add --file ./report.pdf --type semantic --reason 'Save user-supplied document.'`
+uploads one or more local documents or images directly through the same MemoraX
+Add contract without manually crafting a JSON file. Repeat `--file` to attach
+multiple files in one request (for example `--file ./report.pdf --file ./chart.png`),
+and optionally combine `--file` with `--memory` or `--memory-file` for a short
+accompanying note. Do not combine `--file` with `--messages-file`. `--file`
+defaults to `auto/default`, strips directory paths so only the basename is sent,
+detects PNG/JPEG/WEBP/GIF files by magic bytes to send them as Base64
+`input_image` parts, and sends non-image files as flat `input_file` parts.
+Files with image extensions whose bytes are not valid PNG, JPEG, WEBP, or GIF
+fail locally before HTTP. Empty files, directories, and attachments exceeding
+the 32 MiB encoded JSON payload limit (roughly 23-24 MiB raw combined) or the
+10-file `input_file` cap also fail locally.
+
+When a user sends a supported office document (`PDF`, `DOCX`, `XLSX`, `PPTX`),
+Markdown/plain-text document (`.md`, `.txt`), or image (`PNG`, `JPEG`, `WEBP`,
+`GIF`) to an agent — including a bare attachment — the shared `memorax-code`
+Skill instructs the agent to proactively submit it through `memorax-cli add --file`
+by default, unless the user asks not to save it or it is an excluded file
+(source code, logs, archives, or credentials/secrets/`.env`). Background
+automatic native-turn writeback still never scrapes attachments from native
+clients.
+
 `memorax-cli add --messages-file /path/to/messages.json --type semantic
 --reason 'User requested storing the report.'` reads an explicit JSON array of
-messages. Do not combine it with `--memory` or `--memory-file`. It defaults to
-auto/default and accepts strings or the backend's text/input_text, input_image,
-and input_file parts. This is message-shape compatibility, not a complete OpenAI API:
-the endpoint remains MemoraX Add and requires its user/session/metadata fields.
-For example, the file can contain:
+messages for multi-turn submissions, pre-uploaded `file_id` references, or
+custom image captions/URLs. Do not combine it with `--memory`, `--memory-file`,
+or `--file`. It defaults to auto/default and accepts strings or the backend's
+text/input_text, input_image, and input_file parts. This is message-shape
+compatibility, not a complete OpenAI API: the endpoint remains MemoraX Add and
+requires its user/session/metadata fields. For example, the file can contain:
 
 ```json
 [
@@ -1196,15 +1220,15 @@ the plugin converts it to `input_file` before sending. MemoraX servers that do
 not support `input_file` reject file parts with HTTP 422. File parts require
 user messages and dialogue/work/auto with default mode; they go through the
 document parser. An `input_image` part retains the separate image-understanding
-route. Internal media IDs and unknown part types are rejected. The plugin does
-not automatically acquire attachments from native clients.
+route. Internal media IDs and unknown part types are rejected.
 
-The JSON file must be a regular file of at most 32 MiB and contain 1–100
-messages. The configured `memory.cli.max_memory_chars` still limits text and
-captions; encoded attachment bytes do not count as text. Server format and
-decoded attachment limits apply independently. This CLI cap is not ParseX's
-file-size limit. Attachments are omitted from provider request observability;
-accepted Add means submitted for processing, not completed indexing.
+The JSON file (or `--file` encoded payload) must be at most 32 MiB and contain
+1–100 messages (at most 10 `input_file` parts per request). The configured
+`memory.cli.max_memory_chars` still limits text and captions; encoded attachment
+bytes do not count as text. Server format and decoded attachment limits apply
+independently. This CLI cap is not ParseX's file-size limit. Attachments are
+omitted from provider request observability; accepted Add means submitted for
+processing, not completed indexing.
 
 ### Disabling memory writes
 

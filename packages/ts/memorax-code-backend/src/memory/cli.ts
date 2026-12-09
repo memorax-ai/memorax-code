@@ -1,8 +1,10 @@
 import { createHash } from "node:crypto";
 import { open, readFile } from "node:fs/promises";
+import { basename, extname, resolve } from "node:path";
 import { backendDebug } from "../shared/debug-log.js";
 import { diagnoseMemoryCliFailure, fileErrorFields, memoryCliUnexpectedFailure, type MemoryCliFailureDetails } from "./cli-diagnostics.js";
 import { invokeMemoraxMemoryProvider } from "../provider/memorax/adapter.js";
+import type { MemoraxContentPart } from "../provider/memorax/content-parts.js";
 import type { MemoryObservabilityEvent, MemoryObservabilityHook } from "./observability.js";
 import {
   defaultMemoraxCodeHome,
@@ -207,7 +209,7 @@ async function memoryAdd(args: string[], options: MemoryCliOptions): Promise<Mem
   if (!memoryCliAddEnabled(env)) {
     return { ok: false, action: "memory.add", errorCode: "MEMORY_ADD_DISABLED", stage: "configuration", error: "memory add is disabled by MEMORAX_CODE_MEMORY_CLI_ADD_ENABLED=false or [memory.cli].add_enabled=false" };
   }
-  const memoryResult = await readAddInput(args, memoryCliMaxMemoryChars(env));
+  const memoryResult = await readAddInput(args, memoryCliMaxMemoryChars(env), options.cwd);
   if (!memoryResult.ok) return { ...memoryResult, action: "memory.add" };
   const memory = memoryResult.text;
   const memoryType = requiredArg(args, "--type");
@@ -563,28 +565,228 @@ function singleOption(args: string[], flag: string):
   return { ok: true, value };
 }
 
+const ADD_VALUE_FLAGS = new Set([
+  "--memory",
+  "--memory-file",
+  "--messages-file",
+  "--file",
+  "--type",
+  "--reason",
+  "--content-type",
+  "--mode",
+  "--session-id",
+]);
+
+function hasOptionFlag(args: string[], flag: string): boolean {
+  for (let index = 0; index < args.length; index++) {
+    const token = args[index]!;
+    if (token === flag) return true;
+    if (ADD_VALUE_FLAGS.has(token)) index += 1;
+  }
+  return false;
+}
+
+function repeatedOption(args: string[], flag: string):
+  | { ok: true; values: string[] }
+  | { ok: false; error: string } {
+  const values: string[] = [];
+  for (let index = 0; index < args.length; index++) {
+    const token = args[index]!;
+    if (token === flag) {
+      const value = args[index + 1];
+      if (!value?.trim() || value.startsWith("--")) {
+        return { ok: false, error: `${flag} requires a nonblank path value` };
+      }
+      values.push(value);
+      index += 1;
+      continue;
+    }
+    if (ADD_VALUE_FLAGS.has(token)) index += 1;
+  }
+  return { ok: true, values };
+}
+
 // Explicit file input is isolated from native transcript acquisition. Bound the
 // bytes read, including a file that grows after the initial stat.
 const MAX_MESSAGES_FILE_BYTES = 32 * 1024 * 1024;
+const MAX_ATTACHMENTS_RAW_BYTES = Math.floor((MAX_MESSAGES_FILE_BYTES * 3) / 4);
+const MAX_FILE_ATTACHMENTS = 100;
+const MAX_DOCUMENT_FILE_PARTS = 10;
+const SUPPORTED_IMAGE_EXTENSIONS = new Set([".png", ".jpg", ".jpeg", ".webp", ".gif"]);
 
-async function readAddInput(args: string[], maxChars: number): Promise<
+type SupportedImageMime = "image/png" | "image/jpeg" | "image/webp" | "image/gif";
+
+function detectSupportedImageMime(bytes: Buffer): SupportedImageMime | undefined {
+  if (
+    bytes.length >= 8
+    && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47
+    && bytes[4] === 0x0d && bytes[5] === 0x0a && bytes[6] === 0x1a && bytes[7] === 0x0a
+  ) return "image/png";
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+    return "image/jpeg";
+  }
+  if (
+    bytes.length >= 12
+    && bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46
+    && bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50
+  ) return "image/webp";
+  if (
+    bytes.length >= 6
+    && bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x38
+    && (bytes[4] === 0x37 || bytes[4] === 0x39) && bytes[5] === 0x61
+  ) return "image/gif";
+  return undefined;
+}
+
+async function readBoundedFileBytes(
+  filePath: string,
+  maxBytes: number,
+  flag: string,
+  requireNonEmpty: boolean,
+): Promise<{ ok: true; bytes: Buffer } | ({ ok: false; error: string } & MemoryCliFailureDetails)> {
+  try {
+    const handle = await open(filePath, "r");
+    try {
+      const stat = await handle.stat();
+      if (!stat.isFile()) {
+        return { ok: false, error: `${flag} must be a regular file` };
+      }
+      if (requireNonEmpty && stat.size === 0) {
+        return { ok: false, error: `${flag} must be a non-empty regular file` };
+      }
+      if (stat.size > maxBytes) {
+        return { ok: false, error: `${flag} exceeds the 32 MiB encoded payload limit` };
+      }
+      const buffers: Buffer[] = [];
+      let total = 0;
+      while (true) {
+        const buffer = Buffer.alloc(Math.min(64 * 1024, maxBytes + 1 - total));
+        const { bytesRead } = await handle.read(buffer, 0, buffer.length, null);
+        if (bytesRead === 0) break;
+        total += bytesRead;
+        if (total > maxBytes) {
+          return { ok: false, error: `${flag} exceeds the 32 MiB encoded payload limit` };
+        }
+        buffers.push(buffer.subarray(0, bytesRead));
+      }
+      if (requireNonEmpty && total === 0) {
+        return { ok: false, error: `${flag} must be a non-empty regular file` };
+      }
+      return { ok: true, bytes: Buffer.concat(buffers, total) };
+    } finally {
+      await handle.close();
+    }
+  } catch (error) {
+    return { ok: false, error: `failed to read ${flag}`, errorCode: "MEMORY_INPUT_UNREADABLE", stage: "input", ...fileErrorFields(error) };
+  }
+}
+
+async function readDirectFileAddInput(
+  args: string[],
+  filePaths: string[],
+  maxChars: number,
+  cwd?: string,
+): Promise<
+  | { ok: true; text: string; identity: string; messages: unknown[]; structured: boolean }
+  | ({ ok: false; error: string } & MemoryCliFailureDetails)
+> {
+  if (filePaths.length > MAX_FILE_ATTACHMENTS) {
+    return { ok: false, error: `--file supports at most ${MAX_FILE_ATTACHMENTS} attachments` };
+  }
+  const hasMemoryText = hasOptionFlag(args, "--memory") || hasOptionFlag(args, "--memory-file");
+  let text = "";
+  if (hasMemoryText) {
+    const textResult = await readTextArg(args, "--memory", "--memory-file", "memory", cwd);
+    if (!textResult.ok) return textResult;
+    if (textResult.text.length > maxChars) {
+      return { ok: false, error: `memory is too long: ${textResult.text.length} chars > ${maxChars}` };
+    }
+    text = textResult.text;
+  }
+
+  const baseDir = cwd ?? process.cwd();
+  const parts: MemoraxContentPart[] = text ? [{ type: "text", text }] : [];
+  let documentFiles = 0;
+  let totalRawBytes = 0;
+
+  for (const rawPath of filePaths) {
+    const resolvedPath = resolve(baseDir, rawPath);
+    const fileName = basename(resolvedPath).trim();
+    if (!fileName || fileName === "." || fileName === "..") {
+      return { ok: false, error: "--file requires a valid filename" };
+    }
+    const remainingRawBytes = MAX_ATTACHMENTS_RAW_BYTES - totalRawBytes;
+    if (remainingRawBytes <= 0) {
+      return { ok: false, error: "--file exceeds the 32 MiB encoded payload limit" };
+    }
+    const readResult = await readBoundedFileBytes(resolvedPath, remainingRawBytes, "--file", true);
+    if (!readResult.ok) return readResult;
+    totalRawBytes += readResult.bytes.length;
+
+    const ext = extname(fileName).toLowerCase();
+    const isImageExt = SUPPORTED_IMAGE_EXTENSIONS.has(ext);
+    const detectedImageMime = detectSupportedImageMime(readResult.bytes);
+    const treatAsImage = detectedImageMime !== undefined
+      && (detectedImageMime !== "image/gif" || isImageExt);
+    if (treatAsImage) {
+      parts.push({
+        type: "input_image",
+        image_url: `data:${detectedImageMime};base64,${readResult.bytes.toString("base64")}`,
+      });
+      continue;
+    }
+    if (isImageExt) {
+      return { ok: false, error: "--file image must be a valid PNG, JPEG, WEBP, or GIF file" };
+    }
+    documentFiles += 1;
+    if (documentFiles > MAX_DOCUMENT_FILE_PARTS) {
+      return { ok: false, error: `writeback supports at most ${MAX_DOCUMENT_FILE_PARTS} files` };
+    }
+    parts.push({
+      type: "input_file",
+      filename: fileName,
+      file_data: readResult.bytes.toString("base64"),
+    });
+  }
+
+  if (parts.length > MAX_FILE_ATTACHMENTS) {
+    return { ok: false, error: `--file supports at most ${MAX_FILE_ATTACHMENTS} content parts` };
+  }
+  const messages = [{ role: "user", content: parts }];
+  const identity = JSON.stringify(messages);
+  if (Buffer.byteLength(identity, "utf8") > MAX_MESSAGES_FILE_BYTES) {
+    return { ok: false, error: "--file exceeds the 32 MiB encoded payload limit" };
+  }
+  return { ok: true, text, identity, messages, structured: true };
+}
+
+async function readAddInput(args: string[], maxChars: number, cwd?: string): Promise<
   | { ok: true; text: string; identity: string; messages: unknown[]; structured: boolean }
   | ({ ok: false; error: string } & MemoryCliFailureDetails)
 > {
   const option = singleOption(args, "--messages-file");
   if (!option.ok) return option;
+  const fileOptions = repeatedOption(args, "--file");
+  if (!fileOptions.ok) return fileOptions;
+  if (option.value !== undefined && fileOptions.values.length > 0) {
+    return { ok: false, error: "use --messages-file or --file, not both" };
+  }
+  if (fileOptions.values.length > 0) {
+    return await readDirectFileAddInput(args, fileOptions.values, maxChars, cwd);
+  }
   if (option.value === undefined) {
     const result = await readTextArg(args, "--memory", "--memory-file", "memory");
     if (!result.ok) return result;
     if (result.text.length > maxChars) return { ok: false, error: `memory is too long: ${result.text.length} chars > ${maxChars}` };
     return { ok: true, text: result.text, identity: result.text, messages: [{ role: "user", content: result.text }], structured: false };
   }
-  if (args.includes("--memory") || args.includes("--memory-file")) {
+  if (hasOptionFlag(args, "--memory") || hasOptionFlag(args, "--memory-file")) {
     return { ok: false, error: "use --messages-file or --memory/--memory-file, not both" };
   }
+  const resolvedMessagesPath = resolve(cwd ?? process.cwd(), option.value);
   let raw: string;
   try {
-    const handle = await open(option.value, "r");
+    const handle = await open(resolvedMessagesPath, "r");
     try {
       const stat = await handle.stat();
       if (!stat.isFile() || stat.size > MAX_MESSAGES_FILE_BYTES) {
@@ -633,6 +835,7 @@ async function readTextArg(
   inlineFlag: string,
   fileFlag: string,
   label: string,
+  cwd?: string,
 ): Promise<{ ok: true; text: string } | ({ ok: false; error: string } & MemoryCliFailureDetails)> {
   const inline = argValue(args, inlineFlag);
   const file = argValue(args, fileFlag);
@@ -640,7 +843,7 @@ async function readTextArg(
   let text = inline ?? "";
   if (file) {
     try {
-      text = await readFile(file, "utf8");
+      text = await readFile(resolve(cwd ?? process.cwd(), file), "utf8");
     } catch (error) {
       return { ok: false, error: `failed to read ${fileFlag}`, errorCode: "MEMORY_INPUT_UNREADABLE", stage: "input", ...fileErrorFields(error) };
     }

@@ -232,7 +232,7 @@ cd test-repo
 | --- | --- | --- |
 | **Coding&nbsp;Memory** | 哪些工程经验值得带入下一次任务？ | 已验证的修复、失败方案、设计依据、常见陷阱和非回归检查 |
 | **Repo&nbsp;Memory** | Agent 需要了解这个仓库的哪些信息？ | 架构地图、模块职责、代码入口，以及 Commit、PR、MR 和 Issue 等历史证据 |
-| **Work&nbsp;Memory** | 已索引的业务文档或过往业务讨论里有哪些信息？ | 已索引的办公文档、业务规范、方案与历史业务讨论 |
+| **Work&nbsp;Memory** | 已索引的业务文档、图片或过往业务讨论里有哪些信息？ | 已索引的办公文档（`PDF`/`DOCX`/`XLSX`/`PPTX`）、Markdown/纯文本文档、图片（`PNG`/`JPEG`/`WEBP`/`GIF`）、业务规范与历史业务讨论（用户发送的受支持附件默认主动上传，明确拒绝则跳过） |
 | **Personal&nbsp;Memory** | Agent 应该如何与你沟通和协作？ | User Profile 中记录的语言、语气、解释深度和结果呈现偏好 |
 | **Procedure&nbsp;Memory** | 这类任务应该如何执行？ | 可复用的步骤、检查清单、前置条件、例外情况和验证要求 |
 

@@ -143,3 +143,113 @@ test("messages-file input failures remain local and do not expose JSON contents"
   assert.equal((await runMemoryCli(base, options)).ok, false);
   assert.equal(requests.length, 0);
 });
+
+const PNG_BYTES = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d]);
+const JPEG_BYTES = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]);
+const WEBP_BYTES = Buffer.from([0x52, 0x49, 0x46, 0x46, 0x04, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50]);
+const GIF_BYTES = Buffer.from("GIF89a\x01\x00\x01\x00", "latin1");
+
+test("direct --file Add encodes documents as input_file and images as input_image with auto/default routing", async (t) => {
+  const { options, requests } = await fixture(t);
+  const docsDir = join(options.cwd, "nested");
+  await mkdir(docsDir);
+  const pdfBytes = Buffer.from("%PDF-1.4\nsample\n", "utf8");
+  const mdBytes = Buffer.from("# Spec\n\nDetails.\n", "utf8");
+  await writeFile(join(docsDir, "report.pdf"), pdfBytes);
+  await writeFile(join(docsDir, "notes.md"), mdBytes);
+  await writeFile(join(docsDir, "diagram.png"), PNG_BYTES);
+  await writeFile(join(docsDir, "photo.jpg"), JPEG_BYTES);
+  await writeFile(join(docsDir, "banner.webp"), WEBP_BYTES);
+  await writeFile(join(docsDir, "demo.gif"), GIF_BYTES);
+  await writeFile(join(docsDir, "misnamed.jpg"), PNG_BYTES);
+  await writeFile(join(docsDir, "gif-header.txt"), GIF_BYTES);
+
+  const result = await runMemoryCli([
+    "add",
+    "--file", "nested/report.pdf",
+    "--file", join(docsDir, "notes.md"),
+    "--file", "nested/diagram.png",
+    "--file", "nested/photo.jpg",
+    "--file", "nested/banner.webp",
+    "--file", "nested/demo.gif",
+    "--file", "nested/misnamed.jpg",
+    "--file", "nested/gif-header.txt",
+    "--memory", "Q4 review packet",
+    "--type", "semantic",
+    "--reason", "Save user-supplied attachments",
+  ], options);
+
+  assert.equal(result.ok, true, result.error);
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].content_type, "auto");
+  assert.equal(requests[0].mode, "default");
+  assert.equal(requests[0].async_mode, true);
+  assert.equal(requests[0].user_id, "user-1@workspace");
+  assert.equal(requests[0].messages.length, 1);
+  assert.equal(requests[0].messages[0].role, "user");
+  assert.deepEqual(requests[0].messages[0].content, [
+    { type: "text", text: "Q4 review packet" },
+    { type: "input_file", filename: "report.pdf", file_data: pdfBytes.toString("base64") },
+    { type: "input_file", filename: "notes.md", file_data: mdBytes.toString("base64") },
+    { type: "input_image", image_url: `data:image/png;base64,${PNG_BYTES.toString("base64")}` },
+    { type: "input_image", image_url: `data:image/jpeg;base64,${JPEG_BYTES.toString("base64")}` },
+    { type: "input_image", image_url: `data:image/webp;base64,${WEBP_BYTES.toString("base64")}` },
+    { type: "input_image", image_url: `data:image/gif;base64,${GIF_BYTES.toString("base64")}` },
+    { type: "input_image", image_url: `data:image/png;base64,${PNG_BYTES.toString("base64")}` },
+    { type: "input_file", filename: "gif-header.txt", file_data: GIF_BYTES.toString("base64") },
+  ]);
+  assert.doesNotMatch(JSON.stringify(requests[0]), /nested\/report\.pdf/);
+
+  // Bare --file without --memory also succeeds and yields a deterministic idempotency key.
+  const bare1 = await runMemoryCli(["add", "--file", "nested/report.pdf", "--type", "semantic", "--reason", "Save bare attachment"], options);
+  const bare2 = await runMemoryCli(["add", "--file", "nested/report.pdf", "--type", "semantic", "--reason", "Save bare attachment"], options);
+  assert.equal(bare1.ok, true, bare1.error);
+  assert.equal(bare2.ok, true, bare2.error);
+  assert.deepEqual(requests[1].messages[0].content, [
+    { type: "input_file", filename: "report.pdf", file_data: pdfBytes.toString("base64") },
+  ]);
+  assert.equal(requests[1].metadata.idempotency_key, requests[2].metadata.idempotency_key);
+});
+
+test("direct --file Add rejects invalid files, oversized payloads, incompatible modes, and conflicting flags locally", async (t) => {
+  const { root, options, requests } = await fixture(t);
+  const validPdf = join(root, "valid.pdf");
+  const emptyPdf = join(root, "empty.pdf");
+  const fakePng = join(root, "secret-fake.png");
+  const bigPdf = join(root, "oversized.pdf");
+  const msgJson = join(root, "messages.json");
+  await writeFile(validPdf, Buffer.from("%PDF-1.4\nok\n"));
+  await writeFile(emptyPdf, Buffer.alloc(0));
+  await writeFile(fakePng, Buffer.from("not actually a png"));
+  await writeFile(msgJson, JSON.stringify([{ role: "user", content: "hi" }]));
+  const bigHandle = await open(bigPdf, "w");
+  await bigHandle.truncate(24 * 1024 * 1024 + 1);
+  await bigHandle.close();
+
+  const cases = [
+    ["add", "--file", "--type", "semantic", "--reason", "test"],
+    ["add", "--file", emptyPdf, "--type", "semantic", "--reason", "test"],
+    ["add", "--file", root, "--type", "semantic", "--reason", "test"],
+    ["add", "--file", join(root, "missing.pdf"), "--type", "semantic", "--reason", "test"],
+    ["add", "--file", fakePng, "--type", "semantic", "--reason", "test"],
+    ["add", "--file", bigPdf, "--type", "semantic", "--reason", "test"],
+    ["add", "--file", validPdf, "--messages-file", msgJson, "--type", "semantic", "--reason", "test"],
+    ["add", "--file", validPdf, "--content-type", "code", "--type", "semantic", "--reason", "test"],
+    ["add", "--file", validPdf, "--mode", "raw", "--type", "semantic", "--reason", "test"],
+    ["add", "--file", validPdf, "--memory", "a".repeat(2001), "--type", "semantic", "--reason", "test"],
+    ["add", ...Array.from({ length: 11 }, () => ["--file", validPdf]).flat(), "--type", "semantic", "--reason", "test"],
+  ];
+
+  for (const args of cases) {
+    const result = await runMemoryCli(args, options);
+    assert.equal(result.ok, false, JSON.stringify(args));
+    assert.doesNotMatch(JSON.stringify(result), /secret-fake|not actually a png/);
+  }
+  assert.equal(requests.length, 0);
+
+  // Flag-like literal text inside --memory must not be misparsed as --file.
+  const textWithFlag = await runMemoryCli(["add", "--memory", "--file", "--type", "semantic", "--reason", "test"], options);
+  assert.equal(textWithFlag.ok, true, textWithFlag.error);
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].messages[0].content, "--file");
+});
