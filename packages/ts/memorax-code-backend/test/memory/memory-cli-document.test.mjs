@@ -144,10 +144,25 @@ test("messages-file input failures remain local and do not expose JSON contents"
   assert.equal(requests.length, 0);
 });
 
-const PNG_BYTES = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d]);
-const JPEG_BYTES = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]);
-const WEBP_BYTES = Buffer.from([0x52, 0x49, 0x46, 0x46, 0x04, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50]);
-const GIF_BYTES = Buffer.from("GIF89a\x01\x00\x01\x00", "latin1");
+const PNG_BYTES = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII=",
+  "base64",
+);
+const JPEG_BYTES = Buffer.from([
+  0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46,
+  0x49, 0x46, 0x00, 0x01, 0x01, 0x00, 0x00, 0x01,
+  0x00, 0x01, 0x00, 0x00, 0xff, 0xd9,
+]);
+const WEBP_BYTES = Buffer.from([
+  0x52, 0x49, 0x46, 0x46, 0x12, 0x00, 0x00, 0x00,
+  0x57, 0x45, 0x42, 0x50, 0x56, 0x50, 0x38, 0x4c,
+  0x06, 0x00, 0x00, 0x00, 0x2f, 0x00, 0x00, 0x00,
+  0x00, 0x00,
+]);
+const GIF_BYTES = Buffer.from(
+  "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7",
+  "base64",
+);
 
 test("direct --file Add encodes documents as input_file and images as input_image with auto/default routing", async (t) => {
   const { options, requests } = await fixture(t);
@@ -216,11 +231,21 @@ test("direct --file Add rejects invalid files, oversized payloads, incompatible 
   const validPdf = join(root, "valid.pdf");
   const emptyPdf = join(root, "empty.pdf");
   const fakePng = join(root, "secret-fake.png");
+  const truncatedPng = join(root, "cut.png");
+  const truncatedJpeg = join(root, "cut.jpg");
+  const truncatedWebp = join(root, "cut.webp");
+  const truncatedGif = join(root, "cut.gif");
+  const edgeOversizedTxt = join(root, "edge.txt");
   const bigPdf = join(root, "oversized.pdf");
   const msgJson = join(root, "messages.json");
   await writeFile(validPdf, Buffer.from("%PDF-1.4\nok\n"));
   await writeFile(emptyPdf, Buffer.alloc(0));
   await writeFile(fakePng, Buffer.from("not actually a png"));
+  await writeFile(truncatedPng, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+  await writeFile(truncatedJpeg, Buffer.from([0xff, 0xd8, 0xff]));
+  await writeFile(truncatedWebp, Buffer.from([0x52, 0x49, 0x46, 0x46, 0x04, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50]));
+  await writeFile(truncatedGif, Buffer.from("GIF89a", "latin1"));
+  await writeFile(edgeOversizedTxt, Buffer.alloc(25_165_568, 0x78));
   await writeFile(msgJson, JSON.stringify([{ role: "user", content: "hi" }]));
   const bigHandle = await open(bigPdf, "w");
   await bigHandle.truncate(24 * 1024 * 1024 + 1);
@@ -232,6 +257,11 @@ test("direct --file Add rejects invalid files, oversized payloads, incompatible 
     ["add", "--file", root, "--type", "semantic", "--reason", "test"],
     ["add", "--file", join(root, "missing.pdf"), "--type", "semantic", "--reason", "test"],
     ["add", "--file", fakePng, "--type", "semantic", "--reason", "test"],
+    ["add", "--file", truncatedPng, "--type", "semantic", "--reason", "test"],
+    ["add", "--file", truncatedJpeg, "--type", "semantic", "--reason", "test"],
+    ["add", "--file", truncatedWebp, "--type", "semantic", "--reason", "test"],
+    ["add", "--file", truncatedGif, "--type", "semantic", "--reason", "test"],
+    ["add", "--file", edgeOversizedTxt, "--type", "semantic", "--reason", "test"],
     ["add", "--file", bigPdf, "--type", "semantic", "--reason", "test"],
     ["add", "--file", validPdf, "--messages-file", msgJson, "--type", "semantic", "--reason", "test"],
     ["add", "--file", validPdf, "--content-type", "code", "--type", "semantic", "--reason", "test"],
@@ -247,9 +277,14 @@ test("direct --file Add rejects invalid files, oversized payloads, incompatible 
   }
   assert.equal(requests.length, 0);
 
-  // Flag-like literal text inside --memory must not be misparsed as --file.
-  const textWithFlag = await runMemoryCli(["add", "--memory", "--file", "--type", "semantic", "--reason", "test"], options);
-  assert.equal(textWithFlag.ok, true, textWithFlag.error);
-  assert.equal(requests.length, 1);
-  assert.equal(requests[0].messages[0].content, "--file");
+  // Flag-like literal text inside --memory or --query must not be misparsed as flags.
+  for (const literal of ["--file", "--messages-file", "--type"]) {
+    const textWithFlag = await runMemoryCli(["add", "--memory", literal, "--type", "semantic", "--reason", "test"], options);
+    assert.equal(textWithFlag.ok, true, `${literal}: ${textWithFlag.error}`);
+    assert.equal(requests.at(-1).messages[0].content, literal);
+  }
+  const searchWithFlag = await runMemoryCli(["search", "--query", "--sources", "--sources", "document"], options);
+  assert.equal(searchWithFlag.ok, true, searchWithFlag.error);
+  assert.equal(requests.at(-1).query, "--sources");
+  assert.deepEqual(requests.at(-1).sources, ["document"]);
 });

@@ -249,6 +249,7 @@ async function memoryAdd(args: string[], options: MemoryCliOptions): Promise<Mem
       observability: observability.hook,
       observabilitySource: "memory_cli",
       repositoryScope: repositoryMemory.memory.scope,
+      ...(memoryResult.directFiles ? { maxPayloadBytes: MAX_MESSAGES_FILE_BYTES } : {}),
     },
   );
   await observability.flush();
@@ -553,19 +554,12 @@ function memorySearchOptions(args: string[]):
   return { ok: true, context };
 }
 
-function singleOption(args: string[], flag: string):
-  | { ok: true; value?: string }
-  | { ok: false; error: string } {
-  const positions = args.flatMap((value, index) => value === flag ? [index] : []);
-  if (positions.length === 0) return { ok: true };
-  const value = args[positions[0] + 1];
-  if (positions.length !== 1 || !value?.trim() || value.startsWith("--")) {
-    return { ok: false, error: `${flag} requires exactly one value` };
-  }
-  return { ok: true, value };
-}
-
-const ADD_VALUE_FLAGS = new Set([
+const CLI_VALUE_FLAGS = new Set([
+  "--query",
+  "--query-file",
+  "--limit",
+  "--sources",
+  "--document-ids",
   "--memory",
   "--memory-file",
   "--messages-file",
@@ -577,11 +571,33 @@ const ADD_VALUE_FLAGS = new Set([
   "--session-id",
 ]);
 
+function singleOption(args: string[], flag: string):
+  | { ok: true; value?: string }
+  | { ok: false; error: string } {
+  const positions: number[] = [];
+  for (let index = 0; index < args.length; index++) {
+    const token = args[index]!;
+    if (token === flag) {
+      positions.push(index);
+      const next = args[index + 1];
+      if (next !== undefined && !next.startsWith("--")) index += 1;
+      continue;
+    }
+    if (CLI_VALUE_FLAGS.has(token)) index += 1;
+  }
+  if (positions.length === 0) return { ok: true };
+  const value = args[positions[0]! + 1];
+  if (positions.length !== 1 || !value?.trim() || value.startsWith("--")) {
+    return { ok: false, error: `${flag} requires exactly one value` };
+  }
+  return { ok: true, value };
+}
+
 function hasOptionFlag(args: string[], flag: string): boolean {
   for (let index = 0; index < args.length; index++) {
     const token = args[index]!;
     if (token === flag) return true;
-    if (ADD_VALUE_FLAGS.has(token)) index += 1;
+    if (CLI_VALUE_FLAGS.has(token)) index += 1;
   }
   return false;
 }
@@ -601,7 +617,7 @@ function repeatedOption(args: string[], flag: string):
       index += 1;
       continue;
     }
-    if (ADD_VALUE_FLAGS.has(token)) index += 1;
+    if (CLI_VALUE_FLAGS.has(token)) index += 1;
   }
   return { ok: true, values };
 }
@@ -613,27 +629,45 @@ const MAX_ATTACHMENTS_RAW_BYTES = Math.floor((MAX_MESSAGES_FILE_BYTES * 3) / 4);
 const MAX_FILE_ATTACHMENTS = 100;
 const MAX_DOCUMENT_FILE_PARTS = 10;
 const SUPPORTED_IMAGE_EXTENSIONS = new Set([".png", ".jpg", ".jpeg", ".webp", ".gif"]);
+const PNG_IEND_CHUNK = Buffer.from([0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44]);
+const JPEG_EOI_MARKER = Buffer.from([0xff, 0xd9]);
+const WEBP_CHUNKS = new Set(["VP8 ", "VP8L", "VP8X"]);
 
 type SupportedImageMime = "image/png" | "image/jpeg" | "image/webp" | "image/gif";
 
 function detectSupportedImageMime(bytes: Buffer): SupportedImageMime | undefined {
   if (
-    bytes.length >= 8
+    bytes.length >= 45
     && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47
     && bytes[4] === 0x0d && bytes[5] === 0x0a && bytes[6] === 0x1a && bytes[7] === 0x0a
+    && bytes.readUInt32BE(8) === 13
+    && bytes[12] === 0x49 && bytes[13] === 0x48 && bytes[14] === 0x44 && bytes[15] === 0x52
+    && bytes.readUInt32BE(16) > 0 && bytes.readUInt32BE(20) > 0
+    && bytes.indexOf(PNG_IEND_CHUNK, 33) >= 33
   ) return "image/png";
-  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
-    return "image/jpeg";
-  }
   if (
-    bytes.length >= 12
+    bytes.length >= 16
+    && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff
+    && bytes[3]! >= 0xc0 && bytes[3]! <= 0xfe
+    && bytes.lastIndexOf(JPEG_EOI_MARKER) >= 4
+  ) return "image/jpeg";
+  if (
+    bytes.length >= 20
     && bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46
     && bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50
-  ) return "image/webp";
+  ) {
+    const riffSize = bytes.readUInt32LE(4);
+    const chunkFourCc = bytes.subarray(12, 16).toString("ascii");
+    if (riffSize >= 12 && riffSize + 8 <= bytes.length && WEBP_CHUNKS.has(chunkFourCc)) {
+      return "image/webp";
+    }
+  }
   if (
-    bytes.length >= 6
+    bytes.length >= 14
     && bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x38
     && (bytes[4] === 0x37 || bytes[4] === 0x39) && bytes[5] === 0x61
+    && bytes.readUInt16LE(6) > 0 && bytes.readUInt16LE(8) > 0
+    && bytes.indexOf(0x3b, 13) >= 13
   ) return "image/gif";
   return undefined;
 }
@@ -687,7 +721,7 @@ async function readDirectFileAddInput(
   maxChars: number,
   cwd?: string,
 ): Promise<
-  | { ok: true; text: string; identity: string; messages: unknown[]; structured: boolean }
+  | { ok: true; text: string; identity: string; messages: unknown[]; structured: boolean; directFiles: true }
   | ({ ok: false; error: string } & MemoryCliFailureDetails)
 > {
   if (filePaths.length > MAX_FILE_ATTACHMENTS) {
@@ -757,11 +791,11 @@ async function readDirectFileAddInput(
   if (Buffer.byteLength(identity, "utf8") > MAX_MESSAGES_FILE_BYTES) {
     return { ok: false, error: "--file exceeds the 32 MiB encoded payload limit" };
   }
-  return { ok: true, text, identity, messages, structured: true };
+  return { ok: true, text, identity, messages, structured: true, directFiles: true };
 }
 
 async function readAddInput(args: string[], maxChars: number, cwd?: string): Promise<
-  | { ok: true; text: string; identity: string; messages: unknown[]; structured: boolean }
+  | { ok: true; text: string; identity: string; messages: unknown[]; structured: boolean; directFiles?: boolean }
   | ({ ok: false; error: string } & MemoryCliFailureDetails)
 > {
   const option = singleOption(args, "--messages-file");
@@ -859,8 +893,12 @@ function requiredArg(args: string[], flag: string): { ok: true; value: string } 
 }
 
 function argValue(args: string[], name: string): string | undefined {
-  const index = args.indexOf(name);
-  return index >= 0 ? args[index + 1] : undefined;
+  for (let index = 0; index < args.length; index++) {
+    const token = args[index]!;
+    if (token === name) return args[index + 1];
+    if (CLI_VALUE_FLAGS.has(token)) index += 1;
+  }
+  return undefined;
 }
 
 function limitFromArgs(args: string[]): number | undefined {
