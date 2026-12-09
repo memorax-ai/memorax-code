@@ -24,17 +24,17 @@
         }
       },
       "accepted": {
-        "version": "0.174.0",
-        "integrity": "sha512-lPOTUPn9688OtXstkfYbllzTrvOjdQQO5n6Z9k6+H6R4G8Yn6ZIJULBlDoDCEmZkQkRhJB0eohT2i7PjjYjxTQ==",
-        "shasum": "3062d3048a5e9e2077782fca8cf9ca7721e17317",
+        "version": "0.175.0",
+        "integrity": "sha512-sKjmKQxqx9+m5pQGuh1jfEQpr9J2e5mDd12tIeppLpQmNMVOeNBaX/fjUxzMEw5IXtIBod/HMCQxezB2nNn7pw==",
+        "shasum": "bd401945fcd3c23761abc8b99bf779e337c4e721",
         "provenance": {
-          "candidateSha": "069e475aa833362827a33002444248b115f09a9d",
+          "candidateSha": "6d668223c373a014335053a94f59d93ccf6b5e5c",
           "platforms": [
             "ubuntu-24.04",
             "macos-15",
             "windows-2025"
           ],
-          "reportSource": "run:47956897662/1"
+          "reportSource": "run:48236725867/1"
         }
       }
     },
