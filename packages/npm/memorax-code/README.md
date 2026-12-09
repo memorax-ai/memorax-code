@@ -1,13 +1,13 @@
 # @memorax/memorax-code
 
 MemoraX Code adds persistent coding memory to Codex, Claude Code,
-CodeBuddy CLI, WorkBuddy, DeepSeek Harness, OpenCode, Trae, Cursor, Qoder, and Antigravity.
+CodeBuddy CLI, WorkBuddy, DeepSeek Harness, OpenCode, Trae, Cursor, Qoder, Antigravity, and Pi.
 
 ## Requirements
 
 - Node.js 20 or newer (Node.js 24 LTS recommended) and npm.
 - At least one of Codex, Claude Code, CodeBuddy CLI, WorkBuddy, DeepSeek Harness,
-  OpenCode Desktop or CLI, Trae, Cursor, Qoder, or Antigravity.
+  OpenCode Desktop or CLI, Trae, Cursor, Qoder, Antigravity, or Pi.
 
 ## Install
 
@@ -97,6 +97,11 @@ named Hook bundle, shared Skill, and native Repo Memory subagent) under
 custom root. Restart the app, IDE, or `agy`, send a prompt in a new conversation,
 and run `memorax-code-antigravity status --json` to check activation.
 See the Antigravity section in `docs/configuration.md`.
+
+For Pi (`@earendil-works/pi-coding-agent` 1.8.0, Node.js 22.19.0+), setup
+installs a managed extension and Skill under `~/.pi/agent/` or
+`PI_CODING_AGENT_DIR`. Open Pi or run `/reload`, then use `/skill:memorax-code`.
+To check activation and Backend health, run `memorax-code-pi doctor --json`.
 
 Qoder installs user Hooks in `~/.qoder/settings.json` and the canonical Skill
 in `~/.qoder/skills/memorax-code/`; use `QODER_CONFIG_DIR` for a custom root.

@@ -163,6 +163,12 @@ export async function runAntigravityAdapterCli() {
   await import(pathToFileURL(entrypoint).href);
 }
 
+export async function runPiAdapterCli() {
+  if (!ensureSupportedNodeRuntime()) return;
+  const entrypoint = join(packageRoot, "lib", "memorax-code-pi-adapter", "src", "cli.mjs");
+  await import(pathToFileURL(entrypoint).href);
+}
+
 function ensureSupportedNodeRuntime() {
   const message = unsupportedNodeVersionMessage();
   if (!message) return true;

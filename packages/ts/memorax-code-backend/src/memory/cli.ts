@@ -462,7 +462,8 @@ async function memoryCliObservability(
 function memoryCliTraceBinding(
   env: Record<string, string | undefined>,
 ): MemoryCliTraceBinding | undefined {
-  if (env.DSH_SHELL === "1") {
+  const piSessionId = (env.AI_AGENT === "pi" || env.PI_CODING_AGENT === "true") && env.PI_SESSION_ID?.trim();
+  if (!piSessionId && env.DSH_SHELL === "1") {
     const expectedSessionId = env.DSH_SESSION_ID?.trim();
     return expectedSessionId ? { client: "dsh", expectedSessionId } : undefined;
   }
@@ -474,6 +475,14 @@ function memoryCliTraceBinding(
     const expectedSessionId = explicitSessionIdRaw?.trim();
     if (!isTraceClient(client) || !expectedSessionId) return undefined;
     return { client, expectedSessionId };
+  }
+
+  if (piSessionId) {
+    // A nested shell can inherit the outer client's session. With no explicit
+    // override neither native identity owns the command's trace.
+    if ((env.DSH_SHELL === "1" && env.DSH_SESSION_ID?.trim()) || env.CODEBUDDY_SESSION_ID?.trim()
+      || env.CODEX_THREAD_ID?.trim() || env.ANTIGRAVITY_CONVERSATION_ID?.trim()) return undefined;
+    return { client: "pi", expectedSessionId: piSessionId };
   }
 
   // Native WorkBuddy/CodeBuddy tools carry this identity even when the client
@@ -503,6 +512,7 @@ function traceClientLabel(client: TraceClient | undefined): string {
   if (client === "cursor") return "Cursor";
   if (client === "qoder") return "Qoder";
   if (client === "antigravity") return "Antigravity";
+  if (client === "pi") return "Pi";
   return client === "codex" ? "Codex" : "coding agent";
 }
 

@@ -25,7 +25,7 @@ owning source or manifest instead.
 ## 2. System Shape and Package Ownership
 
 MemoraX Code integrates Codex, Claude Code, DeepSeek Harness (DSH), OpenCode,
-CodeBuddy CLI, WorkBuddy, Trae, Cursor, Qoder, and Antigravity with one local
+CodeBuddy CLI, WorkBuddy, Trae, Cursor, Qoder, Antigravity, and Pi with one local
 Backend. The Backend is a capability-oriented modular monolith. Clients retain
 ownership of models, model-provider credentials, native tools, model-provider
 traffic, and native transcript/message/Hook creation. The sole outbound
@@ -34,8 +34,8 @@ credential; it never executes client tasks or proxies client model traffic.
 
 ```mermaid
 flowchart LR
-  Clients["Client-owned runtimes<br/>Codex, Claude Code, DSH, OpenCode,<br/>CodeBuddy, WorkBuddy, Trae, Cursor, Qoder, Antigravity"]
-  Adapters["9 Client Deployment Adapters<br/>native plugins, Hooks, subagents, canonical Skill"]
+  Clients["Client-owned runtimes<br/>Codex, Claude Code, DSH, OpenCode,<br/>CodeBuddy, WorkBuddy, Trae, Cursor, Qoder, Antigravity, Pi"]
+  Adapters["Client Deployment Adapters<br/>native plugins, Hooks, subagents, canonical Skill"]
   Common["adapter-common<br/>records, locks, Hook & Repo Memory primitives"]
   subgraph Backend["Backend Modular Monolith"]
     Service["managed Backend HTTP service"]
@@ -81,11 +81,12 @@ native content interpretation for memory workflows.
 | [Cursor adapter](packages/ts/memorax-code-cursor-adapter) | Marker-owned native Hooks, versioned runtime, shared Skill, and managed Repo Memory subagent | Native SQLite/transcript interpretation or third-party import settings |
 | [Qoder adapter](packages/ts/memorax-code-qoder-adapter) | Marker-owned user-settings Hooks, private runtime generations, shared Skill, and managed Repo Memory subagent | Qoder plugin registry, provider settings, or native transcript interpretation |
 | [Antigravity adapter](packages/ts/memorax-code-antigravity-adapter) | Native plugin bundle (`plugin.json`, Hook bundle, shared Skill, managed Repo Memory subagent), immutable runtime, and step tracking | Language-server `config.json` writes, tool approval, or final answer selection |
+| [Pi adapter](packages/ts/memorax-code-pi-adapter) | Marker-owned native extension and Skill, immutable runtime generations, and session-tree event correlation | Pi settings, native transcript interpretation, or background Repo Memory maintenance |
 | [npm package](packages/npm/memorax-code) | Installed CLI wrappers, setup/update reconciliation, trial provisioning, and package replacement hooks | Backend lifecycle semantics, uninstall orchestration, or artifact staging |
 | [scripts](scripts) | Build, staging/materialization, packaging, and repository/CI gates | Product runtime authority |
 | [.github](.github) | Contribution templates and CI workflows | Product runtime behavior |
 
-`adapter-common` is a source layer consumed by the Backend and all nine
+`adapter-common` is a source layer consumed by the Backend and all
 adapters, not a standalone deployed service. Package assembly in `npm` does not
 transfer runtime ownership from the Backend or adapters.
 
@@ -117,7 +118,7 @@ transfer runtime ownership from the Backend or adapters.
   for Hook wire, Turn coordination, writeback keys, and adapter state
   (`CLIENT_DESCRIPTORS` in
   [client-descriptors.mjs](packages/ts/memorax-code-adapter-common/src/clients/client-descriptors.mjs)).
-  Cached Hooks (Cursor, Trae, Qoder, Antigravity, CodeBuddy/WorkBuddy) verify
+  Cached Hooks and extensions (Cursor, Trae, Qoder, Antigravity, CodeBuddy/WorkBuddy, Pi) verify
   the enabled generation both at entry and under the recovery lock so a stopped
   installation cannot be silently revived. Preserve participant contracts and
   real client authority instead of forcing uniform directory shapes.
@@ -416,6 +417,7 @@ coverage, not real-client E2E):
 | Cursor | Correlated native SQLite turn/steps, completed Stop, and matching final-response digest | [Cursor](packages/ts/memorax-code-backend/test/clients/cursor) | [Cursor adapter](packages/ts/memorax-code-cursor-adapter/test) |
 | Qoder | Exact human `uuid`/`requestSetId`, matching `parentUuid` branch, and final assistant `end_turn` in native transcript JSONL | [Qoder](packages/ts/memorax-code-backend/test/clients/qoder) | [Qoder adapter](packages/ts/memorax-code-qoder-adapter/test) |
 | Antigravity | Correlated explicit user step and final model text in native transcript JSONL, with `NO_TOOL_CALL` Stop | [Antigravity](packages/ts/memorax-code-backend/test/clients/antigravity) | [Antigravity adapter](packages/ts/memorax-code-antigravity-adapter/test) |
+| Pi | One unchanged human prompt and the observed final assistant entry on the settled native JSONL branch, between the pinned start and end nodes | [Pi](packages/ts/memorax-code-backend/test/clients/pi) | [Pi adapter](packages/ts/memorax-code-pi-adapter/test) |
 
 ### 6.2 State classes and shutdown ownership
 
@@ -454,7 +456,7 @@ flowchart LR
 
 ```mermaid
 flowchart LR
-  Source["Backend dist + npm + adapter-common + 9 adapters"] --> Stage["stage & materialize canonical Skill / marketplace"]
+  Source["Backend dist + npm + adapter-common + client adapters"] --> Stage["stage & materialize canonical Skill / marketplace"]
   Stage --> Gates["layout, source & local-only gates"]
   Gates --> Pack["npm pack + packed-file checks"]
   Pack --> Install["isolated installed-package checks"]
@@ -477,7 +479,7 @@ repository-root `test/shared-skill` (via the canonical Skill launcher), and
 `test/architecture` inspects `src/` directly for topology/boundary contracts.
 Direct `adapter-common` contracts live in `packages/ts/memorax-code-adapter-common/test`.
 Backend, `adapter-common`, and `test/shared-skill` discover nested tests
-recursively; the nine adapter packages currently use flat `test/*.test.mjs`
+recursively; the adapter packages currently use flat `test/*.test.mjs`
 globs, so update a package's `scripts.test` before nesting tests inside it.
 Before moving or renaming tests, search `scripts/` and `.github/` for explicit
 paths and name patterns.

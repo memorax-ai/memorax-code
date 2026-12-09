@@ -1,0 +1,13 @@
+{
+  "name": "@memorax/memorax-code-pi-adapter",
+  "version": "0.1.26",
+  "private": true,
+  "type": "module",
+  "description": "Pi extension and shared Skill for MemoraX Code memory services.",
+  "bin": {
+    "memorax-code-pi": "src/cli.mjs"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  }
+}

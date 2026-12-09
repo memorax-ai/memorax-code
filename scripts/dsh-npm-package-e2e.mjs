@@ -132,6 +132,7 @@ async function main() {
     TRAE_CN_HOME: join(paths.home, "trae-cn"),
     CURSOR_HOME: join(paths.home, "cursor"),
     ANTIGRAVITY_CONFIG_DIR: join(paths.home, ".gemini", "config"), GEMINI_CLI_HOME: paths.home,
+    PI_CODING_AGENT_DIR: join(paths.home, ".pi", "agent"),
     TMPDIR: paths.temp,
     TMP: paths.temp,
     TEMP: paths.temp,
@@ -151,7 +152,7 @@ async function main() {
     GIT_CONFIG_GLOBAL: join(paths.home, ".gitconfig"),
   };
   env.MEMORAX_CODE_SKIP_CODEX_PLUGIN_INSTALL = "1";
-  for (const client of ["CODEX", "CLAUDE", "OPENCODE", "CODEBUDDY", "WORKBUDDY", "TRAE", "CURSOR", "ANTIGRAVITY"]) {
+  for (const client of ["CODEX", "CLAUDE", "OPENCODE", "CODEBUDDY", "WORKBUDDY", "TRAE", "CURSOR", "ANTIGRAVITY", "PI"]) {
     env[`MEMORAX_CODE_${client}_COMMAND`] = disabledClientCommand;
     if (client !== "CODEX") env[`MEMORAX_CODE_SKIP_${client}_ADAPTER_INSTALL`] = "1";
   }
@@ -240,7 +241,7 @@ async function main() {
   memoraxEntry = join(installedRoot, "bin", "memorax-code.mjs");
   await mkdir(paths.memoraxHome, { recursive: true });
   await writeFile(join(paths.memoraxHome, "config.toml"), [
-    "[clients]", ...["codex", "claude", "dsh", "opencode", "codebuddy", "workbuddy", "trae", "cursor", "antigravity"]
+    "[clients]", ...["codex", "claude", "dsh", "opencode", "codebuddy", "workbuddy", "trae", "cursor", "antigravity", "pi"]
       .map((client) => `${client} = ${client === "dsh"}`),
     "[jev]", "enabled = false", "",
   ].join("\n"));

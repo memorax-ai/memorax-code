@@ -1,11 +1,12 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { parse } from "smol-toml";
 import { cursorInstallationDetected } from "./memorax-code-cursor-adapter/src/adapter-paths.mjs";
 import { qoderInstallationDetected } from "./memorax-code-qoder-adapter/src/adapter-paths.mjs";
 import { antigravityInstallationDetected } from "./memorax-code-antigravity-adapter/src/adapter-paths.mjs";
+import { defaultPiHome } from "./memorax-code-pi-adapter/src/adapter-paths.mjs";
 import { traeInstallationDetected } from "./memorax-code-trae-adapter/src/adapter-paths.mjs";
 import { resolveClaudeCommand } from "./resolve-claude-command.mjs";
 import { resolveCodeBuddyCommand, resolveWorkBuddyCommand } from "./resolve-codebuddy-command.mjs";
@@ -25,6 +26,7 @@ const CLIENT_DETECTORS = {
   cursor: (env) => cursorInstallationDetected({ env }),
   qoder: (env) => qoderInstallationDetected({ env }),
   antigravity: (env) => antigravityInstallationDetected({ env }),
+  pi: (env) => piInstallationDetected({ env }),
 };
 const SETUP_CLIENTS = Object.keys(CLIENT_DETECTORS);
 
@@ -76,4 +78,14 @@ function openCodeDetected(env) {
   const configHome = env.XDG_CONFIG_HOME?.trim() || join(homedir(), ".config");
   return existsSync(join(configHome, "opencode"))
     || commandOnPath("opencode", env.PATH, process.platform, env.PATHEXT);
+}
+
+export function piInstallationDetected({ env = process.env } = {}) {
+  const home = (process.platform === "win32" ? env.USERPROFILE : env.HOME) || homedir();
+  const directories = new Set([defaultPiHome(env, home), defaultPiHome({}, home)]);
+  for (const path of directories) {
+    if (statSync(path, { throwIfNoEntry: false })?.isDirectory()) return true;
+  }
+  const command = env.MEMORAX_CODE_PI_COMMAND?.trim() ? env.MEMORAX_CODE_PI_COMMAND : "pi";
+  return commandRuns({ command }, env);
 }

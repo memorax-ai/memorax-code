@@ -23,6 +23,7 @@ import { createTraeMemoryHookRuntime, type TraeMemoryHookWritebackResult } from 
 import { createCursorMemoryHookRuntime, type CursorMemoryHookPreCompactResult, type CursorMemoryHookWritebackResult } from "../clients/cursor/memory-hook-runtime.js";
 import { createQoderMemoryHookRuntime, type QoderMemoryHookWritebackResult } from "../clients/qoder/memory-hook-runtime.js";
 import { createAntigravityMemoryHookRuntime, type AntigravityMemoryHookWritebackResult } from "../clients/antigravity/memory-hook-runtime.js";
+import { createPiMemoryHookRuntime, type PiMemoryHookWritebackResult } from "../clients/pi/memory-hook-runtime.js";
 import { createMemoryTurnCoordinator } from "./turn-coordinator.js";
 import { createMemorySearchGuidanceRuntime, type MemorySearchGuidanceRuntime } from "./search-guidance.js";
 import {
@@ -50,7 +51,8 @@ type MemoryHookWritebackResult =
   | TraeMemoryHookWritebackResult
   | CursorMemoryHookWritebackResult
   | QoderMemoryHookWritebackResult
-  | AntigravityMemoryHookWritebackResult;
+  | AntigravityMemoryHookWritebackResult
+  | PiMemoryHookWritebackResult;
 
 export type MemoryService = {
   recordTurnStart(command: TurnStartCommand): Promise<MemoryHookTurnStartResult>;
@@ -148,6 +150,9 @@ export function createMemoryService(options: MemoryServiceOptions = {}): MemoryS
   const antigravityHook = createAntigravityMemoryHookRuntime({
     ...options, searchGuidance, pendingQuotaNotice, repositoryMemorySession, turnCoordinator,
   });
+  const piHook = createPiMemoryHookRuntime({
+    ...options, searchGuidance, pendingQuotaNotice, repositoryMemorySession, turnCoordinator,
+  });
   async function observeWriteback(command: WritebackCommand, pending: Promise<MemoryHookWritebackResult>): Promise<MemoryHookWritebackResult> {
     const result = await pending;
     if (!result.scheduled) {
@@ -166,7 +171,10 @@ export function createMemoryService(options: MemoryServiceOptions = {}): MemoryS
   }
   let closed = false;
   return {
-    evaluateSearchGuidance: searchGuidance.evaluate,
+    async evaluateSearchGuidance(command) {
+      if (command.client === "pi" && !piHook.allowsSearchGuidance(command)) return { ok: false, reason: "context_unavailable" };
+      return await searchGuidance.evaluate(command);
+    },
     searchGuidanceStatus() {
       return { enabled: searchGuidance.isEnabled() };
     },
@@ -195,6 +203,8 @@ export function createMemoryService(options: MemoryServiceOptions = {}): MemoryS
           return await qoderHook.recordTurnStart(command);
         case "antigravity":
           return await antigravityHook.recordTurnStart(command);
+        case "pi":
+          return await piHook.recordTurnStart(command);
       }
       return unsupportedMemoryHookCommand(command);
     },
@@ -221,6 +231,8 @@ export function createMemoryService(options: MemoryServiceOptions = {}): MemoryS
           return await observeWriteback(command, qoderHook.writeback(command));
         case "antigravity":
           return await observeWriteback(command, antigravityHook.writeback(command));
+        case "pi":
+          return await observeWriteback(command, piHook.writeback(command));
       }
       return unsupportedMemoryHookCommand(command);
     },
@@ -240,6 +252,7 @@ export function createMemoryService(options: MemoryServiceOptions = {}): MemoryS
       cursorHook.close();
       qoderHook.close();
       antigravityHook.close();
+      piHook.close();
       turnCoordinator.close();
       repositoryMemorySession.close();
       searchGuidance.close();

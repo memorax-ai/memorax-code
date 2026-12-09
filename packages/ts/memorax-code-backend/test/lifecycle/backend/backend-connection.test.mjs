@@ -31,6 +31,8 @@ import {
   writeBackendToken,
 } from "../../../dist/lifecycle/backend/service.js";
 import { runBackendStatus } from "../../../dist/lifecycle/backend/status.js";
+import { enablePiAdapter, disablePiAdapter } from "../../../../memorax-code-pi-adapter/src/config.mjs";
+import { piAdapterLifecycle } from "../../../dist/clients/pi/lifecycle.js";
 import { codexAdapterLifecycle } from "../../../dist/clients/codex/lifecycle.js";
 import { startMemoraxCodeService } from "../../../dist/lifecycle/orchestrator.js";
 import { freePort, listen } from "../../support/helpers.mjs";
@@ -81,6 +83,29 @@ async function hookRecoveryFixture(t) {
   }
   return { home, pidPath, recordService, recover, reachedPreparation };
 }
+
+test("Pi recovery requires the installed generation under the lifecycle lock", async (t) => {
+  const home = await mkdtemp(join(tmpdir(), "memorax-pi-recovery-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const piHome = join(home, "pi-agent");
+  await writeFile(join(home, "config.toml"), "[clients]\npi = true\ndsh = false\n");
+  const installed = await enablePiAdapter({ memoraxCodeHome: home, piHome });
+  assert.equal(installed.enabled, true);
+  const prepare = new Error("reached Pi preparation");
+  t.mock.method(piAdapterLifecycle, "prepareEnable", async () => { throw prepare; });
+
+  async function recover(digest) {
+    process.env.MEMORAX_CODE_HOOK_RECOVERY_CLIENT = "pi";
+    if (digest !== undefined) process.env.MEMORAX_CODE_HOOK_RECOVERY_DIGEST = digest;
+    return startMemoraxCodeService({ home }, ["--preserve-clients", "--pi-home", piHome]);
+  }
+  for (const digest of [undefined, "previous-generation"]) {
+    assert.equal((await recover(digest)).reason, "hook_recovery_not_authorized");
+  }
+  await assert.rejects(recover(installed.runtimeDigest), error => error === prepare);
+  assert.equal((await disablePiAdapter({ memoraxCodeHome: home, piHome })).enabled, false);
+  assert.equal((await recover(installed.runtimeDigest)).reason, "hook_recovery_not_authorized");
+});
 
 test("Hook recovery compares the compiled request, connection and PID at the default HTTP port", async (t) => {
   const { home, pidPath, recordService, recover, reachedPreparation } = await hookRecoveryFixture(t);

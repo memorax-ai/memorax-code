@@ -96,7 +96,7 @@ try {
     throw new Error("npm pack must require Node.js 20 or newer");
   }
   const canonicalSkill = await readFile(join(repoRoot, "packages/ts/memorax-code-codex-adapter/skills/memorax-code/SKILL.md"));
-  for (const client of ["dsh", "trae", "cursor", "qoder", "antigravity"]) {
+  for (const client of ["dsh", "trae", "cursor", "qoder", "antigravity", "pi"]) {
     const packedSkill = await readFile(join(extracted, "package", `lib/memorax-code-${client}-adapter/skills/memorax-code/SKILL.md`));
     if (!packedSkill.equals(canonicalSkill)) {
       throw new Error(`npm pack ${client} skill must remain byte-identical to the canonical skill`);

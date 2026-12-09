@@ -101,7 +101,7 @@ test("Cursor App matrix uses the validated candidate, frozen release inventory a
 test("Cursor lifecycle and desktop GUI drivers are retired; L1 retains the package smoke", () => {
   assert.doesNotMatch(job("cursor-app"), /cursor-lifecycle|cursor-app-macos|cursor-app-windows/);
   const lifecycle = readFileSync(new URL("../platform/platform-lifecycle.mjs", import.meta.url), "utf8");
-  assert.match(lifecycle, /for \(const client of \["cursor", "qoder", "antigravity"\]/);
+  assert.match(lifecycle, /for \(const client of \["cursor", "qoder", "antigravity", "pi"\]/);
   assert.ok(lifecycle.includes("ci/${client}/${client}-npm-package-smoke.mjs"));
 });
 

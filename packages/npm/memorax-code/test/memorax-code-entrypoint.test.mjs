@@ -531,7 +531,7 @@ test("installed entrypoints probe only the commands needed by their Backend role
     ["memorax-code", ["logs", "--diagnostics"], []],
     ["memorax-code", ["logs", "--id=example"], []],
     ["memorax-code", ["start", "--clients", "cursor"], ["npm"]],
-    ["memorax-code", ["restart", "--clients=qoder,trae,antigravity"], ["npm"]],
+    ["memorax-code", ["restart", "--clients=qoder,trae,antigravity,pi"], ["npm"]],
     ["memorax-code", ["stop", "--clients", "none"], ["npm"]],
     ["memorax-code", ["status", "--clients", "claude"], ["claude", "npm"]],
     ["memorax-code", ["uninstall", "--clients= WorkBuddy,codebuddy, ,WORKBUDDY "], ["codebuddy", "workbuddy", "npm"]],
@@ -596,7 +596,7 @@ test("start and restart stage a pending Hook generation for the effective client
   for (const [args, stage, defer] of [
     [["start", "--clients", "none"], false],
     [["restart", "--clients=cursor"], false],
-    [["start", "--clients", "opencode,qoder,trae,antigravity"], false],
+    [["start", "--clients", "opencode,qoder,trae,antigravity,pi"], false],
     [["start", "--clients=codex,cursor"], true],
     [["restart", "--clients", "claude"], true],
     [["start", "--clients", "all"], true],

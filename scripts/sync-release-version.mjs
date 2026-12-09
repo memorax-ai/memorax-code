@@ -26,6 +26,7 @@ export const RELEASE_VERSION_TARGETS = Object.freeze([
   { file: "packages/ts/memorax-code-cursor-adapter/package.json", field: ["version"] },
   { file: "packages/ts/memorax-code-qoder-adapter/package.json", field: ["version"] },
   { file: "packages/ts/memorax-code-antigravity-adapter/package.json", field: ["version"] },
+  { file: "packages/ts/memorax-code-pi-adapter/package.json", field: ["version"] },
   { file: "packages/ts/memorax-code-antigravity-adapter/plugin.json", field: ["version"] },
 ]);
 

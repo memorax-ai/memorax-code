@@ -47,6 +47,18 @@ test("Cursor pre-compact accepts only native identity and absolute local paths",
 });
 
 const invalidFields = {
+  pi: {
+    start: [
+      ["prompt digest includes whitespace", { prompt: "  Hook prompt." }],
+      ["missing anchor", { anchorLeafId: undefined }], ["invalid anchor", { anchorLeafId: "../else" }],
+      ["explicit eligibility", { writebackEligible: "true" }], ["persisted turns need a path", { transcriptPath: undefined }],
+    ],
+    writeback: [
+      ["completed needs assistant", { assistantEntryId: undefined }], ["completed needs leaf", { leafEntryId: "" }],
+      ["completed needs transcript", { transcriptPath: undefined }], ["completed has no skip reason", { skipReason: "branch_switched" }],
+      ["no Hook text fallback", { lastAssistantMessage: "Injected answer." }],
+    ],
+  },
   antigravity: {
     start: [
       ["prompt-mismatched digest", { prompt: "Different prompt." }],
@@ -342,4 +354,31 @@ test("Antigravity requires a native transcript and exactly one workspace identit
     ]) assert.deepEqual(parse({ ...command, ...fields }), INVALID);
     assert.deepEqual(parse(noCwd), INVALID);
   }
+});
+
+test("Pi validates paths without changing their bytes, and closes ephemeral turns without transcript authority", () => {
+  const { start, writeback } = memoryHookCommands().find(({ start }) => start.client === "pi");
+  const { prompt, anchorLeafId, writebackEligible, ...identity } = start;
+  const reminder = { ...identity, content: "Use the Skill.", triggers: ["post_compaction"] };
+  for (const [parse, raw] of [[parseTurnStartCommand, start], [parseWritebackCommand, writeback], [parseSkillReminderCommand, reminder]]) {
+    const command = { ...raw, cwd: raw.cwd + " ", transcriptPath: join(raw.cwd + " ", "  native.jsonl") };
+    assert.deepEqual(parse(command), { ok: true, command });
+    const dottedSession = { ...command, sessionId: "build..42" };
+    assert.deepEqual(parse(dottedSession), { ok: true, command: dottedSession });
+    for (const fields of [{ workspaceKind: "projectless" }, { cwd: undefined }, { cwd: "relative" }, { cwd: raw.cwd + "/../other" },
+      { sessionId: "foreign/../session" }, { sessionId: "job:42" }, { sessionId: "..leading" }, { sessionId: "trailing." },
+      { cwd: raw.cwd + "\0" }, { transcriptPath: raw.cwd + "/../native.jsonl" },
+      { transcriptPath: "native.jsonl" }, { transcriptPath: raw.cwd + "/native.txt" }, { transcriptPath: raw.cwd + "/x\0.jsonl" },
+    ]) assert.deepEqual(parse({ ...command, ...fields }), INVALID);
+  }
+  const { transcriptPath, ...base } = identity;
+  const ephemeral = { ...base, prompt, anchorLeafId: null, writebackEligible: false };
+  const abort = { ...base, anchorLeafId: null, status: "aborted" };
+  const skip = { ...base, anchorLeafId: null, status: "skipped", skipReason: "ephemeral_session" };
+  for (const [parse, command] of [
+    [parseTurnStartCommand, ephemeral], [parseWritebackCommand, abort], [parseWritebackCommand, skip],
+    [parseSkillReminderCommand, { ...base, content: "Use the Skill.", triggers: ["cadence"] }],
+  ]) assert.deepEqual(parse(command), { ok: true, command });
+  assert.deepEqual(parseWritebackCommand({ ...skip, skipReason: "error" }), INVALID);
+  assert.deepEqual(parseWritebackCommand({ ...abort, skipReason: "ephemeral_session" }), INVALID);
 });

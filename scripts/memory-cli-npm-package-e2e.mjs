@@ -210,11 +210,12 @@ function isolatedEnv(endpoint) {
     WORKBUDDY_CONFIG_DIR: join(home, ".workbuddy"),
     TRAE_CN_HOME: join(home, ".trae-cn"),
     TRAE_HOME: join(home, ".trae-cn"),
+    PI_CODING_AGENT_DIR: join(home, ".pi", "agent"),
   };
-  for (const client of ["CODEX", "CLAUDE", "CODEBUDDY", "WORKBUDDY"]) {
+  for (const client of ["CODEX", "CLAUDE", "CODEBUDDY", "WORKBUDDY", "PI"]) {
     env[`MEMORAX_CODE_${client}_COMMAND`] = join(root, "bin", "unused-synthetic-client");
   }
-  for (const client of ["CODEX", "CLAUDE", "DSH", "OPENCODE", "CODEBUDDY", "WORKBUDDY", "TRAE"]) {
+  for (const client of ["CODEX", "CLAUDE", "DSH", "OPENCODE", "CODEBUDDY", "WORKBUDDY", "TRAE", "PI"]) {
     env[`MEMORAX_CODE_${client}_TRACE_ENABLED`] = "false";
   }
   for (const key of ["SystemRoot", "WINDIR"]) {

@@ -24,7 +24,7 @@ const TEST = /(?:^|\/)test\/|\.test\.[^/]+$/;
 // Client adapter and CI files; the first match wins and null marks a file every client runs. Shared files come first: the
 // canonical Skill ships from the Codex adapter and the Claude adapter links to it, every setup stages the client Hook runtime
 // from the src and runtime-hooks of those two adapters, and adapter-common, the Backend and the npm package serve every
-// client. The CodeBuddy adapter also serves WorkBuddy. Antigravity, DSH, Qoder and Trae have no native matrix in this workflow.
+// client. The CodeBuddy adapter also serves WorkBuddy. Antigravity, DSH, Pi, Qoder and Trae have no native matrix in this workflow.
 const RADAR_ONLY = /^(?:scripts\/ci\/shared\/compat-radar-[^/]+\.mjs|scripts\/ci\/codebuddy-workbuddy\/workbuddy-macos-static-check\.[^/]+|\.github\/workflows\/compat-radar\.yml)$/;
 const OWNERS = [
   [RADAR_ONLY, []],
@@ -39,14 +39,14 @@ const OWNERS = [
   [/^packages\/ts\/memorax-code-claude-adapter\//, ["claude"]],
   [/^packages\/ts\/memorax-code-codebuddy-adapter\//, ["codebuddy", "workbuddy"]],
   [/^packages\/ts\/memorax-code-cursor-adapter\//, ["cursor"]],
-  [/^packages\/ts\/memorax-code-(?:antigravity|dsh|qoder|trae)-adapter\//, []],
+  [/^packages\/ts\/memorax-code-(?:antigravity|dsh|pi|qoder|trae)-adapter\//, []],
   [/^scripts\/ci\/codex\//, ["codex"]],
   [/^scripts\/ci\/opencode\//, ["opencode"]],
   [/^scripts\/ci\/claude\//, ["claude"]],
   [/^scripts\/ci\/codebuddy-workbuddy\/workbuddy-/, ["workbuddy"]],
   [/^scripts\/ci\/codebuddy-workbuddy\//, ["codebuddy"]],
   [/^scripts\/(?:ci\/cursor|fixtures\/cursor-app)\//, ["cursor"]],
-  [/^scripts\/ci\/(?:antigravity|dsh|qoder)\//, []],
+  [/^scripts\/ci\/(?:antigravity|dsh|pi|qoder)\//, []],
 ];
 // Files that run nothing they name: documentation, GitHub settings and workflows, whose native steps are read separately,
 // and the Makefile, whose targets run only in Tests, Documentation and the package job that every pull request runs.
@@ -190,8 +190,8 @@ export function selectClients({ changed, files, read, workflow, reusableWorkflow
     if (TEST.test(file)) return false;
     if (/^scripts\/ci\/codex\/codex-setup-pty(?:-evidence)?\.mjs$/.test(file)) return true;
     if (file === "scripts/ci/codex/codex-lifecycle-assertions.mjs") return true;
-    if (/^scripts\/ci\/(cursor|qoder|antigravity)\/\1-npm-package-smoke\.mjs$/.test(file)) return true;
-    if (/^scripts\/ci\/(?:codex|claude|opencode|codebuddy-workbuddy|cursor|antigravity|dsh|qoder|trae)\//.test(file)) return false;
+    if (/^scripts\/ci\/(cursor|qoder|antigravity|pi)\/\1-npm-package-smoke\.mjs$/.test(file)) return true;
+    if (/^scripts\/ci\/(?:codex|claude|opencode|codebuddy-workbuddy|cursor|antigravity|dsh|pi|qoder|trae)\//.test(file)) return false;
     // Adapter deployment, Hook templates and packaged Skills are platform work,
     // even when the native client selection is narrow. Unknown files fail closed.
     return true;

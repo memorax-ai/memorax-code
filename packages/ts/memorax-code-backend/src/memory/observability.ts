@@ -12,6 +12,7 @@ export type MemoryObservabilitySource =
   | "cursor_hook_writeback"
   | "qoder_hook_writeback"
   | "antigravity_hook_writeback"
+  | "pi_hook_writeback"
   | "memory_cli"
   | "unknown";
 

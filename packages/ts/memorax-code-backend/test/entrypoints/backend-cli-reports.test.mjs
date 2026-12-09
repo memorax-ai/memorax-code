@@ -90,6 +90,7 @@ for (const { key, name } of [
   { key: "cursorAdapter", name: "Cursor" },
   { key: "qoderAdapter", name: "Qoder" },
   { key: "antigravityAdapter", name: "Antigravity" },
+  { key: "piAdapter", name: "Pi" },
 ]) {
   test(`${name}-only lifecycle guidance describes the changed integration`, (t) => {
     const started = captureReport(t, printLifecycleResult, {

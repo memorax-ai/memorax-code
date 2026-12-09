@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -40,6 +40,7 @@ test("single npm package layout accepts declared paths and rejects unknown trees
   assert.equal(isAllowedNpmPackPath("bin/memorax-code-opencode.mjs"), true);
   assert.equal(isAllowedNpmPackPath("bin/memorax-code-trae.mjs"), true);
   assert.equal(isAllowedNpmPackPath("bin/memorax-code-antigravity.mjs"), true);
+  assert.equal(isAllowedNpmPackPath("bin/memorax-code-pi.mjs"), true);
   assert.equal(isAllowedNpmPackPath("lib/automatic-update.mjs"), true);
   assert.equal(isAllowedNpmPackPath("lib/client-discovery.mjs"), true);
   assert.equal(isAllowedNpmPackPath("lib/update-diagnostics.mjs"), true);
@@ -102,6 +103,18 @@ test("Qoder adapter ships the canonical MemoraX skill and Hook runtime", () => {
   assert.equal(isAllowedNpmPackPath("lib/memorax-code-qoder-adapter/hooks/runtime-hook.mjs"), true);
 });
 
+test("Pi ships the extension, doctor and shared Skill without a root Pi manifest", async () => {
+  const manifest = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
+  assert.equal(Object.hasOwn(manifest, "pi"), false);
+  const wrapper = "bin/memorax-code-pi.mjs";
+  assert.equal(manifest.bin["memorax-code-pi"], wrapper);
+  const required = requiredNpmPackagePaths(manifest);
+  for (const file of [wrapper, ...["config.mjs", "cli.mjs", "extension.mjs"].map((name) =>
+    `lib/memorax-code-pi-adapter/src/${name}`), "lib/memorax-code-pi-adapter/skills/memorax-code/SKILL.md"]) {
+    assert.ok(required.includes(file), file);
+  }
+});
+
 test("Cursor and Antigravity native Repo Memory agents must be included in the npm package", () => {
   for (const path of [
     "lib/memorax-code-cursor-adapter/agents/memorax-repo-memory.md",
@@ -119,7 +132,7 @@ test("Cursor and Antigravity native Repo Memory agents must be included in the n
 });
 
 test("runtime package accepts the User Profile launcher and rejects Python artifacts", () => {
-  for (const adapter of ["codex", "claude", "dsh", "opencode", "codebuddy", "trae", "cursor", "qoder", "antigravity"]) {
+  for (const adapter of ["codex", "claude", "dsh", "opencode", "codebuddy", "trae", "cursor", "qoder", "antigravity", "pi"]) {
     const scripts = `lib/memorax-code-${adapter}-adapter/skills/memorax-code/scripts`;
     assert.equal(isAllowedNpmPackFilePath(`${scripts}/user-profile-memory.mjs`), true);
     for (const suffix of ["py", "pyc", "pyo"]) {

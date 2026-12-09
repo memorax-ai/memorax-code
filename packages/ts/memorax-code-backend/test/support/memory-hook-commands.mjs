@@ -1,6 +1,8 @@
 import { resolve } from "node:path";
 import { createHash } from "node:crypto";
 
+import { buildPiTurnId } from "../../../memorax-code-adapter-common/src/clients/pi-turn-id.mjs";
+
 export function contentTurnId(sessionId, boundary, prompt) {
   return `${sessionId}:${boundary}:${createHash("sha256").update(prompt.trim()).digest("hex")}`;
 }
@@ -19,6 +21,10 @@ export function memoryHookCommands() {
   const antigravity = {
     ...base("antigravity"), turnId: `0:${createHash("sha256").update(prompt.trim()).digest("hex")}`,
     cwd: resolve("antigravity-workspace"), transcriptPath: resolve("antigravity", "transcript.jsonl"),
+  };
+  const pi = {
+    ...base("pi"), turnId: buildPiTurnId(prompt), anchorLeafId: "anchor",
+    cwd: resolve("pi-workspace"), transcriptPath: resolve("pi", "session.jsonl"),
   };
   const workbuddy = { ...codebuddy, client: "workbuddy" };
   const trae = {
@@ -46,6 +52,7 @@ export function memoryHookCommands() {
       writeback: { ...base("dsh"), turn: 1, startSeq: 0, endSeq: 1, cwd, sessionHeader: {}, events: [] },
     },
     { start: { ...antigravity, prompt }, writeback: { ...antigravity, status: "completed" } },
+    { start: { ...pi, prompt, writebackEligible: true }, writeback: { ...pi, status: "completed", leafEntryId: "leaf", assistantEntryId: "answer" } },
     { start: { ...codebuddy, prompt }, writeback: codebuddy },
     { start: { ...workbuddy, prompt }, writeback: workbuddy },
     { start: trae, writeback: { ...trae, lastAssistantMessage: `  ${lastAssistantMessage}  ` } },

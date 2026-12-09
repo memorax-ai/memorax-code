@@ -10,7 +10,7 @@ import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
-const otherClients = ["codex", "claude", "dsh", "codebuddy", "workbuddy", "trae", "cursor", "qoder", "antigravity"];
+const otherClients = ["codex", "claude", "dsh", "codebuddy", "workbuddy", "trae", "cursor", "qoder", "antigravity", "pi"];
 const signalCleanups = new Set();
 const signalHandlers = new Map(["SIGINT", "SIGTERM"].map((signal) => [signal, () => handleSignal(signal)]));
 const safeErrorNames = new Set(["Error", "TypeError", "RangeError", "SyntaxError", "AbortError", "TimeoutError", "AggregateError"]);
@@ -582,6 +582,7 @@ function isolatedEnv({ root, home, stateHome, openCodeConfigDir, openCodeCommand
     WORKBUDDY_CONFIG_DIR: join(home, ".workbuddy"), TRAE_HOME: join(home, ".trae-cn"), TRAE_CN_HOME: join(home, ".trae-cn"),
     CURSOR_HOME: join(home, ".cursor"), QODER_CONFIG_DIR: join(home, ".qoder"),
     ANTIGRAVITY_CONFIG_DIR: join(home, ".gemini", "config"), GEMINI_CLI_HOME: home,
+    PI_CODING_AGENT_DIR: join(home, ".pi", "agent"),
   };
   if (process.platform === "win32") Object.assign(env, { SystemRoot: windowsRoot, WINDIR: windowsRoot,
     ComSpec: join(windowsRoot, "System32", "cmd.exe"), PATHEXT: ".COM;.EXE;.BAT;.CMD", USERNAME: "native-fixture" });

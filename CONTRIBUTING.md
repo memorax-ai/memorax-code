@@ -59,7 +59,8 @@ synthetic command fixtures. Account for primary overrides and aliases
 `CODEBUDDY_HOME`/`CODEBUDDY_CONFIG_DIR`,
 `WORKBUDDY_HOME`/`WORKBUDDY_CONFIG_DIR`, `TRAE_CN_HOME`/`TRAE_HOME`,
 `CURSOR_HOME`, `QODER_CONFIG_DIR`/`QODER_CLI_HOME`/`QODER_CONFIG_DIR_NAME`,
-`ANTIGRAVITY_CONFIG_DIR`/`GEMINI_CLI_HOME`; see
+`ANTIGRAVITY_CONFIG_DIR`/`GEMINI_CLI_HOME`, and `PI_CODING_AGENT_DIR` (also isolate
+`MEMORAX_CODE_PI_COMMAND` or keep the native `pi` off `PATH`); see
 [isolated-process-support.mjs](scripts/ci/shared/isolated-process-support.mjs)).
 
 **Isolation boundaries**:
@@ -421,6 +422,7 @@ when run independently.
 | Cursor | `npm test --prefix packages/ts/memorax-code-cursor-adapter` |
 | Qoder | `npm test --prefix packages/ts/memorax-code-qoder-adapter` |
 | Antigravity | `npm test --prefix packages/ts/memorax-code-antigravity-adapter` |
+| Pi | `make test-pi-adapter`; installed-package coverage in [pi-npm-package-smoke.mjs](scripts/ci/pi/pi-npm-package-smoke.mjs) exercises extension discovery and cleanup without running Pi |
 | Repo Memory | Backend + Shared Skill + `make test-adapter-common`; add affected adapter profiles when scheduling or launchers change |
 | Adapter-common/shared Hook | `make test-adapter-common`, affected Backend tests, and all adapter suites (+ Shared Skill and Install/artifacts when applicable) |
 | Lifecycle report interpretation | Backend (+ Install/artifacts for CLI/lifecycle changes) |

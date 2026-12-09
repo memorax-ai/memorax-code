@@ -110,7 +110,7 @@ function assertConfiguredValuesPreserved(expected, actual, path = "config") {
   }
 }
 
-const clientIds = ["codex", "claude", "dsh", "opencode", "codebuddy", "workbuddy", "trae", "cursor", "qoder", "antigravity"];
+const clientIds = ["codex", "claude", "dsh", "opencode", "codebuddy", "workbuddy", "trae", "cursor", "qoder", "antigravity", "pi"];
 const laterClientFixtures = [
   { client: "opencode", available: { opencodeCliAvailable: true }, detected: /OpenCode CLI: found in PATH/ },
   { client: "codebuddy", available: { codebuddyAvailable: true }, detected: /CodeBuddy CLI: codebuddy 9\.9\.9-test/ },
@@ -119,6 +119,7 @@ const laterClientFixtures = [
   { client: "cursor", available: { cursorAvailable: true }, detected: /Cursor application: detected/ },
   { client: "qoder", available: { qoderAvailable: true }, detected: /Qoder application: detected/ },
   { client: "antigravity", available: { antigravityAvailable: true }, detected: /Antigravity application: detected/ },
+  { client: "pi", available: { piAvailable: true }, detected: /Pi application: detected/ },
 ];
 
 function legacyClientConfig(omitted, selected = "codex") {
@@ -192,7 +193,7 @@ async function startMockMemorax({ status = 200, body = { success: true, data: { 
   };
 }
 
-async function runSetup({ existingCache = false, explicitCache = false, codexRegistered, hookRuntimeFailure, failStartOnce = false, adapterStartFailure = false, connectionAuthorityFailure = false, runtimeAuthorityFailureCode, officialMode = false, codexConfig, memoraxCodeConfig, memoraxCodeConfigMode, activeManagedClients, emptyClaudeSettings = false, claudeAvailable = true, claudeVersionFails = false, claudeSettingsText, codexAvailable = true, codexAppOnly = false, vscodeOnly = false, dshProfiles = [], opencodeAvailable = false, opencodeXdgAvailable = false, opencodeCliAvailable = false, codebuddyAvailable = false, codebuddyNativeConfig = false, workbuddyAvailable = false, legacyWorkBuddyInstallation = false, failingBuddyVersion, missingBuddyStatus, traeAvailable = false, cursorAvailable = false, qoderAvailable = false, antigravityAvailable = false, skipCodexPluginInstall = false, skipClaudeAdapterInstall = false, skipOpenCodeAdapterInstall = false, skipCodeBuddyAdapterInstall = false, skipWorkBuddyAdapterInstall = false, skipTraeAdapterInstall = false, skipCursorAdapterInstall = false, skipQoderAdapterInstall = false, skipAntigravityAdapterInstall = false, unavailableStatus = false, prefixedStatus = false, statusFixture, input = "", nativeSetupArgs = [], interactive = true, npmCommand = "install", updateMode = false, setupMode = "automatic", memoraxVerify, memoraxEnv = {}, memoryStatusFixture, tamperApiKeyAfterStart = false, trialProvisionFailure = false, hookSnapshot = [], hookUpdatePlan = [], hookFullReview = false, hookFullReviewMissing = false, hookSnapshotFails = false, hookCheckFails = false, hookTrustFails = false, detectedUserId = "memory-user", detectedLanguage = "zh", ttyOverride, clientSelectionMigrated = true, earlierSetupCompleted = false, configDuringStart } = {}) {
+async function runSetup({ existingCache = false, explicitCache = false, codexRegistered, hookRuntimeFailure, failStartOnce = false, adapterStartFailure = false, connectionAuthorityFailure = false, runtimeAuthorityFailureCode, officialMode = false, codexConfig, memoraxCodeConfig, memoraxCodeConfigMode, activeManagedClients, emptyClaudeSettings = false, claudeAvailable = true, claudeVersionFails = false, claudeSettingsText, codexAvailable = true, codexAppOnly = false, vscodeOnly = false, dshProfiles = [], opencodeAvailable = false, opencodeXdgAvailable = false, opencodeCliAvailable = false, codebuddyAvailable = false, codebuddyNativeConfig = false, workbuddyAvailable = false, legacyWorkBuddyInstallation = false, failingBuddyVersion, missingBuddyStatus, traeAvailable = false, cursorAvailable = false, qoderAvailable = false, antigravityAvailable = false, piAvailable = false, skipCodexPluginInstall = false, skipClaudeAdapterInstall = false, skipOpenCodeAdapterInstall = false, skipCodeBuddyAdapterInstall = false, skipWorkBuddyAdapterInstall = false, skipTraeAdapterInstall = false, skipCursorAdapterInstall = false, skipQoderAdapterInstall = false, skipAntigravityAdapterInstall = false, skipPiAdapterInstall = false, unavailableStatus = false, prefixedStatus = false, statusFixture, input = "", nativeSetupArgs = [], interactive = true, npmCommand = "install", updateMode = false, setupMode = "automatic", memoraxVerify, memoraxEnv = {}, memoryStatusFixture, tamperApiKeyAfterStart = false, trialProvisionFailure = false, hookSnapshot = [], hookUpdatePlan = [], hookFullReview = false, hookFullReviewMissing = false, hookSnapshotFails = false, hookCheckFails = false, hookTrustFails = false, detectedUserId = "memory-user", detectedLanguage = "zh", ttyOverride, clientSelectionMigrated = true, earlierSetupCompleted = false, configDuringStart } = {}) {
   const root = await mkdtemp(join(tmpdir(), "memorax-code-setup-"));
   const binDir = join(root, "bin");
   const codexHome = join(root, "codex-home");
@@ -208,6 +209,7 @@ async function runSetup({ existingCache = false, explicitCache = false, codexReg
   const cursorHome = join(home, ".cursor");
   const qoderHome = join(home, ".qoder");
   const antigravityHome = join(home, ".gemini", "config");
+  const piHome = join(home, ".pi", "agent");
   const fakeBin = join(root, "fake-bin");
   const libDir = join(root, "lib");
   const nodeModulesDir = join(root, "node_modules");
@@ -264,6 +266,10 @@ async function runSetup({ existingCache = false, explicitCache = false, codexReg
     "}",
     "",
   ].join("\n"));
+  const piAdapterDir = join(libDir, "memorax-code-pi-adapter", "src");
+  await mkdir(piAdapterDir, { recursive: true });
+  await copyFile(new URL("../../../ts/memorax-code-pi-adapter/src/adapter-paths.mjs", import.meta.url), join(piAdapterDir, "adapter-paths.mjs"));
+  await copyFile(new URL("../lib/client-discovery.mjs", import.meta.url), join(libDir, "client-discovery.mjs"));
   const antigravityAdapterDir = join(libDir, "memorax-code-antigravity-adapter", "src");
   await mkdir(antigravityAdapterDir, { recursive: true });
   await writeFile(join(antigravityAdapterDir, "adapter-paths.mjs"), [
@@ -489,7 +495,7 @@ async function runSetup({ existingCache = false, explicitCache = false, codexReg
     "}",
     "if (process.argv[2] === 'stop') console.error('fake memorax-code stop output');",
     "if (process.argv[2] === 'status') {",
-    "  const ids = ['codex', 'claude', 'dsh', 'opencode', 'codebuddy', 'workbuddy', 'trae', 'cursor', 'qoder', 'antigravity'];",
+    "  const ids = ['codex', 'claude', 'dsh', 'opencode', 'codebuddy', 'workbuddy', 'trae', 'cursor', 'qoder', 'antigravity', 'pi'];",
     "  const selection = process.argv[process.argv.indexOf('--clients') + 1];",
     "  const selected = ids.filter((id) => selection === 'all' || selection.split(',').includes(id));",
     "  const humanStatus = process.env.MEMORAX_CODE_TEST_PREFIXED_STATUS === '1'",
@@ -639,6 +645,7 @@ async function runSetup({ existingCache = false, explicitCache = false, codexReg
   if (cursorAvailable) await mkdir(cursorHome, { recursive: true });
   if (qoderAvailable) await mkdir(qoderHome, { recursive: true });
   if (antigravityAvailable) await mkdir(antigravityHome, { recursive: true });
+  if (piAvailable) await mkdir(piHome, { recursive: true });
   const cacheMarketplace = existingCache ? "personal" : explicitCache ? "memorax-code" : undefined;
   if (cacheMarketplace) {
     const cacheDir = join(codexHome, "plugins", "cache", cacheMarketplace, "memorax-code-codex-adapter", "0.1.0");
@@ -753,6 +760,8 @@ async function runSetup({ existingCache = false, explicitCache = false, codexReg
     CURSOR_HOME: cursorHome,
     QODER_CONFIG_DIR: qoderHome,
     ANTIGRAVITY_CONFIG_DIR: antigravityHome,
+    PI_CODING_AGENT_DIR: piHome,
+    MEMORAX_CODE_PI_COMMAND: join(fakeBin, "unavailable-pi"),
     GEMINI_CLI_HOME: home,
     TRAE_HOME: "",
     MEMORAX_CODE_HOME: memoraxCodeHome,
@@ -773,6 +782,7 @@ async function runSetup({ existingCache = false, explicitCache = false, codexReg
     MEMORAX_CODE_SKIP_TRAE_ADAPTER_INSTALL: skipTraeAdapterInstall ? "1" : "0",
     MEMORAX_CODE_SKIP_CURSOR_ADAPTER_INSTALL: skipCursorAdapterInstall ? "1" : "0",
     MEMORAX_CODE_SKIP_QODER_ADAPTER_INSTALL: skipQoderAdapterInstall ? "1" : "0",
+    MEMORAX_CODE_SKIP_PI_ADAPTER_INSTALL: skipPiAdapterInstall ? "1" : "0",
     MEMORAX_CODE_SKIP_ANTIGRAVITY_ADAPTER_INSTALL: skipAntigravityAdapterInstall ? "1" : "0",
     MEMORAX_CODE_TEST_TRAE_AVAILABLE: traeAvailable ? "1" : "0",
     MEMORAX_CODE_TEST_CURSOR_AVAILABLE: cursorAvailable ? "1" : "0",
@@ -1502,6 +1512,7 @@ test("setup seeds the default MemoraX Code config around trial memory preference
       "trace.cursor",
       "trace.dsh",
       "trace.opencode",
+      "trace.pi",
       "trace.qoder",
       "trace.trae",
       "trace.workbuddy",
@@ -2282,7 +2293,7 @@ test("a first setup that finds no client stays recognizable for later activation
 test("the first setup after an upgrade clears false only for clients that are not installed", async (t) => {
   const existingConfig = [
     "[clients]", "codex = true", "claude = false", "opencode = false",
-    "codebuddy = false", "workbuddy = true", "trae = false", "antigravity = false", "",
+    "codebuddy = false", "workbuddy = true", "trae = false", "antigravity = false", "pi = false", "",
   ].join("\n");
   for (const automatic of [false, true]) await t.test(automatic ? "automatic update" : "ordinary setup", async () => {
     const run = await runSetup({
@@ -2300,7 +2311,7 @@ test("the first setup after an upgrade clears false only for clients that are no
       assert.equal(run.result.code, 0, run.result.stderr);
       const config = parse(await readFile(join(run.memoraxCodeHome, "config.toml"), "utf8"));
       // Claude is installed and CodeBuddy was found but cannot run: both keep their opt-out.
-      assert.deepEqual(config.clients, { codex: true, claude: false, codebuddy: false, workbuddy: true, antigravity: false });
+      assert.deepEqual(config.clients, { codex: true, claude: false, codebuddy: false, workbuddy: true, antigravity: false, pi: false });
       assert.deepEqual(JSON.parse(await readFile(clientSelectionMigrationPath(run.memoraxCodeHome), "utf8")), { version: 1 });
       const disclosure = /Supported coding agents installed later are enabled automatically/;
       if (automatic) assert.doesNotMatch(run.result.stderr, disclosure);
@@ -2667,8 +2678,8 @@ test("Cursor-only setup succeeds without Claude and preserves later explicit exc
   }
 });
 
-test("Qoder and Antigravity can each be the only installed client and retain explicit exclusion", async (t) => {
-  for (const [client, name] of [["qoder", "Qoder"], ["antigravity", "Antigravity"]]) await t.test(client, async () => {
+test("Qoder, Antigravity and Pi can each be the only installed client and retain explicit exclusion", async (t) => {
+  for (const [client, name] of [["qoder", "Qoder"], ["antigravity", "Antigravity"], ["pi", "Pi"]]) await t.test(client, async () => {
     for (const scenario of ["fresh", "update", "excluded"]) {
       const excluded = scenario === "excluded";
       const run = await runSetup({
@@ -2691,7 +2702,7 @@ test("Qoder and Antigravity can each be the only installed client and retain exp
           if (scenario === "fresh") assert.ok(config.includes(`[trace.${client}]`));
           assert.ok(run.result.stderr.includes(`memorax-code-${client} status`));
           if (scenario === "update") {
-            assert.ok(run.result.stderr.includes(`Restart ${name} and open a new task`));
+            assert.ok(run.result.stderr.includes(client === "pi" ? "Reload Pi with /reload" : `Restart ${name} and open a new task`));
             assert.doesNotMatch(run.result.stderr, /existing sessions with the stable shell|client adapters were skipped/);
           }
           await assertSetupComplete(run);

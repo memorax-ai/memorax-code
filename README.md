@@ -41,7 +41,7 @@ starts without the architecture, failed attempts, repository rules, or working
 preferences established before it.
 
 MemoraX Code gives Codex, Claude Code, CodeBuddy CLI, WorkBuddy, DeepSeek Harness,
-OpenCode, Trae, Cursor, Qoder, and Antigravity a shared memory layer for that context.
+OpenCode, Trae, Cursor, Qoder, Antigravity, and Pi a shared memory layer for that context.
 It can recall prior engineering knowledge, capture reusable lessons from
 completed work, maintain repository knowledge, and carry your procedures and
 preferences into future sessions.
@@ -53,7 +53,8 @@ and validation sooner.
 ## Quick Start
 
 Prepare Node.js 20+ (Node.js 24 LTS recommended) and at least one of Codex,
-Claude Code, CodeBuddy CLI, WorkBuddy, DeepSeek Harness, OpenCode, Trae, Cursor, Qoder, or Antigravity.
+Claude Code, CodeBuddy CLI, WorkBuddy, DeepSeek Harness, OpenCode, Trae, Cursor, Qoder, Antigravity, or Pi.
+For Pi, use `@earendil-works/pi-coding-agent` 1.8.0 with Node.js 22.19.0 or newer.
 
 For DeepSeek Harness (DSH), current releases require Node.js
 `^22.19.0 || >=24.0.0`. Install or initialize DSH first, create at least one
@@ -165,6 +166,7 @@ to exclude one.
 | Cursor | Restart or refresh Cursor, then open a new conversation to load its native user Hooks, shared Skill, and managed background subagent. |
 | Qoder | Restart Qoder and start a new task to load the managed user Hooks, shared Skill, and background subagent. |
 | Antigravity | Restart the app, IDE, or `agy` and open a new conversation. After the first prompt, run `memorax-code-antigravity status --json` to check Hook activation. |
+| Pi | Start Pi or run `/reload`, then use `/skill:memorax-code`. Run `memorax-code-pi doctor --json` to check the extension, Skill, and Backend. |
 
 Antigravity shares one customization root across its clients (`~/.gemini/config/`
 by default). Setup installs a native `memorax-code` plugin bundle under
@@ -235,7 +237,7 @@ to bootstrap setup or repair a stale terminal environment.
 ### Try Cross-Session Memory
 
 Clone the example repository from the product website, then open Codex, Claude
-Code, CodeBuddy CLI, WorkBuddy, DeepSeek Harness, OpenCode, Trae, Cursor, Qoder, or Antigravity in the project directory:
+Code, CodeBuddy CLI, WorkBuddy, DeepSeek Harness, OpenCode, Trae, Cursor, Qoder, Antigravity, or Pi in the project directory:
 
 ```bash
 git clone https://github.com/SWE-agent/test-repo.git
@@ -243,7 +245,7 @@ cd test-repo
 ```
 
 Invoke the Skill as `$memorax-code` in Codex or `/memorax-code` in Claude Code
-or DeepSeek Harness. In OpenCode, CodeBuddy CLI, WorkBuddy, Trae, Cursor, Qoder, or Antigravity, ask the agent
+or DeepSeek Harness, or as `/skill:memorax-code` in Pi. In OpenCode, CodeBuddy CLI, WorkBuddy, Trae, Cursor, Qoder, or Antigravity, ask the agent
 to use the `memorax-code` skill by name. The prompts below use its product name
 and work in all supported clients.
 
@@ -308,10 +310,10 @@ unclear.
 | **Background memory writeback** | Extracts reusable knowledge from completed turns and writes it to Coding Memory in the background. |
 | **Preference continuity** | Records User Profile preferences and injects them into future tasks on a configured cadence. |
 | **Procedure reuse** | Records reusable task procedures and reminds future agents to apply them. |
-| **Visible memory impact** | In Codex, Claude Code, CodeBuddy CLI, WorkBuddy, DeepSeek Harness, OpenCode, Trae, Cursor, Qoder, and Antigravity, opens the final answer with a brief natural-language note when an explicit Coding Memory Search or a Repo, Procedure, or Profile Memory available to the current turn materially guided the task. |
-| **Background Repo Memory maintenance** | Maintains one shared baseline from the locally known default branch. Any worktree can trigger a build or policy-driven update; all branches reuse the map and verify current source without per-worktree builds. Existing local bundles are preserved. Trae remains Skill-only; Cursor, Qoder, and Antigravity use their native subagents. |
+| **Visible memory impact** | In Codex, Claude Code, CodeBuddy CLI, WorkBuddy, DeepSeek Harness, OpenCode, Trae, Cursor, Qoder, Antigravity, and Pi, opens the final answer with a brief natural-language note when an explicit Coding Memory Search or a Repo, Procedure, or Profile Memory available to the current turn materially guided the task. |
+| **Background Repo Memory maintenance** | Maintains one shared baseline from the locally known default branch. Any worktree can trigger a build or policy-driven update; all branches reuse the map and verify current source without per-worktree builds. Existing local bundles are preserved. Trae and Pi use the Skill without a background worker; Cursor, Qoder, and Antigravity use their native subagents. |
 | **Active memory control** | Lets you search and add memory through the bundled MemoraX Code skill or the CLI. |
-| **Client integration** | Integrates with Codex, Claude Code, CodeBuddy CLI, WorkBuddy, DeepSeek Harness, OpenCode, Trae, Cursor, Qoder, and Antigravity for Skill-driven Search, local reminders, and automatic writeback. Automatic Hook quota reminders are currently available in Codex, Claude Code, CodeBuddy CLI, WorkBuddy, OpenCode, Trae, Qoder, and Antigravity. |
+| **Client integration** | Integrates with Codex, Claude Code, CodeBuddy CLI, WorkBuddy, DeepSeek Harness, OpenCode, Trae, Cursor, Qoder, Antigravity, and Pi for Skill-driven Search, local reminders, and automatic writeback. Automatic Hook quota reminders are currently available in Codex, Claude Code, CodeBuddy CLI, WorkBuddy, OpenCode, Trae, Qoder, Antigravity, and Pi (interactive UI). |
 | **Local observability** | Uses content-controlled local trace and reconciliation records to inspect activity counts, retrieval, and writeback status. |
 
 ## Your Memory, Your Control

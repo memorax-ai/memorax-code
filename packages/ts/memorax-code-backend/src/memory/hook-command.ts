@@ -9,6 +9,8 @@ import {
   parseAntigravityTurnId,
 } from "../../../memorax-code-adapter-common/src/clients/antigravity-turn-id.mjs";
 
+import { parsePiTurnId } from "../../../memorax-code-adapter-common/src/clients/pi-turn-id.mjs";
+
 export const MEMORY_HOOK_COMMAND_VERSION = 1 as const;
 export const INVALID_MEMORY_HOOK_COMMAND = "invalid memory Hook command";
 
@@ -21,6 +23,7 @@ const BASE_COMMAND_KEYS = [
   "cwd",
   "workspaceKind",
 ] as const;
+const PI_COMMAND_KEYS = ["version", "client", "sessionId", "cwd", "turnId", "transcriptPath"] as const;
 const TURN_START_KEYS: Readonly<Record<MemoryHookClient, ReadonlySet<string>>> = {
   codex: new Set([...BASE_COMMAND_KEYS, "turnId", "prompt", "transcriptPath"]),
   "claude-code": new Set([...BASE_COMMAND_KEYS, "promptId", "prompt", "transcriptPath"]),
@@ -32,6 +35,7 @@ const TURN_START_KEYS: Readonly<Record<MemoryHookClient, ReadonlySet<string>>> =
   cursor: new Set([...BASE_COMMAND_KEYS, "turnId", "prompt", "transcriptPath", "databasePath"]),
   qoder: new Set([...BASE_COMMAND_KEYS, "turnId", "prompt", "transcriptPath"]),
   antigravity: new Set([...BASE_COMMAND_KEYS, "turnId", "prompt", "transcriptPath"]),
+  pi: new Set([...PI_COMMAND_KEYS, "prompt", "anchorLeafId", "writebackEligible"]),
 };
 const WRITEBACK_KEYS: Readonly<Record<MemoryHookClient, ReadonlySet<string>>> = {
   codex: new Set([...BASE_COMMAND_KEYS, "turnId", "lastAssistantMessage", "transcriptPath"]),
@@ -64,6 +68,7 @@ const WRITEBACK_KEYS: Readonly<Record<MemoryHookClient, ReadonlySet<string>>> = 
   cursor: new Set([...BASE_COMMAND_KEYS, "turnId", "transcriptPath", "databasePath", "phase", "responseDigest", "status"]),
   qoder: new Set([...BASE_COMMAND_KEYS, "turnId", "transcriptPath", "status"]),
   antigravity: new Set([...BASE_COMMAND_KEYS, "turnId", "transcriptPath", "status"]),
+  pi: new Set([...PI_COMMAND_KEYS, "status", "anchorLeafId", "leafEntryId", "assistantEntryId", "skipReason"]),
 };
 const SKILL_REMINDER_KEYS: Readonly<Record<MemoryHookClient, ReadonlySet<string>>> = {
   codex: new Set([...BASE_COMMAND_KEYS, "turnId", "transcriptPath", "content", "triggers"]),
@@ -76,6 +81,7 @@ const SKILL_REMINDER_KEYS: Readonly<Record<MemoryHookClient, ReadonlySet<string>
   cursor: new Set([...BASE_COMMAND_KEYS, "turnId", "content", "triggers"]),
   qoder: new Set([...BASE_COMMAND_KEYS, "turnId", "transcriptPath", "content", "triggers"]),
   antigravity: new Set([...BASE_COMMAND_KEYS, "turnId", "transcriptPath", "content", "triggers"]),
+  pi: new Set([...PI_COMMAND_KEYS, "content", "triggers"]),
 };
 const PRE_COMPACT_KEYS = {
   cursor: new Set([...BASE_COMMAND_KEYS, "turnId", "databasePath", "transcriptPath"]),
@@ -158,6 +164,31 @@ export type AntigravityTurnStartCommand = MemoryHookCommandBase<"antigravity"> &
   transcriptPath: string;
 }>;
 
+type PiHookIdentity = MemoryHookCommandBase<"pi"> & Readonly<{
+  turnId: string;
+  cwd: string;
+  transcriptPath?: string;
+}>;
+
+export type PiTurnStartCommand = PiHookIdentity & Readonly<{
+  prompt: string;
+  anchorLeafId: string | null;
+  writebackEligible: boolean;
+}>;
+
+const PI_SKIP_REASONS = [
+  "ephemeral_session", "non_human_or_skill_input", "branch_switched", "session_file_mismatch", "assistant_entry_missing",
+] as const;
+type PiSkipReason = typeof PI_SKIP_REASONS[number];
+
+export type PiWritebackCommand = PiHookIdentity & Readonly<{ anchorLeafId: string | null }> & (
+  | Readonly<{ status: "completed"; transcriptPath: string; leafEntryId: string; assistantEntryId: string }>
+  | Readonly<{ status: "aborted"; leafEntryId?: string; assistantEntryId?: string }>
+  | Readonly<{ status: "skipped"; skipReason: PiSkipReason }>
+);
+
+export type PiSkillReminderCommand = PiHookIdentity & Readonly<{ content: string; triggers: SkillReminderTrigger[] }>;
+
 export type TurnStartCommand =
   | CodexTurnStartCommand
   | ClaudeTurnStartCommand
@@ -168,7 +199,8 @@ export type TurnStartCommand =
   | TraeTurnStartCommand
   | CursorTurnStartCommand
   | QoderTurnStartCommand
-  | AntigravityTurnStartCommand;
+  | AntigravityTurnStartCommand
+  | PiTurnStartCommand;
 
 export type MemoryHookTurnStartResult = Readonly<{
   ok: true;
@@ -237,7 +269,8 @@ export type WritebackCommand =
   | TraeWritebackCommand
   | CursorWritebackCommand
   | QoderWritebackCommand
-  | AntigravityWritebackCommand;
+  | AntigravityWritebackCommand
+  | PiWritebackCommand;
 
 export type QoderWritebackCommand = MemoryHookCommandBase<"qoder"> & Readonly<{
   turnId: string;
@@ -313,7 +346,8 @@ export type SkillReminderCommand =
   | TraeSkillReminderCommand
   | CursorSkillReminderCommand
   | QoderSkillReminderCommand
-  | AntigravitySkillReminderCommand;
+  | AntigravitySkillReminderCommand
+  | PiSkillReminderCommand;
 
 export type QoderSkillReminderCommand = MemoryHookCommandBase<"qoder"> & Readonly<{
   turnId: string;
@@ -362,6 +396,15 @@ export function parseTurnStartCommand(
   if (!isRecord(value)) return invalidCommand();
   const base = parseCommandBase(value, TURN_START_KEYS);
   if (!base) return invalidCommand();
+  if (base.client === "pi") {
+    const prompt = requiredContentField(value, "prompt");
+    if (!prompt || prompt.includes("\0")) return invalidCommand();
+    const identity = piCommandIdentity(value, base, prompt);
+    const { writebackEligible, anchorLeafId } = value;
+    if (!identity || (anchorLeafId !== null && !piIdentifier(anchorLeafId))
+      || typeof writebackEligible !== "boolean" || (writebackEligible && !identity.transcriptPath)) return invalidCommand();
+    return { ok: true, command: { ...identity, anchorLeafId, prompt, writebackEligible } };
+  }
   if (base.client === "antigravity") {
     const prompt = requiredContentField(value, "prompt");
     if (!prompt) return invalidCommand();
@@ -465,6 +508,27 @@ export function parseWritebackCommand(
   if (!isRecord(value)) return invalidCommand();
   const base = parseCommandBase(value, WRITEBACK_KEYS);
   if (!base) return invalidCommand();
+  if (base.client === "pi") {
+    const identity = piCommandIdentity(value, base);
+    const { anchorLeafId, leafEntryId, assistantEntryId, status, skipReason } = value;
+    if (!identity || (anchorLeafId !== null && !piIdentifier(anchorLeafId))) return invalidCommand();
+    if (status === "skipped") {
+      if (!PI_SKIP_REASONS.some(reason => reason === skipReason)
+        || Object.hasOwn(value, "leafEntryId") || Object.hasOwn(value, "assistantEntryId")) return invalidCommand();
+      return { ok: true, command: { ...identity, anchorLeafId, status, skipReason: skipReason as PiSkipReason } };
+    }
+    if (Object.hasOwn(value, "skipReason")) return invalidCommand();
+    if (status === "aborted") {
+      if ((Object.hasOwn(value, "leafEntryId") && !piIdentifier(leafEntryId))
+        || (Object.hasOwn(value, "assistantEntryId") && !piIdentifier(assistantEntryId))) return invalidCommand();
+      return { ok: true, command: { ...identity, anchorLeafId, status,
+        ...(typeof leafEntryId === "string" ? { leafEntryId } : {}),
+        ...(typeof assistantEntryId === "string" ? { assistantEntryId } : {}) } };
+    }
+    if (status !== "completed" || !identity.transcriptPath || !piIdentifier(leafEntryId)
+      || !piIdentifier(assistantEntryId)) return invalidCommand();
+    return { ok: true, command: { ...identity, transcriptPath: identity.transcriptPath, anchorLeafId, leafEntryId, assistantEntryId, status } };
+  }
   if (base.client === "antigravity") {
     const identity = antigravityCommandIdentity(value, base);
     if (!identity || (value.status !== "completed" && value.status !== "aborted")) return invalidCommand();
@@ -601,6 +665,11 @@ export function parseSkillReminderCommand(
   const content = requiredContentField(value, "content");
   const triggers = skillReminderTriggers(value.triggers);
   if (!content || !triggers) return invalidCommand();
+  if (base.client === "pi") {
+    const identity = piCommandIdentity(value, base);
+    if (!identity || content.includes("\0")) return invalidCommand();
+    return { ok: true, command: { ...identity, content, triggers } };
+  }
   if (base.client === "antigravity") {
     const identity = antigravityCommandIdentity(value, base);
     if (!identity) return invalidCommand();
@@ -701,7 +770,7 @@ function parseCommandBase(
   const sessionId = requiredStringField(value, "sessionId");
   if (!sessionId) return undefined;
   // Filesystem paths retain meaningful whitespace supplied by native Hooks.
-  const cwd = client === "cursor" || client === "qoder" || client === "antigravity"
+  const cwd = client === "cursor" || client === "qoder" || client === "antigravity" || client === "pi"
     ? optionalContentField(value, "cwd") : optionalStringField(value, "cwd");
   const workspaceKind = optionalStringField(value, "workspaceKind");
   if (!cwd.ok || !workspaceKind.ok) return undefined;
@@ -712,6 +781,31 @@ function parseCommandBase(
     ...(cwd.value ? { cwd: cwd.value } : {}),
     ...(workspaceKind.value ? { workspaceKind: workspaceKind.value } : {}),
   };
+}
+
+function piSessionId(value: unknown): value is string {
+  // Matches upstream Pi SessionManager assertValidSessionId (alphanumeric ends, no path separators or colons).
+  return typeof value === "string" && value.length <= 256
+    && /^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$/.test(value);
+}
+
+function piIdentifier(value: unknown): value is string {
+  return typeof value === "string" && /^[A-Za-z0-9._:-]{1,256}$/.test(value) && value !== "." && !value.includes("..");
+}
+
+function validPiPath(path: string): boolean {
+  return isAbsolute(path) && !path.includes("\0") && !path.split(/[\\/]/).includes("..");
+}
+
+function piCommandIdentity(
+  value: Record<string, unknown>, base: MemoryHookCommandBase<MemoryHookClient>, prompt?: string,
+): PiHookIdentity | undefined {
+  const turnId = requiredContentField(value, "turnId");
+  const transcript = optionalContentField(value, "transcriptPath");
+  if (!turnId || !parsePiTurnId(turnId, prompt) || !piSessionId(value.sessionId)
+    || !base.cwd || !validPiPath(base.cwd) || !transcript.ok
+    || (transcript.value && (!validPiPath(transcript.value) || !transcript.value.endsWith(".jsonl")))) return undefined;
+  return { ...base, client: "pi", cwd: base.cwd, turnId, ...(transcript.value ? { transcriptPath: transcript.value } : {}) };
 }
 
 function antigravityCommandIdentity(

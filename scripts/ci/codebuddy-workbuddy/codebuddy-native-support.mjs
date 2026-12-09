@@ -10,7 +10,7 @@ import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
-const clients = ["codex", "claude", "dsh", "opencode", "codebuddy", "workbuddy", "trae", "cursor", "qoder", "antigravity"];
+const clients = ["codex", "claude", "dsh", "opencode", "codebuddy", "workbuddy", "trae", "cursor", "qoder", "antigravity", "pi"];
 export const fixtureKey = `sk_${"E".repeat(43)}`;
 export const fixtureUser = "native-fixture-user";
 export const fixtureModel = "memorax-codebuddy-fixture";
@@ -483,6 +483,7 @@ function isolatedEnv({ root, home, stateHome, codebuddyHome, codebuddyCommand, c
     WORKBUDDY_HOME: join(home, ".workbuddy"),
     TRAE_HOME: join(home, ".trae-cn"), TRAE_CN_HOME: join(home, ".trae-cn"), CURSOR_HOME: join(home, ".cursor"), QODER_CONFIG_DIR: join(home, ".qoder"),
     ANTIGRAVITY_CONFIG_DIR: join(home, ".gemini", "config"), GEMINI_CLI_HOME: home,
+    PI_CODING_AGENT_DIR: join(home, ".pi", "agent"),
   };
   if (client === "workbuddy") {
     env.WORKBUDDY_CONFIG_DIR = codebuddyHome;

@@ -13,6 +13,7 @@ import { stopBackendService } from "../../dist/lifecycle/backend/service.js";
 import { collectMemoraxCodeStatus, startMemoraxCodeService, uninstallMemoraxCodeService } from "../../dist/lifecycle/orchestrator.js";
 import { codeBuddyAdapterLifecycle, workBuddyAdapterLifecycle } from "../../dist/clients/codebuddy/lifecycle.js";
 import { antigravityAdapterLifecycle } from "../../dist/clients/antigravity/lifecycle.js";
+import { piAdapterLifecycle } from "../../dist/clients/pi/lifecycle.js";
 import { enableAntigravityAdapter, readAntigravityAdapterStatus } from "../../../memorax-code-antigravity-adapter/src/config.mjs";
 import { qoderAdapterLifecycle } from "../../dist/clients/qoder/lifecycle.js";
 import { defaultMemoraxCodeCommand, enableTraeAdapter, readTraeAdapterStatus } from "../../../memorax-code-trae-adapter/src/config.mjs";
@@ -76,9 +77,9 @@ test("consecutive preparation failures roll back only integrations enabled by ea
   const selected = {
     codex: codexAdapterLifecycle, claude: claudeAdapterLifecycle, opencode: openCodeAdapterLifecycle,
     codebuddy: codeBuddyAdapterLifecycle, workbuddy: workBuddyAdapterLifecycle,
-    trae: traeAdapterLifecycle, cursor: cursorAdapterLifecycle, qoder: qoderAdapterLifecycle, antigravity: antigravityAdapterLifecycle,
+    trae: traeAdapterLifecycle, cursor: cursorAdapterLifecycle, qoder: qoderAdapterLifecycle, antigravity: antigravityAdapterLifecycle, pi: piAdapterLifecycle,
   };
-  const retained = ["claude", "opencode", "workbuddy", "qoder", "antigravity"];
+  const retained = ["claude", "opencode", "workbuddy", "qoder", "antigravity", "pi"];
   const enabled = new Set(retained);
   const attempts = [];
   const calls = [];
@@ -226,7 +227,7 @@ test("Codex preparation failure stops before the middle group starts", async (t)
 test("uninstall preserves each client's removal report and excludes skipped DSH from removesPlugin", async (t) => {
   const options = await serviceFixture(t);
   const all = {
-    ...participants, codebuddy: codeBuddyAdapterLifecycle, workbuddy: workBuddyAdapterLifecycle, qoder: qoderAdapterLifecycle, antigravity: antigravityAdapterLifecycle,
+    ...participants, codebuddy: codeBuddyAdapterLifecycle, workbuddy: workBuddyAdapterLifecycle, qoder: qoderAdapterLifecycle, antigravity: antigravityAdapterLifecycle, pi: piAdapterLifecycle,
   };
   const calls = [];
   for (const [id, participant] of Object.entries(all)) {
@@ -244,7 +245,7 @@ test("uninstall preserves each client's removal report and excludes skipped DSH 
   assert.equal(result.ok, true);
   assert.equal(result.npmPackageRemoval.reason, "disabled_by_flag");
   assert.equal(result.removesPlugin, true);
-  const order = ["codex", "claude", "opencode", "codebuddy", "workbuddy", "trae", "cursor", "qoder", "antigravity"];
+  const order = ["codex", "claude", "opencode", "codebuddy", "workbuddy", "trae", "cursor", "qoder", "antigravity", "pi"];
   assert.deepEqual(calls, ["disable", "remove"].flatMap(phase => order.map(id => `${phase}:${id}`)));
   for (const id of order) {
     const adapter = result[`${id}Adapter`];

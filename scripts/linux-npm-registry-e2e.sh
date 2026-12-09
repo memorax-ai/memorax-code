@@ -94,7 +94,10 @@ cleanup() {
 trap cleanup EXIT
 
 unset ANTIGRAVITY_CONFIG_DIR GEMINI_CLI_HOME ANTIGRAVITY_CONVERSATION_ID
+unset PI_CODING_AGENT_DIR PI_SESSION_ID PI_SESSION_FILE PI_CODING_AGENT AI_AGENT
 export HOME="$isolated_root/home"
+export PI_CODING_AGENT_DIR="$HOME/.pi/agent"
+export MEMORAX_CODE_PI_COMMAND="$isolated_root/unused-pi-command"
 export CODEX_HOME="$isolated_root/codex home"
 export CLAUDE_CONFIG_DIR="$isolated_root/claude home"
 export CLAUDE_HOME="$CLAUDE_CONFIG_DIR"
@@ -196,6 +199,7 @@ printf '%s\n' 'linux-e2e-user' 'linux-e2e-key' | \
   MEMORAX_CODE_SKIP_CLAUDE_ADAPTER_INSTALL=1 \
   MEMORAX_CODE_SKIP_OPENCODE_ADAPTER_INSTALL=1 \
   MEMORAX_CODE_SKIP_ANTIGRAVITY_ADAPTER_INSTALL=1 \
+  MEMORAX_CODE_SKIP_PI_ADAPTER_INSTALL=1 \
   "$memorax_code_bin" setup --existing-account \
     >"$isolated_root/setup.stdout" 2>"$isolated_root/setup.stderr"
 node --input-type=module - "$MEMORAX_CODE_HOME/config.toml" <<'NODE_DISABLE_DSH'
@@ -205,7 +209,7 @@ const path = process.argv[2];
 const source = readFileSync(path, "utf8");
 const updated = source.replace(
   /^dsh = true\b.*$/m,
-  "dsh = false # Disabled for the stopped-reinstall lifecycle check.\nantigravity = false # Disabled so later updates cannot activate Antigravity.",
+  "dsh = false # Disabled for the stopped-reinstall lifecycle check.\nantigravity = false # Disabled so later updates cannot activate Antigravity.\npi = false",
 );
 if (updated === source) throw new Error("Linux lifecycle E2E could not disable DSH in generated config");
 writeFileSync(path, updated, { mode: 0o600 });
@@ -226,6 +230,7 @@ if (!config.includes('user_id = "linux-e2e-user"')
   || !config.includes('api_key = "linux-e2e-key"')
   || !config.includes("dsh = false")
   || !config.includes("antigravity = false")
+  || !config.includes("pi = false")
   || /^(?:codex|claude|opencode) = /m.test(config)) {
   throw new Error("explicit setup did not write the expected isolated configuration");
 }
@@ -361,6 +366,7 @@ NODE
 known_backend_pids+=("$updated_pid")
 test ! -e "$HOME/.gemini/config"
 test ! -e "$MEMORAX_CODE_HOME/adapters/antigravity"
+test ! -e "$MEMORAX_CODE_HOME/adapters/pi"
 
 "$memorax_code_bin" uninstall --json --clients none --no-npm-uninstall \
   --port "$backend_port" >"$isolated_root/partial-uninstall.json"

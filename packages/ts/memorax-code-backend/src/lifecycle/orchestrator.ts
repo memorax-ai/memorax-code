@@ -226,8 +226,10 @@ export async function startMemoraxCodeService(
 ): Promise<MemoraxCodeLifecycleReport> {
   const recoveryClient = process.env.MEMORAX_CODE_HOOK_RECOVERY_CLIENT || undefined;
   delete process.env.MEMORAX_CODE_HOOK_RECOVERY_CLIENT;
+  const recoveryDigest = process.env.MEMORAX_CODE_HOOK_RECOVERY_DIGEST;
+  delete process.env.MEMORAX_CODE_HOOK_RECOVERY_DIGEST;
   return withMemoraxCodeLifecycleLock("start", serviceOptions, async () => {
-    const report = await startMemoraxCodeServiceLocked(serviceOptions, argv, recoveryClient);
+    const report = await startMemoraxCodeServiceLocked(serviceOptions, argv, recoveryClient, recoveryDigest);
     if (report.ok && report.backend?.ok) await commitReadyState?.(report);
     return report;
   });
@@ -237,6 +239,7 @@ async function startMemoraxCodeServiceLocked(
   serviceOptions: BackendServiceOptions,
   argv: string[],
   recoveryClient?: string,
+  recoveryDigest?: string,
 ): Promise<MemoraxCodeLifecycleReport> {
   const memoraxCodeHome = memoraxCodeHomeForService(serviceOptions);
   let endpoint: ReturnType<typeof preflightBackendServiceStart>;
@@ -276,6 +279,9 @@ async function startMemoraxCodeServiceLocked(
       ? await ADAPTER_PARTICIPANTS[client].status({ ...context, backendUrl }).catch(() => undefined)
       : undefined;
     if (status?.ok !== true || status.enabled !== true) return skippedHookRecovery("hook_recovery_not_authorized");
+    if (client === "pi" && (!recoveryDigest || status.runtimeDigest !== recoveryDigest)) {
+      return skippedHookRecovery("hook_recovery_not_authorized");
+    }
     const authority = readBackendConnectionAuthority(memoraxCodeHome);
     if (authority.status === "invalid" || authority.status === "unsupported") return skippedHookRecovery("hook_recovery_not_authorized");
     const state = readBackendServiceState(serviceOptions);
@@ -501,7 +507,7 @@ async function executeMemoraxCodeStart(
   else delete adapters.dshAdapter;
   const optionalDshUnavailable = isOptionalUnavailableDshAdapter(dshAdapter);
   return {
-    ok: [adapters.codebuddyAdapter, adapters.workbuddyAdapter, adapters.cursorAdapter, adapters.qoderAdapter, adapters.antigravityAdapter]
+    ok: [adapters.codebuddyAdapter, adapters.workbuddyAdapter, adapters.cursorAdapter, adapters.qoderAdapter, adapters.antigravityAdapter, adapters.piAdapter]
       .every(report => !report || isAdapterReady(report))
       && (!dshAdapter || isAdapterReady(dshAdapter) || optionalDshUnavailable),
     action: "start",

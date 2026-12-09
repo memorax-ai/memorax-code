@@ -50,6 +50,10 @@ export const npmMainSourceTrees = Object.freeze([
     source: "packages/ts/memorax-code-opencode-adapter/hooks",
     destination: "lib/memorax-code-opencode-adapter/hooks",
   },
+  {
+    source: "packages/ts/memorax-code-pi-adapter/src",
+    destination: "lib/memorax-code-pi-adapter/src",
+  },
   // Materialize the canonical Skill for each client so npm artifacts never depend on source symlinks.
   {
     source: "packages/ts/memorax-code-codex-adapter/skills/memorax-code",
@@ -82,6 +86,10 @@ export const npmMainSourceTrees = Object.freeze([
   {
     source: "packages/ts/memorax-code-codex-adapter/skills/memorax-code",
     destination: "lib/memorax-code-antigravity-adapter/skills/memorax-code",
+  },
+  {
+    source: "packages/ts/memorax-code-codex-adapter/skills/memorax-code",
+    destination: "lib/memorax-code-pi-adapter/skills/memorax-code",
   },
 ]);
 

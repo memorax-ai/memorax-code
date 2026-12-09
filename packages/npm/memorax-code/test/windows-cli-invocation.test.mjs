@@ -183,3 +183,16 @@ test("native Windows executable invocation remains unchanged", () => {
     platform: "win32",
   }), { command: "C:\\bin\\codex.exe", args: ["exec"] });
 });
+
+test("Windows Pi detection runs the official npm entrypoint, never the command shell", () => {
+  const cli = "C:\\Program Files\\npm\\node_modules\\@earendil-works\\pi-coding-agent\\dist\\bundle\\cli.js";
+  const options = {
+    platform: "win32", whereOutput: "C:\\Program Files\\npm\\pi.cmd", nodePath: "C:\\node.exe",
+    env: {}, existsSync: (path) => path === cli,
+  };
+  assert.deepEqual(resolveWindowsCliInvocation("pi", ["--version"], options), {
+    command: "C:\\node.exe", args: [cli, "--version"],
+  });
+  assert.throws(() => resolveWindowsCliInvocation("pi", ["--version"], { ...options, existsSync: () => false }),
+    /refusing to execute/);
+});

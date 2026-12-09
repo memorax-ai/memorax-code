@@ -18,7 +18,7 @@ import { classifyLifecycleRequest } from "../claude/claude-lifecycle-assertions.
 const pluginName = "memorax-code-codebuddy-adapter";
 const client = process.argv[9] ?? "codebuddy";
 const clientName = client === "workbuddy" ? "WorkBuddy" : "CodeBuddy";
-const otherClients = ["codex", "claude", "opencode", "dsh", "codebuddy", "workbuddy", "trae", "cursor", "qoder", "antigravity"]
+const otherClients = ["codex", "claude", "opencode", "dsh", "codebuddy", "workbuddy", "trae", "cursor", "qoder", "antigravity", "pi"]
   .filter((name) => name !== client);
 const fixtureKey = `sk_${"E".repeat(43)}`;
 const fixtureUser = "lifecycle-saved-account";
@@ -806,6 +806,7 @@ function isolatedEnv(userHome, codebuddyCommand) {
     TRAE_CN_HOME: join(userHome, ".trae-cn"), TRAE_HOME: join(userHome, ".trae-cn"), CURSOR_HOME: join(userHome, ".cursor"),
     QODER_CONFIG_DIR: join(userHome, ".qoder"),
     ANTIGRAVITY_CONFIG_DIR: join(userHome, ".gemini", "config"), GEMINI_CLI_HOME: userHome,
+    PI_CODING_AGENT_DIR: join(userHome, ".pi", "agent"),
     [`MEMORAX_CODE_${client.toUpperCase()}_TRACE_ENABLED`]: "false",
   };
   if (client === "workbuddy") isolated.WORKBUDDY_CONFIG_DIR = codebuddyHome;

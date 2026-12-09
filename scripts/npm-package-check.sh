@@ -18,6 +18,7 @@ unset \
   QODER_CONFIG_DIR \
   QODER_CLI_HOME \
   QODER_CONFIG_DIR_NAME \
+  PI_CODING_AGENT_DIR PI_CODING_AGENT PI_SESSION_ID PI_SESSION_FILE AI_AGENT MEMORAX_CODE_PI_COMMAND \
   ANTIGRAVITY_CONFIG_DIR \
   ANTIGRAVITY_CONVERSATION_ID \
   GEMINI_CLI_HOME
@@ -66,6 +67,8 @@ set +e
   CURSOR_HOME="$isolated_test_home/.cursor" \
   QODER_CONFIG_DIR="$isolated_test_home/.qoder" \
   ANTIGRAVITY_CONFIG_DIR="$isolated_test_home/.gemini/config" \
+  PI_CODING_AGENT_DIR="$isolated_test_home/.pi/agent" \
+  MEMORAX_CODE_PI_COMMAND="$isolated_test_home/unused-pi-command" \
   GEMINI_CLI_HOME="$isolated_test_home" \
     make test-npm-package
 )
@@ -176,6 +179,8 @@ export WORKBUDDY_HOME="$home_dir/.workbuddy-memorax-code-package-check"
 export TRAE_CN_HOME="$home_dir/.trae-cn-memorax-code-package-check"
 export CURSOR_HOME="$home_dir/.cursor-memorax-code-package-check"
 export QODER_CONFIG_DIR="$home_dir/.qoder-memorax-code-package-check"
+export PI_CODING_AGENT_DIR="$home_dir/.pi/agent"
+export MEMORAX_CODE_PI_COMMAND="$home_dir/unused-pi-command"
 export ANTIGRAVITY_CONFIG_DIR="$home_dir/.gemini/config"
 export GEMINI_CLI_HOME="$home_dir"
 package_install_port="$(node scripts/npm-package-check-helpers.mjs free-port)"
@@ -194,6 +199,7 @@ for unexpected in \
   "$TRAE_CN_HOME" \
   "$CURSOR_HOME" \
   "$QODER_CONFIG_DIR" \
+  "$PI_CODING_AGENT_DIR" \
   "$ANTIGRAVITY_CONFIG_DIR" \
   "$MEMORAX_CODE_HOME/config.toml" \
   "$MEMORAX_CODE_HOME/runtime/setup/setup-completion.json" \
@@ -258,6 +264,7 @@ check_required_files "$package_install_root"
 node scripts/ci/cursor/cursor-npm-package-smoke.mjs "$package_install_root"
 node scripts/ci/qoder/qoder-npm-package-smoke.mjs "$package_install_root"
 node scripts/ci/antigravity/antigravity-npm-package-smoke.mjs "$package_install_root"
+node scripts/ci/pi/pi-npm-package-smoke.mjs "$package_install_root"
 
 node --input-type=module -e '
   const lifecycle = await import(new URL("./lib/dsh-plugin-install.mjs", `file://${process.argv[1]}/`).href);
@@ -277,6 +284,7 @@ printf '%s\n' 'package-check-user' 'package-check-key' | \
   MEMORAX_CODE_SKIP_TRAE_ADAPTER_INSTALL=1 \
   MEMORAX_CODE_SKIP_QODER_ADAPTER_INSTALL=1 \
   MEMORAX_CODE_SKIP_ANTIGRAVITY_ADAPTER_INSTALL=1 \
+  MEMORAX_CODE_SKIP_PI_ADAPTER_INSTALL=1 \
   MEMORAX_CODE_SKIP_CURSOR_ADAPTER_INSTALL=1 \
   "$prefix/bin/memorax-code" setup --existing-account \
     >"$home_dir/setup.stdout" 2>"$home_dir/setup.stderr"
@@ -303,6 +311,7 @@ MEMORAX_CODE_SKIP_WORKBUDDY_ADAPTER_INSTALL=1 \
 MEMORAX_CODE_SKIP_TRAE_ADAPTER_INSTALL=1 \
 MEMORAX_CODE_SKIP_QODER_ADAPTER_INSTALL=1 \
 MEMORAX_CODE_SKIP_ANTIGRAVITY_ADAPTER_INSTALL=1 \
+MEMORAX_CODE_SKIP_PI_ADAPTER_INSTALL=1 \
 MEMORAX_CODE_SKIP_CURSOR_ADAPTER_INSTALL=1 \
 "$prefix/bin/memorax-code" >/dev/null 2>&1
 cmp "$home_dir/legacy-config-before-migration.toml" "$MEMORAX_CODE_HOME/config.toml"

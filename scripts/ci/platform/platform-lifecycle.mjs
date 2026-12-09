@@ -45,7 +45,7 @@ export async function checkInstall(context, options) {
   assert.equal(manifest.name, "@memorax/memorax-code");
   assert.equal(manifest.version, options.expectedVersion);
   for (const path of [context.env.MEMORAX_CODE_HOME, ...CLIENTS.map((client) => context.env[`${client.toUpperCase()}_HOME`]).filter(Boolean),
-    context.env.CLAUDE_CONFIG_DIR, context.env.OPENCODE_CONFIG_DIR, context.env.QODER_CONFIG_DIR, context.env.ANTIGRAVITY_CONFIG_DIR,
+    context.env.CLAUDE_CONFIG_DIR, context.env.OPENCODE_CONFIG_DIR, context.env.QODER_CONFIG_DIR, context.env.ANTIGRAVITY_CONFIG_DIR, context.env.PI_CODING_AGENT_DIR,
     join(context.env.HOME, ".agents/plugins/marketplace.json")]) assert.equal(existsSync(path), false);
   await assertPortFree(context.port);
   assert.ok(existsSync(join(context.packageRoot, "node_modules/smol-toml/package.json")));
@@ -74,7 +74,7 @@ export async function checkInstalledPackage(context) {
   });
   // Cursor's existing package smoke imports node:sqlite. Its three Node 24
   // units retain the full smoke; the Node 20 capability case is checked below.
-  for (const client of ["cursor", "qoder", "antigravity"]) {
+  for (const client of ["cursor", "qoder", "antigravity", "pi"]) {
     if (client === "cursor" && Number(process.versions.node.split(".")[0]) === 20) continue;
     await context.check(`installed_${client}_package`, () => context.run(process.execPath,
       [script(`ci/${client}/${client}-npm-package-smoke.mjs`), context.packageRoot], { timeoutMs: 240000 }));

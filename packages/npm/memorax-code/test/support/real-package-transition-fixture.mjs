@@ -69,6 +69,7 @@ process.exit(99);
     QODER_CLI_HOME: join(userHome, ".qoder"), QODER_CONFIG_DIR: join(userHome, ".qoder"),
     QODER_CONFIG_DIR_NAME: ".qoder",
     ANTIGRAVITY_CONFIG_DIR: join(userHome, ".antigravity"), GEMINI_CLI_HOME: join(userHome, ".gemini"),
+    PI_CODING_AGENT_DIR: join(userHome, ".pi", "agent"),
     ...Object.fromEntries(CLIENT_DESCRIPTORS.map(({ id }) => [`MEMORAX_CODE_${id.toUpperCase()}_COMMAND`, forbiddenCommand])),
   };
   if (managedDsh) await configureManagedDsh(fixture);

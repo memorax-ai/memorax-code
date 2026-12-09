@@ -75,7 +75,7 @@ export async function ensureBackendAvailable(options, input = {}) {
         [...options.buildStartArgs(homes, recoveryArguments), "--preserve-clients", "--json"],
         remainingStartMs,
         options.nodePath,
-        recoveryEnvironment(options.client, options.recoveryEnv, metadata),
+        recoveryEnvironment(options, metadata),
       );
       if ((result.code !== 0 || result.signal) && !result.diagnosticRecorded) {
         const errorCode = result.timedOut ? "HOOK_BACKEND_START_TIMEOUT"
@@ -138,9 +138,15 @@ function memoraxCodeCommandInfo(explicitCommand, metadata, platform = process.pl
   return { value: "memorax-code", removed: false };
 }
 
-function recoveryEnvironment(client, recoveryEnv, metadata) {
+function recoveryEnvironment({ client, recoveryEnv, expectedRuntimeDigest }, metadata) {
   const env = { ...process.env, ...recoveryEnv };
   delete env.MEMORAX_CODE_HOOK_RECOVERY_CLIENT;
+  delete env.MEMORAX_CODE_HOOK_RECOVERY_DIGEST;
+  if (expectedRuntimeDigest) {
+    env.MEMORAX_CODE_HOOK_RECOVERY_DIGEST = expectedRuntimeDigest;
+    delete env.MEMORAX_CODE_DSH_ADAPTER_RECOVERY;
+    delete env.MEMORAX_CODE_DSH_ADAPTER_EXPECTED_REVISION;
+  }
   if (client !== undefined && client !== "dsh" && env.MEMORAX_CODE_DSH_ADAPTER_RECOVERY !== "1") {
     const descriptor = CLIENT_DESCRIPTORS.find(({ id, wireClientId }) => id === client || wireClientId === client);
     env.MEMORAX_CODE_HOOK_RECOVERY_CLIENT = descriptor?.id ?? "unknown";
