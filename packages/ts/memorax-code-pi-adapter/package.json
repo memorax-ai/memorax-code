@@ -1,6 +1,6 @@
 {
   "name": "@memorax/memorax-code-pi-adapter",
-  "version": "0.1.26",
+  "version": "0.1.27",
   "private": true,
   "type": "module",
   "description": "Pi extension and shared Skill for MemoraX Code memory services.",

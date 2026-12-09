@@ -6,6 +6,20 @@ behavior.
 
 ## Unreleased
 
+## [0.1.27] - 2026-12-09
+
+### Added
+
+- Added first-party Pi integration (`@earendil-works/pi-coding-agent` 1.8.0),
+  installing a managed loader extension (`extensions/memorax-code/`), versioned
+  runtime generations, and the shared Skill (`skills/memorax-code/`) without
+  modifying Pi's `settings.json`, along with `memorax-code-pi [status|doctor]`,
+  `memorax_code` system-prompt section reminders with compaction recovery,
+  UI-only quota notifications, `PI_SESSION_ID` binding in `memorax-cli`, and
+  native v3 session-tree automatic writeback. See
+  [Pi configuration](docs/configuration.md#pi-integration-paths) and
+  [Pi troubleshooting](docs/troubleshooting.md#pi-extension-or-writeback-is-inactive).
+
 ## [0.1.26] - 2026-12-08
 
 ### Fixed
