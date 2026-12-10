@@ -6,6 +6,30 @@ behavior.
 
 ## Unreleased
 
+## [0.1.28] - 2026-12-10
+
+### Added
+
+- Added repeatable `memorax-cli add --file <path>` support for uploading local
+  documents and images directly through MemoraX Add (`auto/default`), detecting
+  PNG/JPEG/WEBP/GIF files by magic bytes for `input_image` parts, sending
+  non-image files as basename-only `input_file` parts, and validating file
+  integrity, 10-file `input_file` cap, and the 32 MiB encoded payload limit
+  locally before HTTP. The shared `memorax-code` Skill also restores proactive
+  default upload guidance for supported user-sent documents and images while
+  excluding source code, logs, archives, and secrets. See
+  [Writeback and explicit add](docs/configuration.md#writeback-and-explicit-add).
+
+### Changed
+
+- Replaced full-body Procedure Memory Hook concatenation with a compact
+  directory index (`filename`, `# Title`, `Use when:` trigger or `Summary:`
+  fallback, and the resolved `Procedure directory:`) across all supported
+  clients so agents read only matching topic files in full on demand instead of
+  silently truncating procedures past 4,000 characters. User Profile
+  (`preferences.md`) direct injection remains unchanged. See
+  [Personal memory storage](docs/configuration.md#personal-memory-storage).
+
 ## [0.1.27] - 2026-12-09
 
 ### Added
