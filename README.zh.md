@@ -162,7 +162,7 @@ Claude Code，setup 会保留 Cursor 的第三方集成开关。Search 和主动
 自动 Add 从原生数据库读取经过验证的轮次，需要带内置 SQLite 的 Node.js 22.13+（推荐 Node.js 24）。
 支持普通提问、编辑重发，以及能绑定到已观测前一轮的 Continue；中断或内容归属不明确时跳过。
 Prompt Hook 会在首个符合条件的轮次注入 User Profile 偏好，并按配置的提醒周期
-注入 Procedure Memory。默认 Procedure 周期为第 1、6、11 轮（之后每 5 轮一次）。记录的压缩经
+注入 Procedure Memory 的目录索引。默认 Procedure 周期为第 1、6、11 轮（之后每 5 轮一次）。记录的压缩经
 原生数据库验证后，会在下一个非空且成功注册的 Prompt 恢复 Profile 与个人记忆提醒；Procedure
 仍遵循原有周期。缺少证据时跳过恢复，不保证在同一个持续执行的任务中立即恢复。Repo Memory 初建和按策略维护使用
 Cursor 原生后台子 Agent，无需单独安装或登录 Cursor CLI；执行工具时仍遵循 Cursor 的正常授权。详见
@@ -253,7 +253,7 @@ Profile 使用 `user-profile/preferences.md`，每个 Procedure 主题在
 | --- | --- |
 | **后台写入记忆** | 任务完成后，在后台提取可复用知识并写入 Coding Memory。 |
 | **用户偏好延续** | 在 User Profile 中记录用户偏好，并按设定周期将其带入后续任务。 |
-| **Procedure 自动复用** | 记录可复用的任务流程，并在后续任务中自动提醒 Agent 按流程执行。 |
+| **Procedure 自动复用** | Hook 提醒列出已保存流程的文件名、标题和适用场景。Agent 遇到匹配的任务会先读完对应文件，再按流程执行；不读取无关文件。 |
 | **记忆作用反馈** | 在 Codex、Claude Code、CodeBuddy CLI、WorkBuddy、DeepSeek Harness、OpenCode、Trae、Cursor、Qoder、Antigravity 和 Pi 中，当本轮主动 Search 的 Coding Memory，或本轮读取、注入的 Repo、Procedure、Profile Memory 确实指导了任务时，Agent 会在最终回复开头用自然语言简要说明。 |
 | **Repo Memory 后台整理** | 基于本地已知的默认分支维护一份共享基线。任意 worktree 都能触发构建或按策略更新，各分支复用地图并核对当前源码，无需逐 worktree 构建。已有本地产物会保留。Trae 和 Pi 通过 Skill 使用 Repo Memory，不启动后台维护；Cursor、Qoder 和 Antigravity 使用各自的原生子 Agent。 |
 | **主动记忆控制** | 使用内置的 MemoraX Code Skill 或 CLI，主动查找和添加记忆。 |

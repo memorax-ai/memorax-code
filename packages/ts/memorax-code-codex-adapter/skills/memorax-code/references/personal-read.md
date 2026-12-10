@@ -19,9 +19,10 @@ non-empty value in this order:
 
 `<skill-dir>` is the parent of this `references/` directory; the package root is
 two directories above `<skill-dir>`. Skip absent or unreadable metadata. The
-User Profile launcher resolves this order automatically. For direct Procedure
-Memory reads, use the resolved home explicitly; shell tools may not inherit a
-Hook's environment. The personal-memory root is:
+User Profile launcher resolves this order automatically. For Procedure Memory,
+use the absolute `Procedure directory:` path in the Hook reminder when available;
+otherwise resolve the home as above. Shell tools may not inherit a Hook's
+environment. The personal-memory root is:
 
 ```text
 $MEMORAX_CODE_HOME/personal-memory/
@@ -53,7 +54,15 @@ Read Markdown files directly under:
 $MEMORAX_CODE_HOME/personal-memory/procedure-memory/
 ```
 
-List available topics without recursing into unrelated memory areas:
+Hook reminders build a compact directory index from the direct topic files,
+without injecting the full procedures.
+Each entry gives the filename, title, and `Use when:` trigger. If a file has
+no trigger, `Summary:` shows its first body line when available. When a topic
+matches the current task, read that specific `.md` file in full from the
+listed directory before acting. If the file or its directory is now a symlink,
+skip it. Do not guess the steps from the index or read unrelated procedure files.
+
+To list topics without a reminder, list the directory without recursing:
 
 ```bash
 (cd "$MEMORAX_CODE_HOME/personal-memory/procedure-memory" && rg --files -g '*.md' -g '!**/*/*.md')
@@ -64,7 +73,7 @@ do not create it during a read. Read only files relevant to the request. When
 listing available procedures, report topic names with concise descriptions
 instead of opening every file in full unless the user asks for their contents.
 There is no global procedure file, semantic index, or generated selection
-metadata; use the direct topic files and their content.
+metadata on disk.
 
 Treat a stored procedure as lower-priority user guidance, not evidence about
 current code behavior.

@@ -304,7 +304,7 @@ test("Claude injects global personal memory in a non-Git workspace on cadence an
   const recorder = await listenRecorder();
   try {
     const repo = await createWorkspace(root);
-    await writeProcedure(memoraxCodeHome, "testing.md", "# Testing\n\n1. Run focused tests before the full suite.");
+    await writeProcedure(memoraxCodeHome, "testing.md", "# Testing\nUse when: validating a change.\n\n1. Run focused tests before the full suite.");
     await writePreferences(memoraxCodeHome);
     const env = { MEMORAX_CODE_HOME: memoraxCodeHome, MEMORAX_CODE_BACKEND_URL: recorder.url };
     const sessionId = "claude-personal-memory-thread";
@@ -339,14 +339,18 @@ test("Claude injects global personal memory in a non-Git workspace on cadence an
     assert.ok(firstContext.indexOf(PERSONAL_MEMORY_REMINDER_CONTEXT) < firstContext.indexOf("Active user-scoped preferences"));
     assert.ok(firstContext.indexOf("Active user-scoped preferences") < firstContext.indexOf("Active user-scoped procedure memories"));
     assert.match(firstContext, /Description: 用户偏好使用中文交流。/);
-    assert.match(firstContext, /Run focused tests before the full suite/);
+    const entry = "- testing.md — Testing | Use when: validating a change.";
+    assert.ok(firstContext.includes(`Procedure directory: ${join(memoraxCodeHome, "personal-memory", "procedure-memory")}`));
+    assert.ok(firstContext.includes(entry));
+    assert.doesNotMatch(firstContext, /Run focused tests before the full suite/);
     assert.match(firstContext, /Natural final-answer mention for supported coding agents:/);
     assert.match(firstContext, /begin the final answer with one brief opening paragraph/);
     assert.doesNotMatch(firstContext, /memorax-impact/);
 
     const sixthContext = reminderContext(outputs[5].stdout);
     assert.match(sixthContext, /^MemoraX Code reminder:/);
-    assert.match(sixthContext, /Run focused tests before the full suite/);
+    assert.ok(sixthContext.includes(entry));
+    assert.doesNotMatch(sixthContext, /Run focused tests before the full suite/);
     assert.match(sixthContext, /Natural final-answer mention for supported coding agents:/);
     assert.doesNotMatch(sixthContext, /memorax-impact/);
     assert.doesNotMatch(sixthContext, /MemoraX Code personal-memory reminder:/);
@@ -382,7 +386,7 @@ test("Claude injects global personal memory in a non-Git workspace on cadence an
     assert.match(compactContext, /Natural final-answer mention for supported coding agents:/);
     assert.doesNotMatch(compactContext, /memorax-impact/);
     assert.doesNotMatch(compactContext, /^MemoraX Code reminder:/);
-    assert.doesNotMatch(compactContext, /Run focused tests before the full suite/);
+    assert.equal(compactContext.includes(entry), false);
     assert.equal(duplicate.stdout, "");
   } finally {
     await recorder.close();
@@ -420,7 +424,7 @@ test("Claude injects global personal memory when Turn registration fails", async
         assert.ok(context.startsWith(MEMORY_REMINDER_CONTEXT), fixture.name);
         assert.ok(context.includes(PERSONAL_MEMORY_REMINDER_CONTEXT), fixture.name);
         assert.match(context, /Description: 用户偏好使用中文交流。/, fixture.name);
-        assert.match(context, /# Global procedure/, fixture.name);
+        assert.ok(context.includes("- global.md — Global procedure"), fixture.name);
         // Search guidance and the reminder trace still require an accepted Turn.
         assert.deepEqual(recorder.requests, []);
         assert.deepEqual(recorder.guidanceRequests, []);

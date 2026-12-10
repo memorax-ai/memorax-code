@@ -121,9 +121,16 @@ test("explicit no-workspace prompts and terminal Stop use the same identity; mis
 
 test("checkpoint and explicit /compact each schedule just one supplemental reminder", async t => {
   const f = await fixture(t, { server: true });
+  const directory = join(f.memoraxCodeHome, "personal-memory", "procedure-memory");
+  await mkdir(directory, { recursive: true });
+  await writeFile(join(directory, "checks.md"), "# Checks\n适用场景：验证插件时。\nInspect the checkpoint record.");
   const input = hookInput(f);
   await transcript(input.transcriptPath, user(0, "First"));
-  await result(f, input);
+  const first = await result(f, input);
+  const context = first.injectSteps.at(-1).systemMessage.systemMessage;
+  assert.ok(context.includes(`Procedure directory: ${directory}`));
+  assert.ok(context.includes("- checks.md — Checks | Use when: 验证插件时。"));
+  assert.doesNotMatch(context, /Inspect the checkpoint record/);
   const firstCount = f.requests.length;
   await appendFile(input.transcriptPath, JSON.stringify(step(1, "CHECKPOINT")) + "\n");
   assert.deepEqual(await result(f, input), {});
@@ -135,6 +142,7 @@ test("checkpoint and explicit /compact each schedule just one supplemental remin
     if (text === "/compact") { assert.deepEqual(output, {}); assert.equal(f.requests.length, count); }
     else {
       assert.ok(output.injectSteps?.length);
+      assert.doesNotMatch(output.injectSteps.at(-1).systemMessage.systemMessage, /Procedure directory:/);
       assert.ok(f.requests.at(-1).body.triggers.includes("post_compaction"));
     }
   }

@@ -1287,6 +1287,7 @@ test("OpenCode disposal retains undelivered cadence and Profile across plugin re
   ]) {
     await t.test(JSON.stringify(scenario), async () => {
       const memoraxCodeHome = await mkdtemp(join(tmpdir(), "memorax-opencode-reminder-recovery-"));
+      const directory = join(memoraxCodeHome, "personal-memory", "procedure-memory");
       const guidanceRequests = [];
       let cancelling = false;
       let guidanceStarted;
@@ -1298,7 +1299,6 @@ test("OpenCode disposal retains undelivered cadence and Profile across plugin re
           const result = await evaluateMemorySkillReminder({
             ...options,
             buildPersonalMemoryContext: async () => "Fixture Profile context.",
-            buildCadenceReminderContext: async () => "Fixture Procedure context.",
           }, input);
           if (cancelling && scenario.phase === "after helper") await hooks.dispose();
           return result;
@@ -1323,6 +1323,8 @@ test("OpenCode disposal retains undelivered cadence and Profile across plugin re
         return output;
       };
       try {
+        await mkdir(directory, { recursive: true });
+        await writeFile(join(directory, "recovery.md"), "# Recovery\nUse when: resuming a turn.\nInspect the pending turn.");
         hooks = await createHooks();
         for (let turn = 1; turn < scenario.cancelledTurn; turn += 1) await submit(turn);
         cancelling = true;
@@ -1335,7 +1337,9 @@ test("OpenCode disposal retains undelivered cadence and Profile across plugin re
         cancelling = false;
         hooks = await createHooks();
         const resumed = await submit(scenario.resumedTurn);
-        assert.match(resumed.message.system, /Fixture Procedure context/);
+        assert.ok(resumed.message.system.includes(`Procedure directory: ${directory}`));
+        assert.ok(resumed.message.system.includes("- recovery.md — Recovery | Use when: resuming a turn."));
+        assert.doesNotMatch(resumed.message.system, /Inspect the pending turn/);
         if (scenario.cancelledTurn === 1) assert.match(resumed.message.system, /Fixture Profile context/);
         else assert.doesNotMatch(resumed.message.system, /Fixture Profile context/);
         if (scenario.decision === "skip") assert.doesNotMatch(resumed.message.system, /proactively invoke/);
@@ -1347,7 +1351,7 @@ test("OpenCode disposal retains undelivered cadence and Profile across plugin re
         assert.equal((await submit(scenario.resumedTurn)).message.system, "Existing context");
         assert.equal(guidanceRequests.length, guidanceCount, "a delivered retry remains deduplicated");
         const next = await submit(scenario.resumedTurn + 1);
-        assert.doesNotMatch(next.message.system, /Fixture Profile context|Fixture Procedure context/);
+        assert.doesNotMatch(next.message.system, /Fixture Profile context|Procedure directory:/);
       } finally {
         await hooks?.dispose();
         await rm(memoraxCodeHome, { recursive: true, force: true });

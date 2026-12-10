@@ -11,6 +11,7 @@ import { codeBuddyInstallPath, enableCodeBuddyAdapter } from "../src/config.mjs"
 
 const hookPath = fileURLToPath(new URL("../hooks/runtime-hook.mjs", import.meta.url));
 const manifestPath = fileURLToPath(new URL("../hooks/hooks.json", import.meta.url));
+const procedureEntry = "- testing.md — Testing workflow | Use when: changing an adapter.";
 
 test("SessionStart prewarms Backend and binds later memory CLI commands without starting a turn", async () => {
   const manifest = JSON.parse(await readFile(manifestPath, "utf8"));
@@ -191,6 +192,7 @@ test("installed clients isolate identical native identities and pin their select
   await writeFile(transcriptPath, "");
   const entries = {};
   try {
+    await createPersonalMemory(root);
     for (const client of ["codebuddy", "workbuddy"]) {
       const nativeHome = join(root, `native-${client}`);
       await enableCodeBuddyAdapter({ client, codeBuddyHome: nativeHome, memoraxCodeHome: root, codeBuddyCommand: `fixture-${client}` });
@@ -203,6 +205,10 @@ test("installed clients isolate identical native identities and pin their select
       assert.match(await readFile(envFile, "utf8"), new RegExp(`TRACE_CLIENT='${client}'`));
       const prompt = await runHook({ hook_event_name: "UserPromptSubmit", session_id: sessionId, transcript_path: transcriptPath, prompt: "same prompt", cwd: root }, options);
       assert.equal(prompt.status, 0, prompt.stderr);
+      const context = JSON.parse(prompt.stdout).hookSpecificOutput.additionalContext;
+      assert.ok(context.includes(`Procedure directory: ${join(root, "personal-memory", "procedure-memory")}`), client);
+      assert.ok(context.includes(procedureEntry), client);
+      assert.doesNotMatch(context, /Run the focused adapter test first/, client);
       const observed = JSON.parse(await readFile(join(root, "adapters", client, "runtime-observed.json"), "utf8"));
       assert.equal(observed.client, client);
       assert.equal(observed.codeBuddyHome, nativeHome);
@@ -318,7 +324,7 @@ test("compact restores global profiles and procedures stay on turns 1, 6, and 11
       prompt: "first", cwd: workspace,
     }, { root, server });
     assert.match(first.stdout, /Prefer concise answers/);
-    assert.match(first.stdout, /Run the focused adapter test first/);
+    assert.ok(first.stdout.includes(procedureEntry));
     assert.match(first.stdout, /Natural final-answer mention for supported coding agents:/);
     assert.match(first.stdout, /generic label `Memory`/);
 
@@ -335,7 +341,7 @@ test("compact restores global profiles and procedures stay on turns 1, 6, and 11
     assert.match(next.stdout, /MemoraX Code personal-memory reminder/);
     assert.match(next.stdout, /Prefer concise answers/);
     assert.match(next.stdout, /Natural final-answer mention for supported coding agents:/);
-    assert.doesNotMatch(next.stdout, /Run the focused adapter test first/);
+    assert.equal(next.stdout.includes(procedureEntry), false);
 
     for (let turn = 3; turn <= 11; turn += 1) {
       const result = await runHook({
@@ -344,7 +350,7 @@ test("compact restores global profiles and procedures stay on turns 1, 6, and 11
       }, { root, server });
       assert.equal(result.status, 0, result.stderr);
       assert.doesNotMatch(result.stdout, /Prefer concise answers/);
-      assert.equal(result.stdout.includes("Run the focused adapter test first"), turn === 6 || turn === 11);
+      assert.equal(result.stdout.includes(procedureEntry), turn === 6 || turn === 11);
     }
 
     const reminders = requests.filter((request) => request.path === "/memory/skill-reminder");
@@ -363,7 +369,7 @@ test("compact restores global profiles and procedures stay on turns 1, 6, and 11
     }, { root, server });
     assert.equal(shared.status, 0, shared.stderr);
     assert.match(shared.stdout, /Prefer concise answers/);
-    assert.match(shared.stdout, /Run the focused adapter test first/);
+    assert.ok(shared.stdout.includes(procedureEntry));
   } finally { await server.close(); }
 });
 
@@ -381,7 +387,7 @@ test("UserPromptSubmit injects global personal memory when the Backend rejects t
     }, { root, server });
     assert.equal(result.status, 0, result.stderr);
     assert.match(result.stdout, /Prefer concise answers/);
-    assert.match(result.stdout, /Run the focused adapter test first/);
+    assert.ok(result.stdout.includes(procedureEntry));
     // Search guidance still requires an accepted Turn.
     assert.equal(requests.some((request) => request.path === "/memory/search-guidance"), false);
   } finally { await server.close(); }
@@ -541,6 +547,7 @@ async function createPersonalMemory(home) {
   await mkdir(join(home, "personal-memory", "user-profile"), { recursive: true });
   await writeFile(join(home, "personal-memory", "procedure-memory", "testing.md"), [
     "# Testing workflow",
+    "Use when: changing an adapter.",
     "",
     "Run the focused adapter test first.",
     "",

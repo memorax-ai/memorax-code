@@ -24,7 +24,7 @@ test("Submit preserves native request identity, prompt and paths, and shares rem
   f.notice = "Synthetic quota notice.";
   const procedure = join(f.memoraxCodeHome, "personal-memory", "procedure-memory");
   await mkdir(procedure, { recursive: true });
-  await writeFile(join(procedure, "checks.md"), "# Checks\n\nRun the focused Qoder adapter tests.\n");
+  await writeFile(join(procedure, "checks.md"), "# Checks\nUse when: validating Qoder.\n\nRun the focused Qoder adapter tests.\n");
   const input = hookInput(f, { prompt: "  Synthetic Unicode 用户 prompt.\r\nPreserve line breaks.  ", cwd: `${f.root} `, transcript_path: `${f.root}/native path.jsonl ` });
   const result = await hook(f, input);
   assert.equal(result.status, 0, result.stderr);
@@ -37,7 +37,9 @@ test("Submit preserves native request identity, prompt and paths, and shares rem
   assert.equal(output.systemMessage, f.notice);
   assert.equal(output.hookSpecificOutput.hookEventName, "UserPromptSubmit");
   assert.match(output.hookSpecificOutput.additionalContext, /memorax-code/);
-  assert.match(output.hookSpecificOutput.additionalContext, /focused Qoder adapter tests/);
+  assert.ok(output.hookSpecificOutput.additionalContext.includes(`Procedure directory: ${procedure}`));
+  assert.ok(output.hookSpecificOutput.additionalContext.includes("- checks.md — Checks | Use when: validating Qoder."));
+  assert.doesNotMatch(output.hookSpecificOutput.additionalContext, /focused Qoder adapter tests/);
   const trace = f.requests.find((entry) => entry.path === "/memory/skill-reminder");
   assert.equal(trace.body.client, "qoder");
   assert.equal(trace.body.turnId, input.request_set_id);

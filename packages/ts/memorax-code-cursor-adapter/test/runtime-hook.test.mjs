@@ -14,6 +14,7 @@ import { DEFAULT_ENSURE_BACKEND_START_TIMEOUT_MS } from "../../memorax-code-adap
 
 const sessionId = "11111111-1111-4111-8111-111111111111";
 const turnId = "22222222-2222-4222-8222-222222222222";
+const procedureEntry = "- testing.md — Testing workflow | Use when: changing the Cursor adapter.";
 
 test("Cursor Hook accepts one leading UTF-8 BOM without changing native content", async () => {
   const fixture = await createFixture();
@@ -312,7 +313,9 @@ test("Cursor injects global profiles on the first prompt and procedures on turns
       assert.equal(output.continue, true);
       const context = output.additional_context ?? "";
       assert.equal(context.includes("Prefer concise Cursor answers"), index === 0);
-      assert.equal(context.includes("Run the focused Cursor test first"), cadence);
+      assert.equal(context.includes(procedureEntry), cadence);
+      assert.equal(context.includes(`Procedure directory: ${join(fixture.home, "personal-memory", "procedure-memory")}`), cadence);
+      assert.doesNotMatch(context, /Run the focused Cursor test first/);
       assert.equal(context.includes("MemoraX Code reminder:"), cadence);
       assert.equal(context.includes("MemoraX Code personal-memory reminder:"), index === 0);
       if (cadence) assertMaintenanceContext(context, fixture);
@@ -350,7 +353,7 @@ test("Cursor shares global personal memory across workspaces without repository 
       const context = JSON.parse(result.stdout).additional_context;
       assert.match(context, /MemoraX Code reminder:/);
       assert.match(context, /Prefer concise Cursor answers/);
-      assert.match(context, /Run the focused Cursor test first/);
+      assert.ok(context.includes(procedureEntry));
     }
   } finally { await fixture.close(); }
 });
@@ -373,7 +376,7 @@ test("Cursor restores global profiles after compaction without advancing procedu
     assert.match(restored, /Prefer concise Cursor answers/);
     assert.match(restored, /MemoraX Code personal-memory reminder:/);
     assertMaintenanceContext(restored, fixture);
-    assert.doesNotMatch(restored, /Run the focused Cursor test first|MemoraX Code reminder:/);
+    assert.doesNotMatch(restored, /Procedure directory:|MemoraX Code reminder:/);
     assert.deepEqual(fixture.requests.filter(({ path }) => path === "/memory/skill-reminder").at(-1).body.triggers,
       ["post_compaction"]);
     assert.equal(JSON.parse(await readFile(statePath, "utf8")).sessions[sessionId].supplementalReminderPending, false);
@@ -381,7 +384,7 @@ test("Cursor restores global profiles after compaction without advancing procedu
     fixture.control.body.restorePersonalMemory = false;
     assert.deepEqual(JSON.parse((await prompt(2)).stdout), { continue: true });
     const cadence = JSON.parse((await prompt(3)).stdout).additional_context;
-    assert.match(cadence, /Run the focused Cursor test first/);
+    assert.ok(cadence.includes(procedureEntry));
     assertMaintenanceContext(cadence, fixture);
     assert.doesNotMatch(cadence, /Prefer concise Cursor answers/);
     assert.deepEqual(fixture.requests.filter(({ path }) => path === "/memory/skill-reminder").at(-1).body.triggers,
@@ -424,7 +427,7 @@ test("Cursor skips invalid or untrusted personal files and preserves generic rem
     await writeFile(procedure, "");
     const invalid = await runHook(fixture, { hook_event_name: "beforeSubmitPrompt", prompt: "invalid files" });
     assert.match(JSON.parse(invalid.stdout).additional_context, /MemoraX Code reminder:/);
-    assert.doesNotMatch(JSON.parse(invalid.stdout).additional_context, /Prefer concise Cursor answers|Run the focused Cursor test first/);
+    assert.doesNotMatch(JSON.parse(invalid.stdout).additional_context, /Prefer concise Cursor answers|testing\.md —/);
 
     await createPersonalMemory(fixture.home);
     for (const path of [preferences, procedure]) {
@@ -436,7 +439,7 @@ test("Cursor skips invalid or untrusted personal files and preserves generic rem
     const linked = await runHook(fixture, { hook_event_name: "beforeSubmitPrompt",
       conversation_id: generationId(30), prompt: "linked files" });
     assert.match(JSON.parse(linked.stdout).additional_context, /MemoraX Code reminder:/);
-    assert.doesNotMatch(JSON.parse(linked.stdout).additional_context, /Prefer concise Cursor answers|Run the focused Cursor test first/);
+    assert.doesNotMatch(JSON.parse(linked.stdout).additional_context, /Prefer concise Cursor answers|testing\.md —/);
   } finally { await fixture.close(); }
 });
 
@@ -706,7 +709,7 @@ async function createPersonalMemory(home) {
   await mkdir(join(home, "personal-memory", "procedure-memory"), { recursive: true });
   await mkdir(join(home, "personal-memory", "user-profile"), { recursive: true });
   await writeFile(join(home, "personal-memory", "procedure-memory", "testing.md"),
-    "# Testing workflow\n\nRun the focused Cursor test first.\n");
+    "# Testing workflow\nUse when: changing the Cursor adapter.\n\nRun the focused Cursor test first.\n");
   await writeFile(join(home, "personal-memory", "user-profile", "preferences.md"), [
     "---", 'schema: "user_profile_memory.v0.1"', 'scope: "user"',
     'owner: "user-profile-memory"', 'trust_state: "user_stated"',

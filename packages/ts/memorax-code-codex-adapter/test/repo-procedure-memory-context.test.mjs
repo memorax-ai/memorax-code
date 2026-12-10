@@ -28,15 +28,15 @@ after(async () => {
   await new Promise((resolveClose) => authorizedBackend.close(resolveClose));
 });
 
-test("multiple procedure files join the first prompt and configured reminder cadence", async () => {
+test("the procedure index joins the first prompt and recurs on the configured cadence", async () => {
   const root = await mkdtemp(join(tmpdir(), "memorax-code-procedure-context-cadence-"));
   try {
     const repo = await createWorkspace(root);
     const memoraxCodeHome = join(root, "memorax-code");
     await writeRegistry(memoraxCodeHome, "native-thread");
     await writeFile(join(memoraxCodeHome, "config.toml"), "[memory.skill_reminder]\ninterval_turns = 2\n");
-    await writeProcedure(memoraxCodeHome, "reading-code.md", "# Reading Code\n\n1. Trace the public entry point.");
-    await writeProcedure(memoraxCodeHome, "writing-code.md", "# Writing Code\n\n1. Add the focused test first.");
+    await writeProcedure(memoraxCodeHome, "reading-code.md", "# Reading Code\nUse when: reviewing a module.\n\n1. Trace the public entry point.");
+    await writeProcedure(memoraxCodeHome, "writing-code.md", "# Writing Code\nFor implementation tasks.\n\n1. Add the focused test first.");
 
     const outputs = [];
     for (let turn = 1; turn <= 3; turn += 1) {
@@ -55,10 +55,10 @@ test("multiple procedure files join the first prompt and configured reminder cad
     for (const index of [0, 2]) {
       const context = reminderContext(outputs[index].stdout);
       assert.match(context, /^MemoraX Code reminder:/);
-      assert.match(context, /### reading-code\.md/);
-      assert.match(context, /Trace the public entry point/);
-      assert.match(context, /### writing-code\.md/);
-      assert.match(context, /Add the focused test first/);
+      assert.ok(context.includes(`Procedure directory: ${join(memoraxCodeHome, "personal-memory", "procedure-memory")}`));
+      assert.ok(context.includes("- reading-code.md — Reading Code | Use when: reviewing a module."));
+      assert.ok(context.includes("- writing-code.md — Writing Code | Summary: For implementation tasks."));
+      assert.doesNotMatch(context, /Trace the public entry point|Add the focused test first/);
       assert.match(context, /Natural final-answer mention for supported coding agents:/);
       assert.match(context, /begin the final answer with one brief opening paragraph/);
       assert.doesNotMatch(context, /memorax-impact/);
@@ -103,9 +103,10 @@ test("profile and procedure reminders stay in one ordered payload", async () => 
     const context = reminderContext(result.stdout);
     assert.ok(context.includes("MemoraX Code reminder:"));
     assert.ok(context.includes("MemoraX Code personal-memory reminder:"));
-    assert.ok(context.includes("### reading-papers.md"));
+    const entry = "- reading-papers.md — Reading Papers | Summary: 1. Identify the main claim.";
+    assert.ok(context.includes(entry));
     assert.ok(context.indexOf("MemoraX Code reminder:") < context.indexOf("MemoraX Code personal-memory reminder:"));
-    assert.ok(context.indexOf("MemoraX Code personal-memory reminder:") < context.indexOf("### reading-papers.md"));
+    assert.ok(context.indexOf("MemoraX Code personal-memory reminder:") < context.indexOf(entry));
     assert.equal(result.stdout.trim().split(/\r?\n/).length, 1);
   } finally {
     await rm(root, { recursive: true, force: true });
@@ -126,7 +127,7 @@ test("symlinked and oversized global procedure files are skipped", async () => {
       await rename(directory, target);
       await symlink(target, directory);
     }],
-    ["oversized", async (_home, path) => writeFile(path, "x".repeat((16 * 1024) + 1))],
+    ["oversized", async (_home, path) => writeFile(path, "x".repeat((64 * 1024) + 1))],
   ];
 
   try {
@@ -150,7 +151,9 @@ test("symlinked and oversized global procedure files are skipped", async () => {
       const context = reminderContext(result.stdout);
       assert.match(context, /^MemoraX Code reminder:/);
       assert.doesNotMatch(context, new RegExp(`${name} content must not appear`));
-      assert.doesNotMatch(context, /Natural final-answer mention/);
+      assert.doesNotMatch(context, /- writing-code\.md —/);
+      if (name === "symlinked-parent") assert.doesNotMatch(context, /Procedure directory:|Natural final-answer mention/);
+      else assert.match(context, /\[Additional procedure memory was omitted\.\]/);
     }
   } finally {
     await rm(root, { recursive: true, force: true });
@@ -193,8 +196,8 @@ test("one unreadable procedure file does not hide other valid topics", async () 
       NODE_OPTIONS: [process.env.NODE_OPTIONS, "--import=" + pathToFileURL(preload).href].filter(Boolean).join(" "),
     });
     const context = reminderContext(result.stdout);
-    assert.match(context, /Keep this valid topic visible/);
-    assert.doesNotMatch(context, /This topic cannot be read/);
+    assert.ok(context.includes("- reading-code.md — Reading Code | Summary: 1. Keep this valid topic visible."));
+    assert.doesNotMatch(context, /writing-code\.md|This topic cannot be read/);
     assert.match(context, /Additional procedure memory was omitted/);
   } finally {
     await rm(root, { recursive: true, force: true });
@@ -207,7 +210,9 @@ test("procedure context remains bounded", async () => {
     const repo = await createWorkspace(root);
     const memoraxCodeHome = join(root, "memorax-code");
     await writeRegistry(memoraxCodeHome, "native-thread");
-    await writeProcedure(memoraxCodeHome, "reading-code.md", `# Reading Code\n\n${"step ".repeat(1800)}`);
+    for (let i = 0; i < 40; i++) {
+      await writeProcedure(memoraxCodeHome, `reading-${i}.md`, `# Reading Code\nUse when: ${"a".repeat(180)}\nPrivate body.`);
+    }
 
     const result = await runHook(hookPath, {
       hook_event_name: "UserPromptSubmit",
@@ -221,7 +226,8 @@ test("procedure context remains bounded", async () => {
     assert.ok(context.includes("Active user-scoped procedure memories"));
     const procedureContext = context.slice(context.indexOf("Active user-scoped procedure memories"));
     assert.match(procedureContext, /Additional procedure memory was omitted/);
-    assert.ok(procedureContext.length <= 4000);
+    assert.doesNotMatch(procedureContext, /Private body/);
+    assert.ok(procedureContext.length <= 6000);
   } finally {
     await rm(root, { recursive: true, force: true });
   }
