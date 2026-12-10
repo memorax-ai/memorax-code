@@ -22,7 +22,7 @@ export const MEMORY_IMPACT_REMINDER_CONTEXT = [
 
 export function memorySkillReminderContext(memorySkillInvocation) {
   const invocation = nonEmptyString(memorySkillInvocation) ?? DEFAULT_MEMORY_SKILL_INVOCATION;
-  return `MemoraX Code reminder: proactively invoke ${invocation} whenever coding memory might help, even when uncertain; follow the skill's router to decide whether any memory operation is needed. Also use ${invocation} for global personal memory, including working rules or preferences the user wants kept, and classify the authority before reading or writing. ${PERSONAL_MEMORY_SAVE_TIMING_CONTEXT}`;
+  return `MemoraX Code reminder: proactively invoke ${invocation} whenever memory might help, even when uncertain, including when the user sends a supported document or image attachment; follow the skill's router to decide whether any memory operation is needed. Also use ${invocation} for global personal memory, including working rules or preferences the user wants kept, and classify the authority before reading or writing. ${PERSONAL_MEMORY_SAVE_TIMING_CONTEXT}`;
 }
 
 export function memorySearchGuidanceContext(memorySkillInvocation) {
@@ -46,6 +46,7 @@ export function personalMemoryReminderContext(memorySkillInvocation) {
   return [
     `MemoraX Code personal-memory reminder: Use ${invocation} when the user states a working rule or preference meant to keep applying after the current task, judged by intent rather than by trigger words such as remember, or asks to list, recall, update, forget, or delete personal memory.`,
     "Route how-to-work rules to procedure memory and communication or presentation preferences to profile memory; do not store repository facts, one-off task details, or secrets.",
+    `Also invoke ${invocation} when the user sends a supported document or image attachment unless they ask not to save it.`,
     PERSONAL_MEMORY_SAVE_TIMING_CONTEXT,
   ].join(" ");
 }

@@ -42,6 +42,7 @@ test("memorax-code is the single progressive router for all memory authorities",
   for (const reference of [
     "references/memorax-search.md",
     "references/memorax-add.md",
+    "references/work-memory.md",
     "references/repo-read.md",
     "references/repo-build.md",
     "references/repo-update.md",
@@ -88,6 +89,29 @@ test("memorax-code references keep authority and operation boundaries explicit",
   assert.match(repoRead, /Current implementation claims and code edits still require live-code verification/);
   assert.match(repoBuild, /scripts\/repo-memory\.mjs collect/);
   assert.match(repoUpdate, /scripts\/repo-memory\.mjs detect-updates/);
+});
+
+test("memorax-code routes user-sent documents and images to default proactive upload with explicit exclusions", () => {
+  const skill = readSkillFile("SKILL.md");
+  const workMemory = readSkillFile("references/work-memory.md");
+
+  assert.match(skill, /supplied or indexed documents and images \(including bare\s+attachments without accompanying text\)/);
+  assert.match(skill, /PDF, DOCX, XLSX, PPTX/);
+  assert.match(skill, /PNG, JPEG, WEBP,\s+GIF/);
+  assert.match(skill, /submit it to MemoraX by default/);
+  assert.match(skill, /Never scan the workspace or upload files merely visible or open in an editor/);
+
+  assert.match(workMemory, /proactively submit it to MemoraX by default/);
+  assert.match(workMemory, /memorax-cli add[\s\S]*--file '/);
+  assert.match(workMemory, /memorax-cli\.cmd add --file '/);
+  assert.match(workMemory, /If the user says not to save/);
+  assert.match(workMemory, /Never upload credential or secret files/);
+  assert.match(workMemory, /Do not proactively upload source code files, logs, archives/);
+  assert.match(workMemory, /Never scan\s+native conversations, crawl the workspace/);
+  assert.match(workMemory, /at most 32 MiB of encoded JSON payload/);
+  assert.match(workMemory, /at most 10 document `input_file` parts/);
+  assert.match(workMemory, /input_image/);
+  assert.match(workMemory, /input_file/);
 });
 
 test("memorax-code keeps memory-impact attribution bounded and private", () => {

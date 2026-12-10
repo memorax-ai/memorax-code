@@ -67,6 +67,7 @@ export type MemoraxAdapterOptions = {
     attempt: number;
     maxAttempts: number;
   };
+  maxPayloadBytes?: number;
 };
 
 export type MemoraxInvocationResult =
@@ -388,6 +389,12 @@ async function invokeMemoraxWriteback(
   const idempotencyKey = writebackIdempotencyKeyFromContext(context);
   if (!idempotencyKey) return { ok: false, error: "writeback idempotency key is required" };
   const payload = buildMemoraxAddPayload(config, run, messages, context, idempotencyKey, repositoryScope, addOptions.options);
+  if (
+    options.maxPayloadBytes !== undefined
+    && Buffer.byteLength(JSON.stringify(payload), "utf8") > options.maxPayloadBytes
+  ) {
+    return { ok: false, error: `writeback payload exceeds the ${options.maxPayloadBytes} byte limit` };
+  }
   try {
     const { body: raw, quota } = await callMemoAdd(config, payload, options.fetchImpl);
     recordMemoryObservabilityEvent(options, {

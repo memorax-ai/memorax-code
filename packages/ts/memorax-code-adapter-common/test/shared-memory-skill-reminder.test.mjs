@@ -7,6 +7,7 @@ import { evaluateMemorySkillReminder, markSupplementalReminderForSession } from 
 import {
   codingMemoryReminderContext,
   isMemorySkillReminderDue,
+  personalMemoryReminderContext,
   resolveMemorySkillReminderIntervalTurns,
 } from "../src/hooks/memory-skill-reminder-policy.mjs";
 
@@ -22,7 +23,13 @@ test("Jev search guidance routes through the client's canonical Search reference
     assert.equal(codingMemoryReminderContext({ ok: true, decision: "skip" }, invocation), undefined);
     const fallback = codingMemoryReminderContext({ ok: false, reason: "timeout" }, invocation);
     assert.match(fallback, /proactively invoke/);
+    assert.match(fallback, /whenever memory might help/);
+    assert.match(fallback, /supported document or image attachment/);
     assert.ok(fallback.includes(invocation ?? "$memorax-code"));
+    const personal = personalMemoryReminderContext(invocation);
+    assert.match(personal, /^MemoraX Code personal-memory reminder:/);
+    assert.match(personal, /supported document or image attachment/);
+    assert.ok(personal.includes(invocation ?? "$memorax-code"));
   }
 });
 
