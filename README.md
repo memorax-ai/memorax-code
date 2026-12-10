@@ -189,7 +189,7 @@ native database turns and requires Node.js 22.13+
 with built-in SQLite (Node.js 24 recommended). It supports ordinary prompts,
 edited resends, and continuations bound to an observed preceding turn; interrupted
 or ambiguously correlated content is skipped. Prompt Hooks inject trusted User
-Profile preferences on the first eligible turn and Procedure Memory on the
+Profile preferences on the first eligible turn and the Procedure Memory index on the
 configured reminder cadence. The default Procedure cadence is turns 1, 6, and
 11 (then every five turns). After a recorded compaction is verified against the
 native database, the next nonempty, registered prompt restores Profile and
@@ -309,7 +309,7 @@ unclear.
 | --- | --- |
 | **Background memory writeback** | Extracts reusable knowledge from completed turns and writes it to Coding Memory in the background. |
 | **Preference continuity** | Records User Profile preferences and injects them into future tasks on a configured cadence. |
-| **Procedure reuse** | Records reusable task procedures and reminds future agents to apply them. |
+| **Procedure reuse** | Hook reminders list saved topics by filename, title, and when to use them. The agent reads the matching file in full before acting and leaves unrelated procedures unopened. |
 | **Visible memory impact** | In Codex, Claude Code, CodeBuddy CLI, WorkBuddy, DeepSeek Harness, OpenCode, Trae, Cursor, Qoder, Antigravity, and Pi, opens the final answer with a brief natural-language note when an explicit Coding Memory Search or a Repo, Procedure, or Profile Memory available to the current turn materially guided the task. |
 | **Background Repo Memory maintenance** | Maintains one shared baseline from the locally known default branch. Any worktree can trigger a build or policy-driven update; all branches reuse the map and verify current source without per-worktree builds. Existing local bundles are preserved. Trae and Pi use the Skill without a background worker; Cursor, Qoder, and Antigravity use their native subagents. |
 | **Active memory control** | Lets you search and add memory through the bundled MemoraX Code skill or the CLI. |

@@ -978,7 +978,7 @@ test("starts at most one personal-context worker for a Turn and compaction gener
 
 test("loads personal context through a bounded worker process", async () => {
   const profileContext = "偏".repeat(4_000);
-  const procedureContext = "程".repeat(4_000);
+  const procedureContext = "程".repeat(6_000);
   const invocation = {};
   const env = { MEMORAX_CODE_HOME: "/memorax-home" };
   const spawnImpl = (executable, args, options) => {

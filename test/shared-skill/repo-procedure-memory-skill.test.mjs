@@ -33,6 +33,12 @@ test("memorax-code routes global personal procedure reads and writes", () => {
   assert.match(readReference, /--home <memorax-code-home>/);
   assert.match(readReference, /do not require Git, a repository root, or a worktree/);
   assert.match(readReference, /no global procedure file, semantic index/);
+  assert.match(readReference, /compact directory index from the direct topic files/);
+  assert.match(readReference, /absolute `Procedure directory:` path/);
+  assert.match(readReference, /filename, title, and `Use when:` trigger/);
+  assert.match(readReference, /`Summary:` shows its first body line/);
+  assert.match(readReference, /read that specific `\.md` file in full from the listed directory before acting/);
+  assert.match(readReference, /Do not guess the steps from the index or read unrelated procedure files/);
   assert.match(readReference, /do not create it during a read/);
   assert.match(readReference, /Do not write, normalize, migrate, repair, or delete memory/);
 
@@ -41,6 +47,7 @@ test("memorax-code routes global personal procedure reads and writes", () => {
   assert.match(writeReference, /ask one short question at the end of the answer, never before or during the task/);
   assert.match(writeReference, /Merge a single rule into the closest existing topic/);
   assert.match(writeReference, /Write `Use when:` narrowly/);
+  assert.match(writeReference, /Start each topic with a clear `# <Title>` heading and a concise `Use when:` line/);
   assert.doesNotMatch(writeReference, /Require the user to explicitly ask/);
   assert.match(writeReference, /\$MEMORAX_CODE_HOME\/personal-memory\/procedure-memory\//);
   assert.match(writeReference, /user_profile_memory\.v0\.1/);

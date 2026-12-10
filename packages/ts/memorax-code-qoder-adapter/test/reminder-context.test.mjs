@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { fixture, hook, hookInput, json } from "./support.mjs";
 
 const PROFILE_MARKER = "SYNTHETIC_PROFILE_CONTEXT";
-const PROCEDURE_MARKER = "SYNTHETIC_PROCEDURE_CONTEXT";
+const PROCEDURE_ENTRY = "- synthetic.md — Synthetic procedure | Summary: During a fixture run.";
 
 test("first and periodic reminders inject personal context without counting duplicate native turns", async (t) => {
   const f = await fixture(t, { server: true });
@@ -16,7 +16,8 @@ test("first and periodic reminders inject personal context without counting dupl
   for (let turn = 1; turn <= 11; turn += 1) {
     const context = await submit(f, turn);
     if (context.includes(PROFILE_MARKER)) profileTurns.push(turn);
-    if (context.includes(PROCEDURE_MARKER)) procedureTurns.push(turn);
+    if (context.includes(PROCEDURE_ENTRY)) procedureTurns.push(turn);
+    assert.doesNotMatch(context, /Inspect the fixture output/);
     assert.equal(await submit(f, turn), "");
   }
   assert.deepEqual(profileTurns, [1]);
@@ -39,7 +40,7 @@ test("resume preserves reminder cadence while a new native session receives init
   const newSession = "qoder-new-session";
   const context = await submit(f, 1, { session_id: newSession });
   assert.match(context, new RegExp(PROFILE_MARKER));
-  assert.match(context, new RegExp(PROCEDURE_MARKER));
+  assert.ok(context.includes(PROCEDURE_ENTRY));
   assert.equal((await reminderState(f)).turnCount, 2);
   assert.equal((await reminderState(f, newSession)).turnCount, 1);
 });
@@ -61,7 +62,7 @@ test("SessionStart compact refreshes Profile once on the next prompt without res
   assert.match(context, new RegExp(refreshedProfile));
   assert.match(context, /personal-memory reminder/);
   assert.equal(context.includes(PROFILE_MARKER), false);
-  assert.equal(context.includes(PROCEDURE_MARKER), false);
+  assert.equal(context.includes(PROCEDURE_ENTRY), false);
   assert.equal((await reminderState(f)).supplementalReminderPending, false);
   assert.equal(await submit(f, 3), "");
   assert.equal((await reminderState(f)).turnCount, 3);
@@ -102,7 +103,7 @@ test("Backend loss between SessionStart and Submit retains local context without
   const result = await hook(f, hookInput(f), { MEMORAX_CODE_BACKEND_URL: backendUrl });
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, new RegExp(PROFILE_MARKER));
-  assert.match(result.stdout, new RegExp(PROCEDURE_MARKER));
+  assert.ok(result.stdout.includes(PROCEDURE_ENTRY));
   assert.equal(existsSync(marker), false);
   assert.equal((await reminderState(f)).turnCount, 1);
 });
@@ -129,5 +130,5 @@ async function writePersonalContext(f, description = PROFILE_MARKER) {
     "- Confidence: explicit", "- Created: 2026-01-01", "- Updated: 2026-01-01",
     `- Description: ${description}`, "- Applies when: Synthetic adapter tests.", "- Do not apply when: -", "",
   ].join("\n"));
-  await writeFile(join(personalHome, "procedure-memory", "synthetic.md"), `# Synthetic procedure\n\n${PROCEDURE_MARKER}\n`);
+  await writeFile(join(personalHome, "procedure-memory", "synthetic.md"), "# Synthetic procedure\n\nDuring a fixture run.\nInspect the fixture output.\n");
 }

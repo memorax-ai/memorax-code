@@ -1777,7 +1777,7 @@ test("an installed DSH plugin reads the selected environment home's personal con
   for (const [home, marker] of [[memoraxCodeHome, "selected procedure"], [neighbor, "neighbor procedure"]]) {
     const directory = join(home, "personal-memory", "procedure-memory");
     mkdirSync(directory, { recursive: true });
-    writeFileSync(join(directory, "fixture.md"), marker);
+    writeFileSync(join(directory, "fixture.md"), `# Testing\nUse when: ${marker}\nRun the selected checks.\n`);
   }
 
   t.mock.method(globalThis, "fetch", async () => Response.json({ ok: true, service: "memorax-code-backend" }));
@@ -1800,8 +1800,9 @@ test("an installed DSH plugin reads the selected environment home's personal con
     ] }),
   );
   const injected = decision.messages.at(-1).content[0].text;
-  assert.match(injected, /selected procedure/);
-  assert.doesNotMatch(injected, /neighbor procedure/);
+  assert.ok(injected.includes(`Procedure directory: ${join(memoraxCodeHome, "personal-memory", "procedure-memory")}`));
+  assert.ok(injected.includes("- fixture.md — Testing | Use when: selected procedure"));
+  assert.doesNotMatch(injected, /neighbor procedure|Run the selected checks/);
 
   writeJson(statePath, { ...priorState, memoraxCodeHome: neighbor });
   listeners.clear();

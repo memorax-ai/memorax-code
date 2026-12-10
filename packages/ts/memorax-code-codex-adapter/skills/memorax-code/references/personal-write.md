@@ -104,8 +104,9 @@ Choose the closest existing topic file before writing:
 - If it is unclear whether the change is durable or only applies to the current task: ask the user.
 
 Merge a single rule into the closest existing topic instead of creating one file
-per rule. Procedure context is budgeted, so keep each topic concise and update
-rules in place rather than appending variants. Write `Use when:` narrowly
+per rule. Start each topic with a clear `# <Title>` heading and a concise
+`Use when:` line. Hook reminders use these fields to tell the agent which
+file to read in full. Write `Use when:` narrowly
 enough that a rule learned for one repository, tool, or environment does not
 apply everywhere, and name that repository, tool, or environment when the rule
 depends on it.

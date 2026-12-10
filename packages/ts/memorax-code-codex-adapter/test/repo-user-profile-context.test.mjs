@@ -186,6 +186,7 @@ test("preference and procedure contexts stay in one ordered payload", async () =
     assert.ok(context.includes(PROFILE_REMINDER_CONTEXT));
     assert.ok(context.includes("Active user-scoped preferences"));
     assert.ok(context.includes("Active user-scoped procedure memories"));
+    assert.ok(context.includes("- pull-request.md — Pull Request | Summary: 1. Create pull requests as drafts."));
     assert.ok(context.indexOf(MEMORY_REMINDER_CONTEXT) < context.indexOf(PROFILE_REMINDER_CONTEXT));
     assert.ok(context.indexOf(PROFILE_REMINDER_CONTEXT) < context.indexOf("Active user-scoped preferences"));
     assert.ok(context.indexOf("Active user-scoped preferences") < context.indexOf("Active user-scoped procedure memories"));
@@ -220,7 +221,7 @@ test("global personal contexts ignore the native workspace and trace the injecte
     }, { MEMORAX_CODE_HOME: memoraxCodeHome });
     const unavailableContext = reminderContext(unavailable.stdout);
     assert.match(unavailableContext, /Description: global profile/);
-    assert.match(unavailableContext, /Global procedure/);
+    assert.ok(unavailableContext.includes("- global.md — Global procedure"));
 
     const authorized = await runHook(hookPath, {
       hook_event_name: "UserPromptSubmit",
@@ -232,7 +233,7 @@ test("global personal contexts ignore the native workspace and trace the injecte
     }, { MEMORAX_CODE_HOME: memoraxCodeHome });
     const authorizedContext = reminderContext(authorized.stdout);
     assert.match(authorizedContext, /Description: global profile/);
-    assert.match(authorizedContext, /Global procedure/);
+    assert.ok(authorizedContext.includes("- global.md — Global procedure"));
     assert.doesNotMatch(authorizedContext, /repo profile|repo procedure/);
 
     const unavailableRequests = authorizedBackendRequests.filter(
@@ -305,7 +306,7 @@ test("Codex injects global personal memory when Turn registration fails", async 
       assert.ok(context.startsWith(MEMORY_REMINDER_CONTEXT), fixture.name);
       assert.ok(context.includes(PROFILE_REMINDER_CONTEXT), fixture.name);
       assert.match(context, /Description: Global preference/, fixture.name);
-      assert.match(context, /# Global procedure/, fixture.name);
+      assert.ok(context.includes("- global.md — Global procedure"), fixture.name);
       // Search guidance and the reminder trace still require an accepted Turn.
       assert.deepEqual(requests, fixture.url ? [] : ["/memory/turn-start"]);
     }
@@ -337,7 +338,8 @@ test("native Codex prompts evaluate Jev independently of personal-memory cadence
     assert.equal(first.code, 0, first.stderr);
     const firstContext = reminderContext(first.stdout);
     assert.match(firstContext, /Prefer concise fixture responses/);
-    assert.match(firstContext, /Run the focused fixture test first/);
+    const entry = "- fixture-testing.md — Fixture testing | Summary: Run the focused fixture test first.";
+    assert.ok(firstContext.includes(entry));
     assert.doesNotMatch(firstContext, /proactively invoke|Jev selected/);
 
     const second = await prompt(2);
@@ -358,7 +360,7 @@ test("native Codex prompts evaluate Jev independently of personal-memory cadence
     const fourth = await prompt(4);
     assert.equal(fourth.code, 0, fourth.stderr);
     const fourthContext = reminderContext(fourth.stdout);
-    assert.match(fourthContext, /Run the focused fixture test first/);
+    assert.ok(fourthContext.includes(entry));
     assert.doesNotMatch(fourthContext, /Prefer concise fixture responses|proactively invoke|Jev selected/);
     const requests = authorizedBackendRequests.filter(({ body }) => body.sessionId === sessionId);
     const guidance = requests.filter(({ path }) => path === "/memory/search-guidance");

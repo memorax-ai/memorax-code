@@ -30,6 +30,7 @@ const PNPM_SPEC = "pnpm@10.33.2";
 const RECALL = "MEMORAX_DSH_E2E_RECALL_7D49";
 const USER_PROFILE = "MEMORAX_DSH_E2E_USER_PROFILE_C42A";
 const PROCEDURE_MEMORY = "MEMORAX_DSH_E2E_PROCEDURE_8F13";
+const PROCEDURE_STEP = "Inspect the persisted DSH session events.";
 const MEMORY_REMINDER = "MemoraX Code reminder: proactively invoke /memorax-code";
 const PERSONAL_MEMORY_REMINDER = "MemoraX Code personal-memory reminder: Use /memorax-code";
 const REASONING = "MEMORAX_DSH_E2E_REASONING_B31C";
@@ -339,7 +340,7 @@ async function main() {
   assert.ok(firstModelRequest);
   assert.doesNotMatch(JSON.stringify(firstModelRequest.body), new RegExp(RECALL));
   assert.match(JSON.stringify(firstModelRequest.body), new RegExp(USER_PROFILE));
-  assert.match(JSON.stringify(firstModelRequest.body), new RegExp(PROCEDURE_MEMORY));
+  assertProcedureIndex(JSON.stringify(firstModelRequest.body), paths.memoraxHome);
   assert.match(JSON.stringify(firstModelRequest.body), new RegExp(MEMORY_REMINDER));
   assert.match(JSON.stringify(firstModelRequest.body), new RegExp(PERSONAL_MEMORY_REMINDER));
   const firstSessionEntry = [...(await snapshotFiles(sessionsRoot)).entries()]
@@ -350,7 +351,7 @@ async function main() {
   assert.ok(typeof firstSessionId === "string" && firstSessionId);
   assert.doesNotMatch(firstSession, new RegExp(RECALL));
   assert.match(firstSession, new RegExp(USER_PROFILE));
-  assert.match(firstSession, new RegExp(PROCEDURE_MEMORY));
+  assertProcedureIndex(firstSession, paths.memoraxHome);
   assert.match(firstSession, new RegExp(MEMORY_REMINDER));
   assert.match(firstSession, new RegExp(PERSONAL_MEMORY_REMINDER));
   assert.match(firstSession, new RegExp(REASONING));
@@ -592,10 +593,19 @@ function assertAdd(request, prompt) {
   assert.doesNotMatch(serialized, new RegExp(RECALL));
   assert.doesNotMatch(serialized, new RegExp(USER_PROFILE));
   assert.doesNotMatch(serialized, new RegExp(PROCEDURE_MEMORY));
+  assert.equal(serialized.includes(PROCEDURE_STEP), false);
   assert.doesNotMatch(serialized, /MemoraX Code reminder:/);
   assert.doesNotMatch(serialized, /MemoraX Code personal-memory reminder:/);
   assert.doesNotMatch(serialized, new RegExp(REASONING));
   assert.doesNotMatch(serialized, /skill_content/);
+}
+
+function assertProcedureIndex(serialized, home) {
+  const directory = join(home, "personal-memory", "procedure-memory");
+  const encodedDirectory = JSON.stringify(directory).slice(1, -1);
+  assert.ok(serialized.includes(`Procedure directory: ${encodedDirectory}`));
+  assert.ok(serialized.includes(`- dsh-e2e.md — DSH E2E Procedure | Use when: ${PROCEDURE_MEMORY}`));
+  assert.equal(serialized.includes(PROCEDURE_STEP), false);
 }
 
 async function writePersonalContextFixtures(memoraxHome) {
@@ -636,7 +646,9 @@ async function writePersonalContextFixtures(memoraxHome) {
   await writeFile(join(procedureRoot, "dsh-e2e.md"), [
     "# DSH E2E Procedure",
     "",
-    `Use ${PROCEDURE_MEMORY} only as an injected-context marker.`,
+    `Use when: ${PROCEDURE_MEMORY}`,
+    "",
+    PROCEDURE_STEP,
     "",
   ].join("\n"));
 }

@@ -7,6 +7,8 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 import { disableTraeAdapter, enableTraeAdapter } from "../src/config.mjs";
 
+const procedureEntry = "- testing.md — Testing workflow | Use when: changing the Trae adapter.";
+
 test("Trae UserPromptSubmit records one Turn and injects local memory reminders", async () => {
   const fixture = await createFixture("prompt", { withProcedureMemory: true });
   try {
@@ -22,7 +24,9 @@ test("Trae UserPromptSubmit records one Turn and injects local memory reminders"
     assert.equal(output.hookSpecificOutput.hookEventName, "UserPromptSubmit");
     assert.match(output.hookSpecificOutput.additionalContext, /^MemoraX Code reminder:/);
     assert.match(output.hookSpecificOutput.additionalContext, /Natural final-answer mention for supported coding agents:/);
-    assert.match(output.hookSpecificOutput.additionalContext, /Run the focused Trae adapter test first/);
+    assert.ok(output.hookSpecificOutput.additionalContext.includes(procedureEntry));
+    assert.ok(output.hookSpecificOutput.additionalContext.includes(`Procedure directory: ${join(fixture.root, "personal-memory", "procedure-memory")}`));
+    assert.doesNotMatch(output.hookSpecificOutput.additionalContext, /Run the focused Trae adapter test first/);
 
     const turnStart = fixture.requests.find((request) => request.path === "/memory/turn-start");
     assert.equal(turnStart.body.client, "trae");
@@ -271,7 +275,7 @@ test("Trae restores global Profile after compact and keeps procedures on turns 1
       const output = result.stdout ? JSON.parse(result.stdout) : undefined;
       const context = output?.hookSpecificOutput?.additionalContext ?? "";
       assert.equal(context.includes("Prefer concise Trae answers"), scenario.profile);
-      assert.equal(context.includes("Run the focused Trae adapter test first"), scenario.procedure);
+      assert.equal(context.includes(procedureEntry), scenario.procedure);
       assert.equal(context.includes("MemoraX Code reminder:"), scenario.procedure);
       assert.equal(context.includes("MemoraX Code personal-memory reminder:"), scenario.profile);
       if (scenario.triggers.length) {
@@ -300,7 +304,7 @@ test("Trae restores global Profile after compact and keeps procedures on turns 1
     const context = JSON.parse(shared.stdout).hookSpecificOutput.additionalContext;
     assert.match(context, /MemoraX Code reminder:/);
     assert.match(context, /Prefer concise Trae answers/);
-    assert.match(context, /Run the focused Trae adapter test first/);
+    assert.ok(context.includes(procedureEntry));
   } finally {
     await fixture.close();
   }
@@ -437,7 +441,7 @@ async function createProcedureMemory(home) {
   await mkdir(join(home, "personal-memory", "procedure-memory"), { recursive: true });
   await writeFile(
     join(home, "personal-memory", "procedure-memory", "testing.md"),
-    "# Testing workflow\n\nRun the focused Trae adapter test first.\n",
+    "# Testing workflow\nUse when: changing the Trae adapter.\n\nRun the focused Trae adapter test first.\n",
   );
 }
 

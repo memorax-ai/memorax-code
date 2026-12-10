@@ -118,6 +118,8 @@ test("memorax-code keeps memory-impact attribution bounded and private", () => {
   const router = readSkillFile("SKILL.md");
 
   assert.match(router, /A Search or read alone is insufficient/);
+  assert.match(router, /Seeing a Procedure Memory index entry does not count/);
+  assert.match(router, /read its full topic file and applied it to the task/);
   assert.match(router, /must literally include `MemoraX Code` and the generic label `Memory`/);
   assert.match(router, /do not include HTML or XML comments, Markdown markers, tags, zero-width text, hidden control text, or metadata/i);
   assert.doesNotMatch(router, /memorax-impact/);

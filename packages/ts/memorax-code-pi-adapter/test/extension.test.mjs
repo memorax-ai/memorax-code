@@ -38,7 +38,7 @@ test("post-compaction context uses the shared profile and procedure policies; qu
   ctx.hasUI = false;
   const procedures = join(paths.memoraxCodeHome, "personal-memory", "procedure-memory");
   mkdirSync(procedures, { recursive: true });
-  writeFileSync(join(procedures, "fixture.md"), "# Testing\nCheck fixture output.");
+  writeFileSync(join(procedures, "fixture.md"), "# Testing\nUse when: validating fixtures.\nCheck fixture output.");
   const profile = join(paths.memoraxCodeHome, "personal-memory", "user-profile");
   mkdirSync(profile, { recursive: true });
   writeFileSync(join(profile, "preferences.md"), [
@@ -49,13 +49,16 @@ test("post-compaction context uses the shared profile and procedure policies; qu
   await emit("session_start");
   const { result } = await submit("first", undefined, { systemPromptOptions: undefined });
   assert.match(result.systemPrompt, /^Native system\n\n/);
-  assert.match(result.systemPrompt, /Check fixture output/);
+  assert.ok(result.systemPrompt.includes(`Procedure directory: ${procedures}`));
+  assert.ok(result.systemPrompt.includes("- fixture.md — Testing | Use when: validating fixtures."));
+  assert.doesNotMatch(result.systemPrompt, /Check fixture output/);
   assert.match(result.systemPrompt, /Use the fixture notation/);
   assert.ok(!result.systemPrompt.includes("Fixture quota notice"));
   await emit("agent_settled", { aborted: true });
   await emit("session_compact");
   const after = await submit("after compaction");
   assert.match(after.start.systemPromptOptions.sections.memorax_code, /Use the fixture notation/);
+  assert.doesNotMatch(after.start.systemPromptOptions.sections.memorax_code, /Procedure directory:/);
   assert.ok(posts("/memory/skill-reminder").at(-1).triggers.includes("post_compaction"));
   assert.deepEqual(notices, []);
 });

@@ -652,8 +652,8 @@ post-compaction reminders; shell environment inheritance is not required.
 
 After the Backend confirms turn registration, `beforeSubmitPrompt` returns shared Skill
 reminders and local personal-memory context through native `additional_context`.
-User Profile preferences are included on the first eligible turn; Procedure
-Memory follows the first-turn and configured reminder cadence. Personal contents
+User Profile preferences are included on the first eligible turn; the Procedure
+Memory directory index follows the first-turn and configured reminder cadence. Both
 are read from `$MEMORAX_CODE_HOME/personal-memory/`, independently of the
 current repository and any Backend worktree result.
 
@@ -756,7 +756,7 @@ completed chain proves the exact original human prompt. Native task notification
 do not enter automatic Add. A user who pastes the same notification shape can
 receive delayed automatic Add, but no immediate guidance or reminder for that turn.
 
-Profile context is injected on the first prompt; Procedure context follows the
+Profile context is injected on the first prompt; the procedure index follows the
 configured reminder interval. Successful native compaction emits
 `SessionStart(source=compact)`, so the next prompt refreshes Profile context and
 the personal-memory reminder once without resetting the interval. Resuming the
@@ -1345,6 +1345,12 @@ selects their home, defaulting to `~/.memorax-code`. User Profile lives in
 across repositories and non-Git workspaces. Applicability conditions may still
 limit a preference or procedure to a particular task or environment.
 
+Each procedure file is a topic. Give it a `# <Title>` and a concise `Use when:`
+line so agents can recognize when to read it. Reminders build the index directly
+from these files; there is no index file to maintain. A missing title defaults
+to the filename without its extension. A topic without a trigger shows its first
+body line as `Summary:`, if available.
+
 `memorax-code user-profile <list|add|update|delete>` uses that default home or an
 explicit `--home DIR`; it does not accept a repository argument. Existing
 `.repo_memory` personal-memory files are ignored without migration or fallback.
@@ -1356,14 +1362,21 @@ Repo Memory remains repository-local.
 override is `MEMORAX_CODE_MEMORY_SKILL_REMINDER_INTERVAL_TURNS`. A positive
 value controls the native skill reminder cadence for supported client
 sessions, beginning with the first eligible prompt or Turn. The same interval
-controls global Procedure Memory (by default on turns 1, 6, and 11). User Profile preferences are
-applied on first observation and, in integrations with a native compaction
-completion signal, restored with a personal-memory reminder after successful
+delivers the Procedure Memory directory index (by default on turns 1, 6, and 11).
+The reminder gives the absolute procedure directory and one line per topic,
+rather than full procedure bodies. When a topic matches the task, the agent reads that
+file in full before acting and leaves unrelated files unopened. The index is
+limited to 6,000 characters and 100 files. A notice marks topics omitted from
+the index, including unreadable, symlinked, or over-64-KiB files.
+
+User Profile preferences are injected directly on first observation and,
+in integrations with a native compaction completion signal, restored with a
+personal-memory reminder after successful
 context compaction. These local contexts remain separate from automatic
 writeback content.
 Cursor supplies a generic reminder at session start and uses the shared first-turn
 and periodic cadence after the Backend confirms turn registration. It injects trusted User
-Profile preferences on the first eligible turn and Procedure Memory with that
+Profile preferences on the first eligible turn and the procedure index with that
 cadence, and its Skill can also read authorized repository memory explicitly. After
 an accepted turn-start with an authorized Git worktree, Cursor schedules the
 supervised missing-bundle build described below.
