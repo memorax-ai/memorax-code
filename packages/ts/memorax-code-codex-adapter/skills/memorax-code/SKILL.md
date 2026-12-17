@@ -1,25 +1,28 @@
 ---
 name: memorax-code
 description: >-
-  Use this skill as the single router for persistent coding, repository-local,
-  and user-global personal memory. Invoke it whenever a request may involve
-  prior-work knowledge, supplied or indexed documents and images (including bare
-  attachments without accompanying text), business discussions, repository memory, reusable procedures or rules,
-  durable profile or interaction preferences, or information worth retaining
-  beyond the current task. This applies without memory wording, including
-  habits, preferences, checklists, action sequences, prerequisites, gates,
-  exceptions, validation rules, communication style, preferred language, or
-  result presentation. Classify the request as coding memory, repository
-  memory, personal procedure memory, personal profile memory, work memory, or
-  no persistent memory. Reuse relevant coding-memory results from this
-  conversation. Let the selected operation decide whether to search. Prefer this
-  router over underlying memory workflows. Ask one focused question only if the
-  memory authority is ambiguous.
+  Use this single router for persistent coding, repository-local, work, and
+  user-global personal memory across conversations and agents.
+  If key context is missing, invoke it BEFORE answering or seeking clarification:
+  (1) recalling what was asked, discussed, tried, written, or decided, even
+  without the word "memory";
+  (2) continuing previous work when the request relies on information from
+  earlier tasks, deliverables, or templates that is not provided in the
+  current conversation or attachments; or
+  (3) retrieving prior fixes, coding or work decisions, meeting agreements,
+  business discussions, repo memory, indexed documents or images, or saved
+  preferences.
+  Also invoke it for user-sent documents or images, even without text.
+  Use it to save verified coding lessons, work decisions, reusable procedures,
+  rules, checklists, or lasting preferences (communication style,
+  preferred language, result presentation).
+  Skip self-contained one-off tasks and general or real-time Q&A unless
+  recall, saving, or upload is needed.
 ---
 
 # MemoraX Code
 
-Classify the requested memory authority first, then its operation. Load only the matching reference unless the request genuinely spans authorities or operations.
+Classify the requested memory authority first, then its operation. Load only the matching reference unless the request genuinely spans authorities or operations. Reuse relevant coding-memory results from this conversation when they already cover the facts needed. Follow the selected operation reference to decide whether to search or add.
 
 After selecting an operation reference, read it completely in a standalone
 tool call and wait for the full result before constructing or executing that

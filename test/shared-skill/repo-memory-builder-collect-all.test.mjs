@@ -581,7 +581,7 @@ test("memorax-code routes repo-build to app-neutral guidance", () => {
   const skill = readFileSync(join(builderSkillRoot, "references", "repo-build.md"), "utf8");
   const router = readFileSync(join(builderSkillRoot, "SKILL.md"), "utf8");
 
-  assert.match(router, /single router for persistent coding, repository-local,\s+and user-global personal memory/);
+  assert.match(router, /single router for persistent coding, repository-local, work, and\s+user-global personal memory/);
   assert.match(router, /### Repo Memory/);
   assert.match(router, /references\/repo-build\.md/);
   assert.match(skill, /first-time creation, full rebuilds, or full refreshes/);
