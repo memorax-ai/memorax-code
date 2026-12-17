@@ -24,6 +24,92 @@ function readSkillFile(path) {
   return readFileSync(join(skillRoot, path), "utf8");
 }
 
+function parseSkillFrontmatterDescription(markdown) {
+  const match = markdown.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/);
+  assert.ok(match, "SKILL.md must start with YAML frontmatter");
+  const lines = match[1].split(/\r?\n/);
+  const descIndex = lines.findIndex((line) => /^description:\s*/.test(line));
+  assert.notEqual(descIndex, -1, "SKILL.md frontmatter must declare description");
+  const headerValue = lines[descIndex].replace(/^description:\s*/, "").trim();
+
+  if (!/^[>|][+-]?$/.test(headerValue)) {
+    assert.ok(headerValue.length > 0, "SKILL.md frontmatter description must not be empty");
+    if (
+      (headerValue.startsWith('"') && headerValue.endsWith('"')) ||
+      (headerValue.startsWith("'") && headerValue.endsWith("'"))
+    ) {
+      return headerValue.slice(1, -1);
+    }
+    return headerValue;
+  }
+
+  const blockLines = [];
+  for (let i = descIndex + 1; i < lines.length; i += 1) {
+    const line = lines[i];
+    if (line.trim() === "") {
+      blockLines.push("");
+      continue;
+    }
+    if (!/^[ \t]/.test(line)) {
+      break;
+    }
+    blockLines.push(line);
+  }
+  const nonEmpty = blockLines.filter((line) => line.length > 0);
+  assert.ok(nonEmpty.length > 0, "SKILL.md block description must not be empty");
+  const indent = Math.min(...nonEmpty.map((line) => line.match(/^ */)[0].length));
+  assert.ok(indent > 0, "SKILL.md block description lines must be indented");
+  const dedented = blockLines.map((line) => (line.length >= indent ? line.slice(indent) : ""));
+
+  const style = headerValue[0];
+  const chomp = headerValue[1] ?? "";
+  let trailingBlanks = 0;
+  while (dedented.length > 0 && dedented[dedented.length - 1] === "") {
+    dedented.pop();
+    trailingBlanks += 1;
+  }
+
+  let body;
+  if (style === "|") {
+    body = dedented.join("\n");
+  } else {
+    const parts = [];
+    let blankRun = 0;
+    for (const line of dedented) {
+      if (line === "") {
+        blankRun += 1;
+      } else {
+        if (parts.length > 0) {
+          parts.push(blankRun > 0 ? "\n".repeat(blankRun) : " ");
+        }
+        parts.push(line);
+        blankRun = 0;
+      }
+    }
+    body = parts.join("");
+  }
+
+  if (chomp === "-") return body;
+  if (chomp === "+") return `${body}${"\n".repeat(1 + trailingBlanks)}`;
+  return `${body}\n`;
+}
+
+test("memorax-code frontmatter description stays within the 1024-character skill spec limit", () => {
+  const skill = readSkillFile("SKILL.md");
+  const description = parseSkillFrontmatterDescription(skill);
+  const length = [...description].length;
+
+  assert.ok(length >= 1 && length <= 1024, `SKILL.md description length ${length} must be within 1..1024 characters`);
+  assert.doesNotMatch(description, /[<>]/, "SKILL.md description must not contain angle brackets");
+  assert.match(description, /single router for persistent coding, repository-local, work, and user-global personal memory across conversations and agents/);
+  assert.match(description, /invoke it BEFORE answering or seeking clarification/);
+  assert.match(description, /indexed documents or images/);
+  assert.match(description, /user-sent documents or images, even without text/);
+  assert.match(description, /Skip self-contained one-off tasks/);
+  assert.match(skill, /Reuse relevant coding-memory results from this conversation when they already cover the facts needed\./);
+  assert.match(skill, /Follow the selected operation reference to decide whether to search or add\./);
+});
+
 test("memorax-code is the single progressive router for all memory authorities", () => {
   const skill = readSkillFile("SKILL.md");
 
@@ -95,7 +181,9 @@ test("memorax-code routes user-sent documents and images to default proactive up
   const skill = readSkillFile("SKILL.md");
   const workMemory = readSkillFile("references/work-memory.md");
 
-  assert.match(skill, /supplied or indexed documents and images \(including bare\s+attachments without accompanying text\)/);
+  assert.match(skill, /indexed documents or images/);
+  assert.match(skill, /user-sent documents or images, even without text/);
+  assert.match(skill, /bare attachment with no accompanying request/);
   assert.match(skill, /PDF, DOCX, XLSX, PPTX/);
   assert.match(skill, /PNG, JPEG, WEBP,\s+GIF/);
   assert.match(skill, /submit it to MemoraX by default/);
