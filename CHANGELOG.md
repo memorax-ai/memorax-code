@@ -6,6 +6,19 @@ behavior.
 
 ## Unreleased
 
+## [0.1.29] - 2026-12-17
+
+### Changed
+
+- Refined the shared `memorax-code` Skill frontmatter `description` to
+  1,017 characters (within the 1,024-character Agent Skills limit), clarifying
+  missing-context recall (explicit history recall, continuing prior tasks or
+  templates not provided in the conversation or attachments, and indexed
+  documents or images), standalone user-sent document/image upload, active
+  memory saving, and self-contained one-off/general/real-time Q&A exclusions,
+  while moving post-open result-reuse and search/add delegation rules into the
+  Skill body.
+
 ## [0.1.28] - 2026-12-10
 
 ### Added
