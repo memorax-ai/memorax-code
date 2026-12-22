@@ -223,6 +223,24 @@ function redactPrefix(
     ? [...text.matchAll(/(?:^|[^A-Za-z0-9_])(?:\\*["])?search_id(?:\\*["])?[ \t]*:[ \t]*(?:\\*["])?([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})(?![A-Za-z0-9-])/gim)]
       .map(match => ({ start: match.index! + match[0].lastIndexOf(match[1]), end: match.index! + match[0].lastIndexOf(match[1]) + match[1].length }))
     : [];
+  // An escaped newline ends in a literal "n". Inspect only successful
+  // Codex executor frames and keep the receipt UUID, never adjacent fields.
+  if (options.preserveSearchIds && /^Script completed\r?\n(?:Wall time [\d.]+ seconds\r?\n)?Output:\r?\n/.test(text)) {
+    for (const line of text.matchAll(/^\{[^\r\n]*\}\s*$/gm)) {
+      let frame;
+      try { frame = JSON.parse(line[0]); } catch { continue; }
+      if (frame?.exit_code !== 0 || frame.session_id != null || frame.ok === false ||
+          typeof frame.output !== "string") continue;
+      const output = /"output"[ \t]*:[ \t]*("(?:[^"\\]|\\.)*")/.exec(line[0]);
+      if (!output || JSON.parse(output[1]) !== frame.output) continue;
+      const start = line.index! + output.index + output[0].length - output[1].length;
+      const header = /(?:^"|(?:\\r)?\\n)search_id: ([0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12})(?=(?:\\r)?\\n<memories>(?:(?:\\r)?\\n|"$))/g;
+      for (const match of output[1].matchAll(header)) {
+        const end = start + match.index! + match[0].length;
+        searchIds.push({ start: end - match[1].length, end });
+      }
+    }
+  }
   const selected = mergeOverlappingSpans(spans.filter(span =>
     !((span.kind === "OPAQUE_ID" || span.kind === "LONG_NUMBER")
       && searchIds.some(id => span.start >= id.start && span.end <= id.end))))

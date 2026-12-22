@@ -212,6 +212,31 @@ test("tool outputs retain only search_id UUIDs through nested and truncated wrap
   }
 });
 
+test("Codex escaped receipts preserve only the search ID in completed executor output", () => {
+  const id = "422e3c56-1f18-428d-96c6-e25118c1e195";
+  const other = "522e3c56-1f18-428d-96c6-e25118c1e195";
+  const receipt = `search_id: ${id}\n<memories>\nitem: ${other}\n</memories>`;
+  const notice = "Warning: truncated output (original token count: 1309)\nTotal output lines: 10\n\n";
+  for (const [frame, keep] of [
+    [{ exit_code: 0, output: notice + receipt }, true],
+    [{ exit_code: 0, output: `ordinary log\r\n${receipt}\nend` }, true],
+    [{ exit_code: 1, output: notice + receipt }, false],
+    [{ exit_code: 0, session_id: 17, output: notice + receipt }, false],
+    [{ exit_code: 0, output: `log\nsearch_id: ${id}\nno receipt` }, false],
+  ]) {
+    const output = `Script completed\nWall time 0.5 seconds\nOutput:\n\n${JSON.stringify(frame)}`;
+    const turn = baseTurn();
+    turn.items.splice(1, 0,
+      { type: "custom_tool_call", call_id: "exec-1", name: "exec", input: output },
+      { type: "custom_tool_call_output", call_id: "exec-1", output },
+    );
+    const { items } = prepareCodingSessionTurn(turn);
+    assert.equal(items[2].output.includes(id), keep);
+    assert.ok(!items[2].output.includes(other));
+    assert.ok(!items[1].input.includes(id));
+  }
+});
+
 test("search_id exceptions cannot override credential spans", () => {
   const id = "422e3c56-1f18-428d-96c6-e25118c1e195";
   for (const output of [
