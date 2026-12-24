@@ -212,6 +212,28 @@ test("tool outputs retain only search_id UUIDs through nested and truncated wrap
   }
 });
 
+test("tool output preserves only complete search_id labels and UUID values", () => {
+  const id = "422e3c56-1f18-428d-96c6-e25118c1e195";
+  for (const client of ["codex", "claude-code"]) {
+    for (const [key, value, keep] of [
+      ["search_id", id, true],
+      ["x-search_id", id, false],
+      ["search_id", `${id}_suffix`, false],
+    ]) {
+      const line = `${key}: ${value}`;
+      for (const output of [line, `log: ${JSON.stringify({ [key]: value })}`, JSON.stringify({ output: line })]) {
+        const turn = baseTurn({ client });
+        turn.items.splice(1, 0,
+          { type: "function_call", call_id: "call", name: client === "codex" ? "exec_command" : "Bash", arguments: "{}" },
+          { type: "function_call_output", call_id: "call", output },
+        );
+        const prepared = prepareCodingSessionTurn(turn);
+        assert.equal(prepared.items[2].output, keep ? output : output.replace(id, "[REDACTED:OPAQUE_ID]"), client);
+      }
+    }
+  }
+});
+
 test("Codex escaped receipts preserve only the search ID in completed executor output", () => {
   const id = "422e3c56-1f18-428d-96c6-e25118c1e195";
   const other = "522e3c56-1f18-428d-96c6-e25118c1e195";

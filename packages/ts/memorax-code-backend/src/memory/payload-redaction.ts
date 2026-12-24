@@ -223,8 +223,9 @@ function redactPrefix(
   for (const rule of RULES) collectRuleSpans(text, rule, spans);
   // Only tool-output search_id values are exempt from generic identifier rules.
   // Credential, cookie, and authorization spans still take precedence.
+  // Require field separators so a longer label or value cannot inherit the exception.
   const searchIds = options.preserveSearchIds
-    ? [...text.matchAll(/(?:^|[^A-Za-z0-9_])(?:\\*["])?search_id(?:\\*["])?[ \t]*:[ \t]*(?:\\*["])?([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})(?![A-Za-z0-9-])/gim)]
+    ? [...text.matchAll(/(?:^|[\s{,])(?:\\*["])?search_id(?:\\*["])?[ \t]*:[ \t]*(?:\\*["])?([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})(?=$|[\s,}\]]|\\*")/gim)]
       .map(match => ({ start: match.index! + match[0].lastIndexOf(match[1]), end: match.index! + match[0].lastIndexOf(match[1]) + match[1].length }))
     : [];
   if (options.preserveSearchIds && CODEX_SCRIPT_HEADER.test(text) && text.includes("<memories>")) {
