@@ -1107,6 +1107,13 @@ The 12000 ceiling matches the server's default `MEMORY.INPUT_MAX_LENGTH`. Set
 uses code chunks and their existing retry behavior. Automatic writeback always
 uses default mode, independently of explicit Add's configured mode.
 
+When Search resolves a native Codex or Claude Code session, it sends
+`coding_session.client` and `coding_session.session_id`. Codex also supplies
+`turn_id` when available. The CLI includes the returned `search_id` in JSON
+mode and prints it before the memory text in plain output. Automatic archives
+preserve UUIDs labeled `search_id` in tool outputs so the server can associate
+a receipt with its registered Search. Credential redaction still applies.
+
 For **Codex** and **Claude Code**, enabled automatic writeback on `auto` and
 `code` routes also attaches a bounded, redacted `coding_context` payload (up to
 2 MiB compact UTF-8 JSON) to the same Add request, carrying completed-turn text

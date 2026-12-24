@@ -294,6 +294,10 @@ identifiers are replaced with typed placeholders such as
 turn contains no meaningful content after replacement, that automatic
 writeback is skipped locally and no Add request is sent.
 
+In `coding_context` tool outputs, [automatic writeback](docs/configuration.md#writeback-and-explicit-add)
+preserves UUIDs labeled `search_id` to associate results with searches.
+Credential redaction still takes precedence.
+
 This detector is not a complete data-loss-prevention system. Unknown formats
 and weak-context personal information may remain. Explicit `memorax-cli add`
 content and Search queries are sent as entered and do not use this automatic

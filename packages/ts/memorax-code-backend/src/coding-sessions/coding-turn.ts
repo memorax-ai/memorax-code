@@ -1,6 +1,6 @@
 import { homedir } from "node:os";
 import type { MemoryDiagnosticLogger } from "../memory/observability.js";
-import { redactMemoryPayloadText } from "../memory/payload-redaction.js";
+import { CODEX_SCRIPT_HEADER, CODEX_SCRIPT_RECORD, redactMemoryPayloadText } from "../memory/payload-redaction.js";
 
 export const CODING_SESSION_CLIENTS = ["codex", "claude-code"] as const;
 export type CodingSessionClient = (typeof CODING_SESSION_CLIENTS)[number];
@@ -294,7 +294,7 @@ function prepareItem(
     return argumentsText === undefined ? undefined
       : { type: item.type, ...identity, call_id: callId, name, arguments: argumentsText, ...(namespace ? { namespace } : {}) };
   }
-  const output = redactToolText(item.output, () => onTruncated(0));
+  const output = redactToolText(item.output, () => onTruncated(0), true);
   return output === undefined ? undefined : { type: item.type, ...identity, call_id: callId, output };
 }
 
@@ -302,35 +302,40 @@ function isSearchToolItem(item: ResponseItem): item is Extract<ResponseItem, { t
   return item.type === "web_search_call" || item.type === "tool_search_call" || item.type === "tool_search_output";
 }
 
-function redactToolText(value: string, onTruncated: () => void): string | undefined {
-  const redacted = redactJsonText(wellFormed(value), onTruncated);
+function redactToolText(value: string, onTruncated: () => void, preserveSearchIds = false): string | undefined {
+  const redacted = redactJsonText(wellFormed(value), onTruncated, preserveSearchIds);
   if (redacted.length <= CODING_TURN_TEXT_MAX_CHARS) return redacted;
   onTruncated();
   return undefined;
 }
 
-function redactJsonText(value: string, onTruncated: () => void): string {
+function redactJsonText(value: string, onTruncated: () => void, preserveSearchIds = false): string {
   const safe = wellFormed(value);
   let parsed: ResponseJsonValue;
   try {
     parsed = JSON.parse(safe) as ResponseJsonValue;
   } catch {
-    // Native non-JSON text stays text; valid JSON is never redacted as punctuation.
-    return redactSourceText(safe, onTruncated);
+    // Redact embedded JSON as structured data first. This preserves quoted
+    // credential placeholders and catches identifiers after escaped newlines.
+    const native = preserveSearchIds && CODEX_SCRIPT_HEADER.test(safe)
+      ? safe.replace(CODEX_SCRIPT_RECORD, record => record.includes("search_id: ") && record.includes("<memories>")
+        ? redactJsonText(record, onTruncated, true) : record)
+      : safe;
+    return redactSourceText(native, onTruncated, preserveSearchIds);
   }
-  const serialized = JSON.stringify(redactToolJson(parsed, onTruncated));
+  const serialized = JSON.stringify(redactToolJson(parsed, onTruncated, preserveSearchIds));
   // Discarded duplicate values and numeric parsing must not bypass raw redaction.
   return safe.length <= CODING_TURN_TEXT_MAX_CHARS && JSON.stringify(parsed) === serialized
-    && redactSourceText(safe, () => {}) === safe ? safe : serialized;
+    && redactSourceText(safe, () => {}, preserveSearchIds) === safe ? safe : serialized;
 }
 
-function redactToolJson(value: ResponseJsonValue, onTruncated: (fieldIndex: number) => void): ResponseJsonValue {
+function redactToolJson(value: ResponseJsonValue, onTruncated: (fieldIndex: number) => void, preserveSearchIds = false): ResponseJsonValue {
   let fieldIndex = 0;
   const text = (value: string, structured = false): string => {
     const index = fieldIndex++;
     const safe = wellFormed(value);
-    const redacted = structured ? redactJsonText(safe, () => onTruncated(index))
-      : redactSourceText(safe, () => onTruncated(index));
+    const redacted = structured ? redactJsonText(safe, () => onTruncated(index), preserveSearchIds)
+      : redactSourceText(safe, () => onTruncated(index), preserveSearchIds);
     if (redacted.length > CODING_TURN_TEXT_MAX_CHARS) onTruncated(index);
     return redacted;
   };
@@ -347,6 +352,8 @@ function redactToolJson(value: ResponseJsonValue, onTruncated: (fieldIndex: numb
         return "[REDACTED:CREDENTIAL]";
       }
     }
+    if (preserveSearchIds && key === "search_id" && typeof item === "string"
+      && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(item)) return item;
     if (typeof item === "string") return text(item, true);
     if (typeof item === "number") {
       // Parsing large integer literals can turn their digits into exponent notation.
@@ -374,9 +381,9 @@ function toolJsonStringsFit(value: ResponseJsonValue): boolean {
     || Object.entries(value).every(([key, entry]) => key.length <= CODING_TURN_TEXT_MAX_CHARS && toolJsonStringsFit(entry));
 }
 
-function redactSourceText(value: string, onTruncated: () => void): string {
+function redactSourceText(value: string, onTruncated: () => void, preserveSearchIds = false): string {
   const withoutHome = redactHomePath(omitBinaryText(wellFormed(value)));
-  const text = wellFormed(redactMemoryPayloadText(withoutHome).text);
+  const text = wellFormed(redactMemoryPayloadText(withoutHome, { preserveSearchIds }).text);
   const bounded = truncateText(text, CODING_TURN_TEXT_MAX_CHARS);
   if (bounded.length < text.length) onTruncated();
   return bounded;

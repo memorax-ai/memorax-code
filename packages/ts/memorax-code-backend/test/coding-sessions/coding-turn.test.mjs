@@ -183,3 +183,158 @@ test("prepareCodingSessionTurn keeps tool pairs atomic and stays within Python 2
   const outputs = new Set(prepared.items.filter((i) => i.type === "custom_tool_call_output").map((i) => i.call_id));
   assert.deepEqual([...calls].sort(), [...outputs].sort());
 });
+
+test("tool outputs retain only search_id UUIDs through nested and truncated wrappers", () => {
+  const id = "422e3c56-1f18-428d-96c6-e25118c1e195";
+  const other = "522e3c56-1f18-428d-96c6-e25118c1e195";
+  const result = { ok: true, action: "memory.search", search_id: id, session_id: other, password: other };
+  for (const output of [
+    JSON.stringify(result),
+    JSON.stringify([{ type: "text", text: JSON.stringify({ output: JSON.stringify(result) }) }]),
+    `Chunk ID: example\nOutput:\nsearch_id: ${id}\nemail: private@example.com\nsession_id: ${other}`,
+    JSON.stringify({ output: `Warning: truncated output\n${JSON.stringify(result).slice(0, -1)}` }),
+  ]) {
+    const turn = prepareCodingSessionTurn({
+      client: "codex", sessionId: "s", turnId: "t", turnIndex: 1,
+      outcome: "completed", closedAt: "2026-11-05T08:00:00Z",
+      items: [
+        { type: "message", role: "user", content: [{ type: "input_text", text: `search_id: ${id}` }] },
+        { type: "function_call", call_id: "call", name: "exec_command", arguments: JSON.stringify({ cmd: `echo search_id: ${id}` }) },
+        { type: "function_call_output", call_id: "call", output },
+        { type: "message", role: "assistant", phase: "final_answer", content: [{ type: "output_text", text: "Done." }] },
+      ],
+    });
+    assert.ok(turn.items[2].output.includes(id));
+    assert.ok(!turn.items[2].output.includes(other));
+    assert.ok(!turn.items[2].output.includes("private@example.com"));
+    assert.ok(!JSON.stringify(turn.items[0]).includes(id));
+    assert.ok(!turn.items[1].arguments.includes(id));
+  }
+});
+
+test("tool output preserves only complete search_id labels and UUID values", () => {
+  const id = "422e3c56-1f18-428d-96c6-e25118c1e195";
+  for (const client of ["codex", "claude-code"]) {
+    for (const [key, value, keep] of [
+      ["search_id", id, true],
+      ["x-search_id", id, false],
+      ["search_id", `${id}_suffix`, false],
+    ]) {
+      const line = `${key}: ${value}`;
+      for (const output of [line, `log: ${JSON.stringify({ [key]: value })}`, JSON.stringify({ output: line })]) {
+        const turn = baseTurn({ client });
+        turn.items.splice(1, 0,
+          { type: "function_call", call_id: "call", name: client === "codex" ? "exec_command" : "Bash", arguments: "{}" },
+          { type: "function_call_output", call_id: "call", output },
+        );
+        const prepared = prepareCodingSessionTurn(turn);
+        assert.equal(prepared.items[2].output, keep ? output : output.replace(id, "[REDACTED:OPAQUE_ID]"), client);
+      }
+    }
+  }
+});
+
+test("Codex escaped receipts preserve only the search ID in completed executor output", () => {
+  const id = "422e3c56-1f18-428d-96c6-e25118c1e195";
+  const other = "522e3c56-1f18-428d-96c6-e25118c1e195";
+  const receipt = `search_id: ${id}\n<memories>\nitem: ${other}\n</memories>`;
+  const notice = "Warning: truncated output (original token count: 1309)\nTotal output lines: 10\n\n";
+  for (const [frame, keep] of [
+    [{ exit_code: 0, output: notice + receipt }, true],
+    [{ exit_code: 0, output: `ordinary log\r\n${receipt}\nend` }, true],
+    [{ exit_code: 1, output: notice + receipt }, false],
+    [{ exit_code: 0, session_id: 17, output: notice + receipt }, false],
+    [{ exit_code: 0, output: `log\nsearch_id: ${id}\nno receipt` }, false],
+  ]) {
+    const output = `Script completed\nWall time 0.5 seconds\nOutput:\n\n${JSON.stringify(frame)}`;
+    const turn = baseTurn();
+    turn.items.splice(1, 0,
+      { type: "custom_tool_call", call_id: "exec-1", name: "exec", input: output },
+      { type: "custom_tool_call_output", call_id: "exec-1", output },
+    );
+    const { items } = prepareCodingSessionTurn(turn);
+    assert.equal(items[2].output.includes(id), keep);
+    assert.ok(!items[2].output.includes(other));
+    assert.ok(!items[1].input.includes(id));
+  }
+});
+
+function preparedScriptOutput(...lines) {
+  const output = ["Script completed", "Output:", ...lines].join("\n");
+  const input = [
+    'const r = await tools.exec_command({ cmd: "memorax-cli search --query example" });',
+    "text(r.output);",
+    "text(JSON.stringify(r));",
+  ].join("\n");
+  const turn = baseTurn();
+  turn.items.splice(1, 0,
+    { type: "custom_tool_call", call_id: "exec-1", name: "exec", input },
+    { type: "custom_tool_call_output", call_id: "exec-1", output },
+  );
+  const { items } = prepareCodingSessionTurn(turn);
+  return items[2].output;
+}
+
+test("Codex keeps matching failed and running receipts for veto in either print order", () => {
+  const id = "422e3c56-1f18-428d-96c6-e25118c1e195";
+  const other = "522e3c56-1f18-428d-96c6-e25118c1e195";
+  const output = `Warning: truncated output (original token count: 1309)\n\nsearch_id: ${id}\n<memories>\nx\n</memories>`;
+  for (const status of [
+    { exit_code: 1 }, { exit_code: null, session_id: 17 }, { exit_code: 0, ok: false }, { exit_code: 0, is_error: true },
+  ]) {
+    const frame = { chunk_id: "713ee9", ...status, wall_time_seconds: 0.1, original_token_count: 1309, output };
+    const json = JSON.stringify(frame);
+    for (const lines of [[output, json], [json, output]]) {
+      assert.equal(preparedScriptOutput(...lines).split(id).length - 1, 2);
+    }
+    assert.ok(!preparedScriptOutput(output.replace(id, other), json).includes(id));
+    const mixed = JSON.stringify([frame, { exit_code: 0, output }]);
+    assert.equal(preparedScriptOutput(mixed).split(id).length - 1, 2);
+  }
+});
+
+test("Codex preserves prefixed receipts in frame and allSettled arrays only at known output paths", () => {
+  const id = "422e3c56-1f18-428d-96c6-e25118c1e195";
+  const other = "522e3c56-1f18-428d-96c6-e25118c1e195";
+  const output = `log\r\nsearch_id: ${id}\r\n<memories>\r\n${other}\r\n</memories>`;
+  const frame = { chunk_id: "713ee9", exit_code: 0, wall_time_seconds: 0.1, output, session_tag: other };
+  for (const frames of [[frame], [{ status: "fulfilled", value: frame }]]) {
+    for (const indent of [0, 2]) {
+      const redacted = preparedScriptOutput(JSON.stringify(frames, null, indent));
+      const [entry] = JSON.parse(redacted.slice("Script completed\nOutput:\n".length));
+      assert.ok((entry.value ?? entry).output.includes(id));
+      assert.ok(!redacted.includes(other));
+    }
+  }
+  const mixed = [frame, { status: "rejected", reason: frame }, { status: "fulfilled", value: { ...frame, password: output } }];
+  const redacted = preparedScriptOutput(JSON.stringify(mixed));
+  const entries = JSON.parse(redacted.slice("Script completed\nOutput:\n".length));
+  assert.equal(entries[2].value.password, "[REDACTED:CREDENTIAL]");
+  assert.equal(redacted.split(id).length - 1, 2);
+  assert.ok(!entries[1].reason.output.includes(id));
+  for (const unrelated of [[{ status: "rejected", reason: frame }], [{ nested: frame }], { value: frame }]) {
+    assert.ok(!preparedScriptOutput(JSON.stringify(unrelated)).includes(id));
+  }
+});
+
+test("search_id exceptions cannot override credential spans", () => {
+  const id = "422e3c56-1f18-428d-96c6-e25118c1e195";
+  for (const output of [
+    `Authorization: Bearer search_id: ${id}`,
+    JSON.stringify({ password: `search_id: ${id}` }),
+    JSON.stringify({ authorization: `search_id: ${id}` }),
+    `Cookie: search_id: ${id}`,
+  ]) {
+    const turn = prepareCodingSessionTurn({
+      client: "codex", sessionId: "s", turnId: "t", turnIndex: 1,
+      outcome: "completed", closedAt: "2026-11-05T08:00:00Z",
+      items: [
+        { type: "message", role: "user", content: [{ type: "input_text", text: "Inspect." }] },
+        { type: "function_call_output", call_id: "call", output },
+        { type: "message", role: "assistant", phase: "final_answer", content: [{ type: "output_text", text: "Done." }] },
+      ],
+    });
+    assert.ok(turn);
+    assert.ok(!JSON.stringify(turn).includes(id));
+  }
+});

@@ -4,7 +4,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { invokeMemoraxMemoryProvider } from "../../../dist/provider/memorax/adapter.js";
+import { buildMemoraxSearchPayload, invokeMemoraxMemoryProvider } from "../../../dist/provider/memorax/adapter.js";
 import { listen } from "../../support/helpers.mjs";
 
 function testRepositoryScope(baseUserId = "user-1", repositorySlug = "memorax-code") {
@@ -1169,4 +1169,25 @@ test("MemoraX adapter validates codingContext on auto/code routes, redacts obser
   );
   assert.equal(oversizedRes.ok, false);
   assert.equal(oversizedRes.errorCode, "MEMORAX_CODING_SESSION_BATCH_TOO_LARGE");
+});
+
+for (const [client, expected] of [["codex", "codex"], ["claude", "claude-code"], ["opencode", undefined], ["cursor", undefined]]) {
+  test(`Search locator preserves native session and only archive clients: ${client}`, () => {
+    const config = { topK: 6 };
+    const payload = buildMemoraxSearchPayload(config, "query", {}, testRepositoryScope(), {
+      client, sessionId: "native-session", transcriptPath: "/private/local.jsonl", cwd: "/private/workspace",
+      turnId: "private-turn", capturedAt: "2026-11-23T00:00:00Z", contextOrigin: "current-turn-file",
+    });
+    assert.deepEqual(payload.coding_session, expected ? { client: expected, session_id: "native-session", ...(client === "codex" ? { turn_id: "private-turn" } : {}) } : undefined);
+    assert.equal(JSON.stringify(payload).includes("/private/"), false);
+    assert.equal(JSON.stringify(payload).includes("private-turn"), client === "codex");
+  });
+}
+
+test("Search never guesses a native session from caller context", () => {
+  const config = { topK: 6 };
+  const payload = buildMemoraxSearchPayload(config, "query", {
+    coding_session: { client: "codex", session_id: "untrusted" }, session_id: "default",
+  }, testRepositoryScope());
+  assert.equal("coding_session" in payload, false);
 });

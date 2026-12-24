@@ -60,6 +60,7 @@ type MemoryCliResult = MemoryCliFailureDetails & {
   answer?: string;
   items?: unknown[];
   receipt?: unknown;
+  search_id?: string;
 };
 
 type MemoryCliObservability = {
@@ -174,6 +175,7 @@ async function memorySearch(args: string[], options: MemoryCliOptions): Promise<
       observability: observability.hook,
       observabilitySource: "memory_cli",
       repositoryScope: repositoryMemory.memory.scope,
+      traceContext: repositoryMemory.traceContext,
     },
   );
   await observability.flush();
@@ -189,6 +191,7 @@ async function memorySearch(args: string[], options: MemoryCliOptions): Promise<
   return {
     ok: true,
     action: "memory.search",
+    search_id: typeof payload.search_id === "string" ? payload.search_id : undefined,
     provider: "memory.memorax",
     query,
     ...memoryCliIdentityFields(repositoryMemory.memory),

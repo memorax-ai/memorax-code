@@ -293,6 +293,11 @@ Coding Memory 按仓库或工作区确定范围。Codex、WorkBuddy、OpenCode�
 （`coding_context`，上限 2 MiB，不包含推理/思考过程）；其余受支持客户端当前仅执行 QA 写回。
 自动写回不会上传完整的本地客户端 trace 文件或本地 trace 路径。
 
+Codex 自动写回会保留成功执行结果中 `<memories>` 上一行的 `search_id`，包括结果数组和
+`Promise.allSettled` 中已兑现（`fulfilled`）的结果。如果失败或仍在运行的结果重复了同一脚本
+标准输出或成功结果中已可见的 ID，写回也会保留这处 ID，方便 MemoraX 排除有冲突的回执。
+其他标识符和凭据仍按原有规则脱敏。
+
 QA 写回会保留可用的原生时间戳，并标明使用观测时间的回退情况，详见[消息时间戳](docs/configuration.md#automatic-writeback-timestamps)。
 
 登录 [MemoraX Console](https://platform.memoraxai.com/) 后，可以随时查看、修改或删除已经保存的记忆。

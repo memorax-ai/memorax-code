@@ -29,6 +29,10 @@ type RedactionRule = Readonly<{
   accept?: (value: string) => boolean;
 }>;
 
+export const CODEX_SCRIPT_HEADER = /^Script completed\r?\n(?:Wall time [\d.]+ seconds\r?\n)?Output:\r?\n/;
+// JSON.stringify emits compact records or indented lines between the outer delimiters.
+export const CODEX_SCRIPT_RECORD = /^(?:\{|\[)(?:[^\r\n]*|[ \t]*\r?\n(?:[ \t][^\r\n]*\r?\n)*)(?:\}|\])[ \t]*\r?$/gm;
+
 const PLACEHOLDER_PATTERN = /\[REDACTED:[A-Z_]+\]/g;
 const PLACEHOLDER_VALUE_PATTERN = /^\[REDACTED:[A-Z_]+\]$/;
 const SENSITIVE_KEY_SOURCE = String.raw`(?:[A-Za-z_$][A-Za-z0-9_$-]*)?(?:password|passwd|pwd|client[-_$]?secret|consumer[-_$]?secret|api[-_$]?key|access[-_$]?token|refresh[-_$]?token|auth[-_$]?token|id[-_$]?token|private[-_$]?key|secret[-_$]?access[-_$]?key|secret[-_$]?key|credential|secret|token)`;
@@ -146,8 +150,11 @@ const RULES: readonly RedactionRule[] = [
   },
 ];
 
-export function redactMemoryPayloadText(text: string): MemoryPayloadRedactionResult {
-  return redactPrefix(text, text.length);
+export function redactMemoryPayloadText(
+  text: string,
+  options: { preserveSearchIds?: boolean } = {},
+): MemoryPayloadRedactionResult {
+  return redactPrefix(text, text.length, options);
 }
 
 function codePointPrefixEnd(text: string, limit: number): number {
@@ -207,12 +214,27 @@ export function redactBoundedMemoryPayloadText(text: string, maxChars: number): 
   return { ...result, text: result.text.slice(0, kept).trimEnd(), truncated: end < text.length || kept < result.text.length };
 }
 
-function redactPrefix(text: string, end: number): MemoryPayloadRedactionResult {
+function redactPrefix(
+  text: string, end: number, options: { preserveSearchIds?: boolean } = {},
+): MemoryPayloadRedactionResult {
   if (!end) return { text: "", counts: {}, redacted: false };
 
   const spans: RedactionSpan[] = [];
   for (const rule of RULES) collectRuleSpans(text, rule, spans);
-  const selected = mergeOverlappingSpans(spans).filter((span) => span.start < end);
+  // Only tool-output search_id values are exempt from generic identifier rules.
+  // Credential, cookie, and authorization spans still take precedence.
+  // Require field separators so a longer label or value cannot inherit the exception.
+  const searchIds = options.preserveSearchIds
+    ? [...text.matchAll(/(?:^|[\s{,])(?:\\*["])?search_id(?:\\*["])?[ \t]*:[ \t]*(?:\\*["])?([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})(?=$|[\s,}\]]|\\*")/gim)]
+      .map(match => ({ start: match.index! + match[0].lastIndexOf(match[1]), end: match.index! + match[0].lastIndexOf(match[1]) + match[1].length }))
+    : [];
+  if (options.preserveSearchIds && CODEX_SCRIPT_HEADER.test(text) && text.includes("<memories>")) {
+    for (const receipt of codexReceiptSpans(text, spans)) searchIds.push(receipt);
+  }
+  const selected = mergeOverlappingSpans(spans.filter(span =>
+    !((span.kind === "OPAQUE_ID" || span.kind === "LONG_NUMBER")
+      && searchIds.some(id => span.start >= id.start && span.end <= id.end))))
+    .filter((span) => span.start < end);
   if (selected.length === 0) return { text: text.slice(0, end), counts: {}, redacted: false };
 
   const counts: Partial<Record<MemoryPayloadRedactionKind, number>> = {};
@@ -225,6 +247,51 @@ function redactPrefix(text: string, end: number): MemoryPayloadRedactionResult {
   }
   output.push(text.slice(offset, end));
   return { text: output.join(""), counts, redacted: true };
+}
+
+function codexReceiptSpans(text: string, spans: RedactionSpan[]) {
+  const visible = new Set<string>();
+  const receipts: { start: number; end: number; id: string }[] = [];
+  const sensitive = spans.filter(span => span.kind !== "OPAQUE_ID" && span.kind !== "LONG_NUMBER");
+  const markVisible = (id: string, end: number) => {
+    if (!sensitive.some(span => span.start < end && span.end > end - id.length)) visible.add(id);
+  };
+  const bare = /^search_id: ([0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12})(?=\r?\n<memories>\r?$)/gm;
+  for (const match of text.matchAll(bare)) markVisible(match[1], match.index! + match[0].length);
+
+  // Match compact or pretty-printed JSON. Pair each raw output token with
+  // its parsed owner so unrelated nested fields never qualify as frames.
+  for (const record of text.matchAll(CODEX_SCRIPT_RECORD)) {
+    const owners: Record<string, unknown>[] = [];
+    let parsed;
+    try {
+      parsed = JSON.parse(record[0], function (key, value) {
+        if (key === "output" && typeof value === "string") owners.push(this);
+        return value;
+      });
+    } catch { continue; }
+    const frames = new Set(Array.isArray(parsed)
+      ? parsed.map(entry => entry?.status === "fulfilled" ? entry.value : entry)
+      : [parsed]);
+    const outputs = [...record[0].matchAll(/"output"\s*:\s*("(?:[^"\\]|\\.)*")/g)];
+    if (owners.length !== outputs.length) continue;
+    for (const [index, token] of outputs.entries()) {
+      const frame = owners[index];
+      if (!frames.has(frame) || frame.status === "rejected" || token[1] !== JSON.stringify(frame.output)) continue;
+      const success = frame.exit_code === 0 && frame.session_id == null && frame.ok !== false && frame.is_error !== true;
+      if (typeof frame.exit_code !== "number" && frame.session_id == null) continue;
+      const start = record.index! + token.index! + token[0].length - token[1].length;
+      const header = /(?:^"|(?<!\\)(?:\\r)?\\n)search_id: ([0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12})(?=(?:\\r)?\\n<memories>(?:(?:\\r)?\\n|"$))/g;
+      for (const match of token[1].matchAll(header)) {
+        const end = start + match.index! + match[0].length;
+        receipts.push({ start: end - match[1].length, end, id: match[1] });
+        if (success) markVisible(match[1], end);
+      }
+    }
+  }
+  // Keep a failed or running receipt only when its ID is already exposed
+  // by stdout or a successful frame, regardless of which was printed first.
+  return receipts.filter(receipt => visible.has(receipt.id));
 }
 
 export function hasMeaningfulMemoryPayloadText(text: string): boolean {

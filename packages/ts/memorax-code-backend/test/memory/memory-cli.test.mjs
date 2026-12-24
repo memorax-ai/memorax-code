@@ -197,7 +197,8 @@ test("memory CLI preserves non-Git turn scope across trace settings", async (t) 
       env,
       fetchImpl: async (url, init) => {
         requests.push(JSON.parse(init.body));
-        const data = String(url).endsWith("/add") ? { task_id: "scope-add", status: "queued" } : { data: [] };
+        const data = String(url).endsWith("/add") ? { task_id: "scope-add", status: "queued" }
+          : { search_id: "422e3c56-1f18-428d-96c6-e25118c1e195", data: [] };
         return new Response(JSON.stringify({ success: true, data }), {
           status: 200,
           headers: { "content-type": "application/json" },
@@ -208,6 +209,8 @@ test("memory CLI preserves non-Git turn scope across trace settings", async (t) 
     assert.equal(result.ok, true);
     assert.equal(result.effectiveUserId, "user-1@notes", `trace enabled=${enabled}, captureContent=${captureContent}`);
     assert.equal(requests[0].user_id, "user-1@notes");
+    assert.equal(result.search_id, "422e3c56-1f18-428d-96c6-e25118c1e195");
+    assert.deepEqual(requests[0].coding_session, { client: "codex", session_id: "session-local-turn", turn_id: "turn-local-turn" });
     if (enabled === "false") {
       const added = await runMemoryCli([
         "add", "--memory", "Keep the original workspace scope.", "--type", "procedural", "--reason", "Explicit test save.",
