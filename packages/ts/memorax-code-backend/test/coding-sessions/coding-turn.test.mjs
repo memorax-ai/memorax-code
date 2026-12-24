@@ -237,6 +237,64 @@ test("Codex escaped receipts preserve only the search ID in completed executor o
   }
 });
 
+function preparedScriptOutput(...lines) {
+  const output = ["Script completed", "Output:", ...lines].join("\n");
+  const input = [
+    'const r = await tools.exec_command({ cmd: "memorax-cli search --query example" });',
+    "text(r.output);",
+    "text(JSON.stringify(r));",
+  ].join("\n");
+  const turn = baseTurn();
+  turn.items.splice(1, 0,
+    { type: "custom_tool_call", call_id: "exec-1", name: "exec", input },
+    { type: "custom_tool_call_output", call_id: "exec-1", output },
+  );
+  const { items } = prepareCodingSessionTurn(turn);
+  return items[2].output;
+}
+
+test("Codex keeps matching failed and running receipts for veto in either print order", () => {
+  const id = "422e3c56-1f18-428d-96c6-e25118c1e195";
+  const other = "522e3c56-1f18-428d-96c6-e25118c1e195";
+  const output = `Warning: truncated output (original token count: 1309)\n\nsearch_id: ${id}\n<memories>\nx\n</memories>`;
+  for (const status of [
+    { exit_code: 1 }, { exit_code: null, session_id: 17 }, { exit_code: 0, ok: false }, { exit_code: 0, is_error: true },
+  ]) {
+    const frame = { chunk_id: "713ee9", ...status, wall_time_seconds: 0.1, original_token_count: 1309, output };
+    const json = JSON.stringify(frame);
+    for (const lines of [[output, json], [json, output]]) {
+      assert.equal(preparedScriptOutput(...lines).split(id).length - 1, 2);
+    }
+    assert.ok(!preparedScriptOutput(output.replace(id, other), json).includes(id));
+    const mixed = JSON.stringify([frame, { exit_code: 0, output }]);
+    assert.equal(preparedScriptOutput(mixed).split(id).length - 1, 2);
+  }
+});
+
+test("Codex preserves prefixed receipts in frame and allSettled arrays only at known output paths", () => {
+  const id = "422e3c56-1f18-428d-96c6-e25118c1e195";
+  const other = "522e3c56-1f18-428d-96c6-e25118c1e195";
+  const output = `log\r\nsearch_id: ${id}\r\n<memories>\r\n${other}\r\n</memories>`;
+  const frame = { chunk_id: "713ee9", exit_code: 0, wall_time_seconds: 0.1, output, session_tag: other };
+  for (const frames of [[frame], [{ status: "fulfilled", value: frame }]]) {
+    for (const indent of [0, 2]) {
+      const redacted = preparedScriptOutput(JSON.stringify(frames, null, indent));
+      const [entry] = JSON.parse(redacted.slice("Script completed\nOutput:\n".length));
+      assert.ok((entry.value ?? entry).output.includes(id));
+      assert.ok(!redacted.includes(other));
+    }
+  }
+  const mixed = [frame, { status: "rejected", reason: frame }, { status: "fulfilled", value: { ...frame, password: output } }];
+  const redacted = preparedScriptOutput(JSON.stringify(mixed));
+  const entries = JSON.parse(redacted.slice("Script completed\nOutput:\n".length));
+  assert.equal(entries[2].value.password, "[REDACTED:CREDENTIAL]");
+  assert.equal(redacted.split(id).length - 1, 2);
+  assert.ok(!entries[1].reason.output.includes(id));
+  for (const unrelated of [[{ status: "rejected", reason: frame }], [{ nested: frame }], { value: frame }]) {
+    assert.ok(!preparedScriptOutput(JSON.stringify(unrelated)).includes(id));
+  }
+});
+
 test("search_id exceptions cannot override credential spans", () => {
   const id = "422e3c56-1f18-428d-96c6-e25118c1e195";
   for (const output of [

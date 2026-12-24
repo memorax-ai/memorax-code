@@ -1,6 +1,6 @@
 import { homedir } from "node:os";
 import type { MemoryDiagnosticLogger } from "../memory/observability.js";
-import { redactMemoryPayloadText } from "../memory/payload-redaction.js";
+import { CODEX_SCRIPT_HEADER, CODEX_SCRIPT_RECORD, redactMemoryPayloadText } from "../memory/payload-redaction.js";
 
 export const CODING_SESSION_CLIENTS = ["codex", "claude-code"] as const;
 export type CodingSessionClient = (typeof CODING_SESSION_CLIENTS)[number];
@@ -315,8 +315,13 @@ function redactJsonText(value: string, onTruncated: () => void, preserveSearchId
   try {
     parsed = JSON.parse(safe) as ResponseJsonValue;
   } catch {
-    // Native non-JSON text stays text; valid JSON is never redacted as punctuation.
-    return redactSourceText(safe, onTruncated, preserveSearchIds);
+    // Redact embedded JSON as structured data first. This preserves quoted
+    // credential placeholders and catches identifiers after escaped newlines.
+    const native = preserveSearchIds && CODEX_SCRIPT_HEADER.test(safe)
+      ? safe.replace(CODEX_SCRIPT_RECORD, record => record.includes("search_id: ") && record.includes("<memories>")
+        ? redactJsonText(record, onTruncated, true) : record)
+      : safe;
+    return redactSourceText(native, onTruncated, preserveSearchIds);
   }
   const serialized = JSON.stringify(redactToolJson(parsed, onTruncated, preserveSearchIds));
   // Discarded duplicate values and numeric parsing must not bypass raw redaction.

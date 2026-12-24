@@ -29,6 +29,10 @@ type RedactionRule = Readonly<{
   accept?: (value: string) => boolean;
 }>;
 
+export const CODEX_SCRIPT_HEADER = /^Script completed\r?\n(?:Wall time [\d.]+ seconds\r?\n)?Output:\r?\n/;
+// JSON.stringify emits compact records or indented lines between the outer delimiters.
+export const CODEX_SCRIPT_RECORD = /^(?:\{|\[)(?:[^\r\n]*|[ \t]*\r?\n(?:[ \t][^\r\n]*\r?\n)*)(?:\}|\])[ \t]*\r?$/gm;
+
 const PLACEHOLDER_PATTERN = /\[REDACTED:[A-Z_]+\]/g;
 const PLACEHOLDER_VALUE_PATTERN = /^\[REDACTED:[A-Z_]+\]$/;
 const SENSITIVE_KEY_SOURCE = String.raw`(?:[A-Za-z_$][A-Za-z0-9_$-]*)?(?:password|passwd|pwd|client[-_$]?secret|consumer[-_$]?secret|api[-_$]?key|access[-_$]?token|refresh[-_$]?token|auth[-_$]?token|id[-_$]?token|private[-_$]?key|secret[-_$]?access[-_$]?key|secret[-_$]?key|credential|secret|token)`;
@@ -223,23 +227,8 @@ function redactPrefix(
     ? [...text.matchAll(/(?:^|[^A-Za-z0-9_])(?:\\*["])?search_id(?:\\*["])?[ \t]*:[ \t]*(?:\\*["])?([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})(?![A-Za-z0-9-])/gim)]
       .map(match => ({ start: match.index! + match[0].lastIndexOf(match[1]), end: match.index! + match[0].lastIndexOf(match[1]) + match[1].length }))
     : [];
-  // An escaped newline ends in a literal "n". Inspect only successful
-  // Codex executor frames and keep the receipt UUID, never adjacent fields.
-  if (options.preserveSearchIds && /^Script completed\r?\n(?:Wall time [\d.]+ seconds\r?\n)?Output:\r?\n/.test(text)) {
-    for (const line of text.matchAll(/^\{[^\r\n]*\}\s*$/gm)) {
-      let frame;
-      try { frame = JSON.parse(line[0]); } catch { continue; }
-      if (frame?.exit_code !== 0 || frame.session_id != null || frame.ok === false ||
-          typeof frame.output !== "string") continue;
-      const output = /"output"[ \t]*:[ \t]*("(?:[^"\\]|\\.)*")/.exec(line[0]);
-      if (!output || JSON.parse(output[1]) !== frame.output) continue;
-      const start = line.index! + output.index + output[0].length - output[1].length;
-      const header = /(?:^"|(?:\\r)?\\n)search_id: ([0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12})(?=(?:\\r)?\\n<memories>(?:(?:\\r)?\\n|"$))/g;
-      for (const match of output[1].matchAll(header)) {
-        const end = start + match.index! + match[0].length;
-        searchIds.push({ start: end - match[1].length, end });
-      }
-    }
+  if (options.preserveSearchIds && CODEX_SCRIPT_HEADER.test(text) && text.includes("<memories>")) {
+    for (const receipt of codexReceiptSpans(text, spans)) searchIds.push(receipt);
   }
   const selected = mergeOverlappingSpans(spans.filter(span =>
     !((span.kind === "OPAQUE_ID" || span.kind === "LONG_NUMBER")
@@ -257,6 +246,51 @@ function redactPrefix(
   }
   output.push(text.slice(offset, end));
   return { text: output.join(""), counts, redacted: true };
+}
+
+function codexReceiptSpans(text: string, spans: RedactionSpan[]) {
+  const visible = new Set<string>();
+  const receipts: { start: number; end: number; id: string }[] = [];
+  const sensitive = spans.filter(span => span.kind !== "OPAQUE_ID" && span.kind !== "LONG_NUMBER");
+  const markVisible = (id: string, end: number) => {
+    if (!sensitive.some(span => span.start < end && span.end > end - id.length)) visible.add(id);
+  };
+  const bare = /^search_id: ([0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12})(?=\r?\n<memories>\r?$)/gm;
+  for (const match of text.matchAll(bare)) markVisible(match[1], match.index! + match[0].length);
+
+  // Match compact or pretty-printed JSON. Pair each raw output token with
+  // its parsed owner so unrelated nested fields never qualify as frames.
+  for (const record of text.matchAll(CODEX_SCRIPT_RECORD)) {
+    const owners: Record<string, unknown>[] = [];
+    let parsed;
+    try {
+      parsed = JSON.parse(record[0], function (key, value) {
+        if (key === "output" && typeof value === "string") owners.push(this);
+        return value;
+      });
+    } catch { continue; }
+    const frames = new Set(Array.isArray(parsed)
+      ? parsed.map(entry => entry?.status === "fulfilled" ? entry.value : entry)
+      : [parsed]);
+    const outputs = [...record[0].matchAll(/"output"\s*:\s*("(?:[^"\\]|\\.)*")/g)];
+    if (owners.length !== outputs.length) continue;
+    for (const [index, token] of outputs.entries()) {
+      const frame = owners[index];
+      if (!frames.has(frame) || frame.status === "rejected" || token[1] !== JSON.stringify(frame.output)) continue;
+      const success = frame.exit_code === 0 && frame.session_id == null && frame.ok !== false && frame.is_error !== true;
+      if (typeof frame.exit_code !== "number" && frame.session_id == null) continue;
+      const start = record.index! + token.index! + token[0].length - token[1].length;
+      const header = /(?:^"|(?<!\\)(?:\\r)?\\n)search_id: ([0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12})(?=(?:\\r)?\\n<memories>(?:(?:\\r)?\\n|"$))/g;
+      for (const match of token[1].matchAll(header)) {
+        const end = start + match.index! + match[0].length;
+        receipts.push({ start: end - match[1].length, end, id: match[1] });
+        if (success) markVisible(match[1], end);
+      }
+    }
+  }
+  // Keep a failed or running receipt only when its ID is already exposed
+  // by stdout or a successful frame, regardless of which was printed first.
+  return receipts.filter(receipt => visible.has(receipt.id));
 }
 
 export function hasMeaningfulMemoryPayloadText(text: string): boolean {

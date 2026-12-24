@@ -365,9 +365,12 @@ reasoning blocks) to the same Add request; other supported clients currently
 send QA-only writeback. Automatic writeback does not upload the complete
 retained client trace artifact or local trace path.
 
-When Codex wraps a successful search result in JSON, automatic writeback
-preserves the `search_id` directly above `<memories>` so MemoraX can match the
-result to the search. Other identifiers and credentials still follow the usual redaction rules.
+For Codex searches, automatic writeback preserves the `search_id` directly above
+`<memories>` in successful executor results, including arrays and fulfilled
+`Promise.allSettled` entries. If a failed or running result repeats an ID already
+visible in stdout or a successful result in the same script output, writeback
+keeps that ID so MemoraX can exclude the conflicting receipt. Other identifiers
+and credentials still follow the usual redaction rules.
 
 QA writeback preserves available native timestamps and labels observation-time
 fallbacks; see [message timestamps](docs/configuration.md#automatic-writeback-timestamps).
