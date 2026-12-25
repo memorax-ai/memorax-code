@@ -1,0 +1,42 @@
+{
+  "id": "memorax-work",
+  "name": "MemoraX Work",
+  "description": "Recall approved project decisions and save marked decisions on successful turns.",
+  "version": "0.1.1",
+  "activation": {
+    "onStartup": true
+  },
+  "contracts": {
+    "conversationAccess": [
+      "read"
+    ]
+  },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "projectRoot": {
+        "type": "string",
+        "description": "Absolute path to one trusted Git worktree."
+      },
+      "agentId": {
+        "type": "string",
+        "description": "Private agent allowed to access this project."
+      },
+      "recall": {
+        "type": "boolean",
+        "default": false,
+        "description": "Look up single-line MemoraX queries."
+      },
+      "writeback": {
+        "type": "boolean",
+        "default": false,
+        "description": "Save single-line MemoraX decisions after successful turns."
+      }
+    }
+  },
+  "recommendedPrompts": [
+    "MemoraX recall: What encoding did we choose for project exports?",
+    "MemoraX save: Use UTF-8 for exports to support the legacy importer."
+  ]
+}

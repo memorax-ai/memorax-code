@@ -146,6 +146,7 @@ export function requiredNpmPackagePaths(manifest) {
     "lib/memorax-code-opencode-adapter/src/plugin.mjs",
     "lib/memorax-code-pi-adapter/src/config.mjs",
     "lib/memorax-code-pi-adapter/src/extension.mjs",
+    "lib/memorax-code-pi-adapter/src/package-entry.mjs",
     "lib/memorax-code-pi-adapter/src/runtime-observation.mjs",
     "lib/memorax-code-codebuddy-adapter/.codebuddy-plugin/plugin.json",
     "lib/memorax-code-codebuddy-adapter/hooks/hooks.json",

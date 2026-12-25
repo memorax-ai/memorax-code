@@ -1,0 +1,9 @@
+name: memorax-work
+version: 0.1.2
+requires_hermes: ">=1.1.1"
+description: Read and save explicitly marked project decisions using the local MemoraX CLI.
+author: MemoraX AI
+license: MIT
+provides_hooks:
+  - post_llm_call
+  - pre_llm_call

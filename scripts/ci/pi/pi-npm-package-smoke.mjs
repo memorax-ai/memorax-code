@@ -15,7 +15,8 @@ assert.ok(process.argv[2], "Usage: node scripts/ci/pi/pi-npm-package-smoke.mjs P
 const pkg = await realpath(resolve(process.argv[2]));
 const manifest = await readJson(join(pkg, "package.json"));
 assert.equal(manifest.bin["memorax-code-pi"], "bin/memorax-code-pi.mjs");
-assert.equal(Object.hasOwn(manifest, "pi"), false);
+assert.deepEqual(manifest.pi, { extensions: ["./lib/memorax-code-pi-adapter/src/package-entry.mjs"] });
+assert.ok(manifest.keywords.includes("pi-package"));
 
 const root = await realpath(await mkdtemp(join(tmpdir(), "memorax pi package-")));
 const workspace = join(root, "workspace");
@@ -61,9 +62,22 @@ try {
   process.env = { ...env };
   await Promise.all([env.HOME, env.TMPDIR, piHome, workspace].map(path => mkdir(path, { recursive: true })));
   await writeFile(join(piHome, "settings.json"), settings);
+  const entry = await import(pathToFileURL(join(pkg, manifest.pi.extensions[0])).href);
+  const discoveryHandlers = new Map();
+  entry.default({
+    on(name, callback) { discoveryHandlers.set(name, callback); },
+    registerCommand(name, command) { discoveryHandlers.set(name, command); },
+  });
+  assert.equal(discoveryHandlers.size, 2);
+  assert.ok(discoveryHandlers.has("memorax-work-status"));
+  const discover = discoveryHandlers.get("resources_discover");
+  const { skillPaths } = discover();
+  assert.equal(skillPaths.length, 1);
+  assert.ok((await stat(skillPaths[0])).isFile());
   needsStop = true;
   const started = await lifecycle("start");
   assert.equal(started.piAdapter.enabled, true);
+  assert.deepEqual(discover(), {});
   assert.equal((await lifecycle("status")).summary.clients.pi.ready, true);
   assert.equal((await run("memorax-code-pi", ["doctor"])).ok, true);
   const shell = await readJson(join(extension, "package.json"));

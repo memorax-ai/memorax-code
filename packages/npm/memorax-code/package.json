@@ -28,8 +28,12 @@
     "cursor",
     "qoder",
     "antigravity",
-    "pi"
+    "pi",
+    "pi-package"
   ],
+  "pi": {
+    "extensions": ["./lib/memorax-code-pi-adapter/src/package-entry.mjs"]
+  },
   "bin": {
     "memorax-code": "bin/memorax-code.mjs",
     "memorax-cli": "bin/memorax-cli.mjs",
