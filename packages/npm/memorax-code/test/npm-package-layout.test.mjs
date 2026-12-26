@@ -103,13 +103,14 @@ test("Qoder adapter ships the canonical MemoraX skill and Hook runtime", () => {
   assert.equal(isAllowedNpmPackPath("lib/memorax-code-qoder-adapter/hooks/runtime-hook.mjs"), true);
 });
 
-test("Pi ships the extension, doctor and shared Skill without a root Pi manifest", async () => {
+test("Pi ships the extension, doctor and shared Skill with a single discovery entry", async () => {
   const manifest = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
-  assert.equal(Object.hasOwn(manifest, "pi"), false);
+  assert.deepEqual(manifest.pi, { extensions: ["./lib/memorax-code-pi-adapter/src/package-entry.mjs"] });
+  assert.ok(manifest.keywords.includes("pi-package"));
   const wrapper = "bin/memorax-code-pi.mjs";
   assert.equal(manifest.bin["memorax-code-pi"], wrapper);
   const required = requiredNpmPackagePaths(manifest);
-  for (const file of [wrapper, ...["config.mjs", "cli.mjs", "extension.mjs"].map((name) =>
+  for (const file of [wrapper, ...["config.mjs", "cli.mjs", "extension.mjs", "package-entry.mjs"].map((name) =>
     `lib/memorax-code-pi-adapter/src/${name}`), "lib/memorax-code-pi-adapter/skills/memorax-code/SKILL.md"]) {
     assert.ok(required.includes(file), file);
   }
