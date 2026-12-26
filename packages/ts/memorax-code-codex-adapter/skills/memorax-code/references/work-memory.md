@@ -49,13 +49,13 @@ subsequent empty Search is not proof that the uploaded document lacks the answer
 Show a returned `quotaNotice` or workspace `userNotice` once as instructed by
 the CLI; do not include operational notices in the document's content.
 
-## Uploading User-Sent Documents and Images
+## Uploading User-Sent Documents
 
-When the user sends a supported office document (`PDF`, `DOCX`, `XLSX`, `PPTX`),
-Markdown/plain-text document (`.md`, `.markdown`, `.txt`), or image (`PNG`,
-`JPEG`, `WEBP`, `GIF`) — including a bare attachment with no accompanying text —
-proactively submit it to MemoraX by default. Do not wait for a "save to MemoraX"
-instruction or ask for separate save confirmation.
+When the user sends a supported office document (`PDF`, `DOCX`, `XLSX`, `PPTX`)
+or Markdown/plain-text document (`.md`, `.markdown`, `.txt`),
+proactively submit it to MemoraX by default, even if the user sends the
+document without any text. Do not wait for a "save to MemoraX" instruction
+or ask for separate save confirmation.
 
 Apply these boundaries before uploading:
 
@@ -66,9 +66,10 @@ Apply these boundaries before uploading:
 - Do not proactively upload source code files, logs, archives (`.zip`, `.tar`),
   audio/video, or unsupported legacy binary formats (`.doc`, `.xls`, `.ppt`)
   unless the user explicitly asks to store them.
-- Upload only files the user actually sent in the current message. Never scan
-  native conversations, crawl the workspace, follow unmentioned file paths,
-  fetch remote images, or upload files merely open or visible in an editor.
+- Upload only supported documents the user actually sent in the current
+  message, even when other files are attached. Never scan native conversations,
+  crawl the workspace, follow unmentioned file paths, fetch remote files, or
+  upload files merely open or visible in an editor.
 - If the host has not exposed a readable local file path for the attachment,
   note that limitation without inventing a path or uploading a fabricated
   summary.
@@ -79,7 +80,7 @@ asynchronous processing, then upload the original local file directly with
 invoke `memorax-cli.ps1` or run `Set-ExecutionPolicy`):
 
 ```bash
-# macOS / Linux (repeat --file for multiple user-sent attachments)
+# macOS / Linux (repeat --file for multiple supported documents)
 memorax-cli add \
   --file '/path/to/report.pdf' \
   --type semantic \
@@ -94,9 +95,8 @@ memorax-cli.cmd add --file 'C:\path\to\report.pdf' --type semantic --reason 'Sav
 Pass the original file directly; do not decode, convert, summarize, trim, or
 rewrite the attachment before uploading, and do not put Base64 bytes or
 credentials in shell arguments. You may add an optional short `--memory '...'`
-note when user context helps. `--file` defaults to `auto/default`, sends
-supported PNG/JPEG/WEBP/GIF images as `input_image` (image-understanding path),
-and sends documents as `input_file` (document parser). MemoraX servers without
+note when user context helps. `--file` defaults to `auto/default` and
+sends documents as `input_file` (document parser). MemoraX servers without
 `input_file` support reject file parts with HTTP 422.
 
 Each request is limited to at most 32 MiB of encoded JSON payload (roughly
@@ -120,26 +120,26 @@ For user-authorized storage of a business conversation, use
 `--content-type auto` lets the server classify a text conversation as code/work;
 both require default mode. Ordinary coding Add keeps its existing defaults.
 
-When you need pre-uploaded `file_id` references, multi-turn messages, or custom
-image captions/URLs, write a temporary JSON array outside the repository
-containing only the user-authorized text and attachments, then run:
+When you need pre-uploaded `file_id` references or multi-turn messages,
+write a temporary JSON array outside the repository containing only the
+user-authorized text and supported documents, then run:
 
 ```bash
 memorax-cli add --messages-file /path/to/messages.json --type semantic --reason 'The user requested storing this report.'
 ```
 
 The array has user/assistant messages with string content or supported content
-parts: `text` (also accepts `input_text`), `input_image`, or `input_file`. An
-`input_file` part contains either the scoped uploaded `file_id`, or `filename`
-plus Base64 `file_data`, for example
+parts: `text` (also accepts `input_text`) or `input_file`. An `input_file` part
+contains either the scoped uploaded `file_id` or `filename` plus Base64
+`file_data`, for example
 `{"type": "input_file", "filename": "report.pdf", "file_data": "<Base64>"}`.
 The nested `{"type": "file", "file": {...}}` form is still accepted and sent as
-`input_file`. An image part uses `image_url` with a URL or a Base64 data URL.
+`input_file`.
 File parts belong to user messages and use auto/work/dialogue in default mode.
 Structured Add defaults to auto/default. This is the MemoraX message contract,
 not an OpenAI Responses endpoint or a generic proxy for arbitrary OpenAI fields.
 
 The CLI reads at most 32 MiB of JSON; the configured explicit text limit applies
-to message text and captions, not Base64 bytes. Remove only temporary input
+to message text, not Base64 bytes. Remove only temporary input
 files created for the current operation after use. Show any returned
 `quotaNotice` or workspace `userNotice` once as instructed by the CLI.
