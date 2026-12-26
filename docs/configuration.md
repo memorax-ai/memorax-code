@@ -1181,9 +1181,9 @@ fail locally before HTTP. Empty files, directories, and attachments exceeding
 the 32 MiB encoded JSON payload limit (roughly 23-24 MiB raw combined) or the
 10-file `input_file` cap also fail locally.
 
-When a user sends a supported office document (`PDF`, `DOCX`, `XLSX`, `PPTX`),
-Markdown/plain-text document (`.md`, `.txt`), or image (`PNG`, `JPEG`, `WEBP`,
-`GIF`) to an agent — including a bare attachment — the shared `memorax-code`
+When a user sends a supported office document (`PDF`, `DOCX`, `XLSX`, `PPTX`)
+or Markdown/plain-text document (`.md`, `.markdown`, `.txt`) to an agent —
+including a bare attachment — the shared `memorax-code`
 Skill instructs the agent to proactively submit it through `memorax-cli add --file`
 by default, unless the user asks not to save it or it is an excluded file
 (source code, logs, archives, or credentials/secrets/`.env`). Background
