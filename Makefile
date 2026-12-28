@@ -1,4 +1,4 @@
-.PHONY: lint test test-ts test-adapter-common test-shared-skill test-codex-adapter test-claude-adapter test-claude-e2e test-dsh-adapter test-dsh-e2e test-opencode-adapter test-opencode-e2e test-codebuddy-adapter test-codebuddy-e2e test-trae-adapter test-cursor-adapter test-qoder-adapter test-antigravity-adapter test-pi-adapter test-npm-package docs-check npm-package-build npm-package-check npm-publish-dry-run release-version-check clean
+.PHONY: lint test test-ts test-adapter-common test-shared-skill test-marketplace test-codex-adapter test-claude-adapter test-claude-e2e test-dsh-adapter test-dsh-e2e test-opencode-adapter test-opencode-e2e test-codebuddy-adapter test-codebuddy-e2e test-trae-adapter test-cursor-adapter test-qoder-adapter test-antigravity-adapter test-pi-adapter test-npm-package docs-check npm-package-build npm-package-check npm-publish-dry-run release-version-check clean
 
 NPM ?= npm
 
@@ -10,6 +10,7 @@ test-ts:
 	$(NPM) test --prefix packages/ts/memorax-code-backend
 	$(MAKE) test-adapter-common
 	$(MAKE) test-shared-skill
+	$(MAKE) test-marketplace
 	$(MAKE) test-codex-adapter
 	$(MAKE) test-claude-adapter
 	$(MAKE) test-dsh-adapter
@@ -26,6 +27,9 @@ test-adapter-common:
 
 test-shared-skill:
 	node --test "test/shared-skill/**/*.test.mjs"
+
+test-marketplace:
+	node --test "test/marketplace/**/*.test.mjs"
 
 test-codex-adapter:
 	$(NPM) test --prefix packages/ts/memorax-code-codex-adapter

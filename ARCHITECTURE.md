@@ -243,6 +243,11 @@ Backend HTTP dependency for Search/Add). It resolves workspace scope from the
 trusted Hook/current-turn or active workspace using the same read-only Git
 scope rules as Hooks and never falls back to a bare Base User ID.
 
+The standalone OpenClaw and Hermes plugins only return a fixed local reminder
+for a marked query in a trusted project. They never run the CLI, forward user
+text or register an end-of-turn callback. Users run Search and Add manually
+in the intended project with their chosen CLI connection.
+
 ### 3.4 Automatic writeback
 
 ```mermaid
@@ -478,6 +483,8 @@ with two structural exceptions: `src/repo-memory` is exercised through
 repository-root `test/shared-skill` (via the canonical Skill launcher), and
 `test/architecture` inspects `src/` directly for topology/boundary contracts.
 Direct `adapter-common` contracts live in `packages/ts/memorax-code-adapter-common/test`.
+Standalone marketplace contracts in `test/marketplace` check installation
+instructions, manifests and reminder-only Hooks with isolated host fixtures.
 Backend, `adapter-common`, and `test/shared-skill` discover nested tests
 recursively; the adapter packages currently use flat `test/*.test.mjs`
 globs, so update a package's `scripts.test` before nesting tests inside it.

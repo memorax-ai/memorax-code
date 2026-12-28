@@ -16,6 +16,10 @@ checks require Windows Node.js, PowerShell 7+, and Git for Windows with Bash
 `--test-force-exit`—forced shutdown can abort Node while Windows handles close;
 keep per-test timeouts and let processes exit normally.
 
+On macOS and Linux, the marketplace tests also require Python 3 for the
+isolated Hermes fixture. Run `make test-marketplace` directly. The fixtures
+use only standard libraries and need no Backend build, CLI or service.
+
 ```bash
 git status --short --branch
 npm ci --prefix packages/ts/memorax-code-backend
