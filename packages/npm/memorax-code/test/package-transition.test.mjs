@@ -440,7 +440,9 @@ test("postinstall retries only a confirmed failed stage and preserves the first 
       memoraxCodeHome: fixture.home,
       memoraxCodeBin: join(fixture.root, "bin", "memorax-code.mjs"),
       retryRestore: true,
-      commandTimeoutMs: 300,
+      // The first start hangs deliberately. Subsequent real Node processes
+      // need enough startup time even while other test files are running.
+      commandTimeoutMs: 3_000,
       env: fixture.env,
     }), (error) => {
       assert.equal(error.code, "PACKAGE_TRANSITION_COMMAND_FAILED");
@@ -1191,12 +1193,13 @@ test("transition records use private POSIX permissions", {
   }
 });
 
-test("absent postinstall never waits for an open stdin pipe", { timeout: 3_000 }, async () => {
+test("absent postinstall never waits for an open stdin pipe", { timeout: 20_000 }, async () => {
   const fixture = await createFixture();
   try {
     const result = await runEntry(fixture, "postinstall", { keepStdinOpen: true });
     assert.equal(result.code, 0, result.stderr);
-    assert.ok(result.elapsedMs < 2_000, `postinstall took ${result.elapsedMs} ms`);
+    assert.equal(result.stdinEnded, false, "the parent must not supply EOF to let postinstall finish");
+    assert.deepEqual(await readCalls(fixture), []);
   } finally {
     await fixture.cleanup();
   }
@@ -1813,7 +1816,6 @@ async function runEntry(fixture, entry, {
     ? "memorax-code-npm-preinstall.mjs"
     : entry === "recover" || entry === "update" ? "update-cli.mjs" : "memorax-code-plugin-postinstall.mjs";
   return await new Promise((resolve) => {
-    const startedAt = Date.now();
     const child = spawn(process.execPath, [join(fixture.root, "bin", filename),
       ...(entry === "recover" || entry === "update"
         ? ["update", ...(entry === "recover" ? ["--recover"] : []), "--home", memoraxCodeHome] : []),
@@ -1825,6 +1827,8 @@ async function runEntry(fixture, entry, {
         MEMORAX_CODE_HOME: entry === "recover" ? join(fixture.root, "unrelated-home") : memoraxCodeHome,
       },
       stdio: [keepStdinOpen ? "pipe" : "ignore", "pipe", "pipe"],
+      // A reader blocked on stdin must fail and be reaped even if the test times out.
+      ...(keepStdinOpen ? { timeout: 10_000, killSignal: "SIGKILL" } : {}),
     });
     let stdout = "";
     let stderr = "";
@@ -1834,7 +1838,7 @@ async function runEntry(fixture, entry, {
       code,
       stdout,
       stderr,
-      elapsedMs: Date.now() - startedAt,
+      stdinEnded: child.stdin?.writableEnded,
     }));
   });
 }

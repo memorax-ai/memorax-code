@@ -1,8 +1,9 @@
-import { chmod, mkdir, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { chmod, mkdir, symlink, writeFile } from "node:fs/promises";
+import { basename, dirname, join } from "node:path";
 
 export function nativeCliCommand(root, client) {
-  return join(root, process.platform === "win32" ? client + ".cmd" : "fake-" + client + ".mjs");
+  if (process.platform === "win32") return join(root, client + ".cmd");
+  return join(root, "fake-" + client + (process.platform === "darwin" ? "" : ".mjs"));
 }
 
 export async function writeNativeCliFixture(command, client, source) {
@@ -19,7 +20,20 @@ export async function writeNativeCliFixture(command, client, source) {
       + packageName.replaceAll("/", "\\") + "\\" + relativeEntry.replaceAll("/", "\\") + '" %*\r\n');
   } else {
     await mkdir(dirname(entrypoint), { recursive: true });
+    if (process.platform === "darwin" && source.startsWith("#!/usr/bin/env node")) {
+      entrypoint = command + ".mjs";
+      await linkNodeFixture(entrypoint, command);
+    }
   }
   await writeFile(entrypoint, source);
   await chmod(entrypoint, 0o755);
+}
+
+// Some macOS hosts return ENOEXEC for generated .mjs executables even when
+// the source is readable by Node. Keep the same fixture module and arguments.
+export async function linkNodeFixture(modulePath, command) {
+  if (process.platform !== "darwin") return symlink(basename(modulePath), command);
+  const quote = (s) => "'" + s.replaceAll("'", "'\\''") + "'";
+  await writeFile(command, "#!/bin/sh\nexec " + quote(process.execPath) + " " + quote(modulePath) + ' "$@"\n',
+    { mode: 0o755 });
 }

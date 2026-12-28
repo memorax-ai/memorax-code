@@ -5,7 +5,8 @@
   "license": "MIT",
   "type": "module",
   "memoraxCode": {
-    "updateRecoveryProtocol": 1
+    "updateRecoveryProtocol": 1,
+    "lightweightAuth": 1
   },
   "homepage": "https://github.com/memorax-ai/memorax-code#readme",
   "repository": {
@@ -31,18 +32,18 @@
     "pi"
   ],
   "bin": {
-    "memorax-code": "bin/memorax-code.mjs",
-    "memorax-cli": "bin/memorax-cli.mjs",
-    "memorax-code-backend": "bin/memorax-code-backend.mjs",
-    "memorax-code-claude": "bin/memorax-code-claude.mjs",
-    "memorax-code-codex": "bin/memorax-code-codex.mjs",
-    "memorax-code-opencode": "bin/memorax-code-opencode.mjs",
-    "memorax-code-codebuddy": "bin/memorax-code-codebuddy.mjs",
-    "memorax-code-trae": "bin/memorax-code-trae.mjs",
-    "memorax-code-cursor": "bin/memorax-code-cursor.mjs",
-    "memorax-code-qoder": "bin/memorax-code-qoder.mjs",
-    "memorax-code-antigravity": "bin/memorax-code-antigravity.mjs",
-    "memorax-code-pi": "bin/memorax-code-pi.mjs"
+    "memorax-code": "bin/memorax-code",
+    "memorax-cli": "bin/memorax-cli",
+    "memorax-code-backend": "bin/memorax-code-backend",
+    "memorax-code-claude": "bin/memorax-code-claude",
+    "memorax-code-codex": "bin/memorax-code-codex",
+    "memorax-code-opencode": "bin/memorax-code-opencode",
+    "memorax-code-codebuddy": "bin/memorax-code-codebuddy",
+    "memorax-code-trae": "bin/memorax-code-trae",
+    "memorax-code-cursor": "bin/memorax-code-cursor",
+    "memorax-code-qoder": "bin/memorax-code-qoder",
+    "memorax-code-antigravity": "bin/memorax-code-antigravity",
+    "memorax-code-pi": "bin/memorax-code-pi"
   },
   "files": [
     "bin",

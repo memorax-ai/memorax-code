@@ -184,6 +184,14 @@ Windows PowerShell 请使用 `memorax-cli.cmd status`。客户端真正执行 Ho
 和工作区作用域。这两个命令都不会向 MemoraX 发送测试请求；实际搜索或写入才会验证远端连接与凭据。
 接着按下方示例体验跨会话记忆，验证实际效果。各客户端的诊断命令见[故障排查](docs/troubleshooting.md)。
 
+### 仅使用记忆命令
+
+如需按需检索和保存，在自己的终端运行 `memorax-code setup --lightweight`。
+只在提示时输入已有的 MemoraX 用户名和 API Key。CLI 用一次只读请求验证连接，
+成功后将账号保存在单独的私有目录。运行 `memorax-cli --lightweight status --config-only --json`
+可在本地检查配置。`search` 和显式 `add` 命令前同样要加 `--lightweight`。
+此模式不安装客户端 Hooks，不启动后台服务，自动写回保持关闭。完整版需单独设置。
+
 ### 安装故障排查
 
 npm 包安装完成后不会自动启动 setup，请运行上面适合您的安装引导命令；Agent 没有交互式终端时可使用 stdin 模式。

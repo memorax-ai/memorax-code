@@ -60,9 +60,12 @@ function checkStagedPackage(root, docsManifest) {
     "memorax-code-codex", "memorax-code-opencode", "memorax-code-codebuddy",
     "memorax-code-trae", "memorax-code-cursor", "memorax-code-qoder", "memorax-code-antigravity", "memorax-code-pi",
   ];
-  const bins = Object.fromEntries(commands.map((name) => [name, `bin/${name}.mjs`]));
+  const bins = Object.fromEntries(commands.map((name) => [name, `bin/${name}`]));
   assert.deepEqual(pkg.bin, bins);
-  for (const path of Object.values(bins)) assert.ok(statSync(join(root, path)).isFile(), path);
+  for (const [name, path] of Object.entries(bins)) {
+    assert.equal(readText(join(root, path)).trim(), `#!/usr/bin/env node\nimport "./${name}.mjs";`);
+    assert.ok(statSync(join(root, `${path}.mjs`)).isFile(), path);
+  }
 
   const lib = join(root, "lib");
   assert.deepEqual(directoryNames(lib), [
