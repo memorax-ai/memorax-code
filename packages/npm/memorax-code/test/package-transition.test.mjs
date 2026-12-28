@@ -902,8 +902,13 @@ test("Windows retirement relay preserves native-command exclusions and existing 
   }
 });
 
+// Each scenario copies the real runtime, starts and stops a detached Backend,
+// then exercises recovery through several CLI processes. Account for macOS
+// fixture I/O without changing any product deadline or process-tree assertion.
+const realRecoveryTimeout = process.platform === "darwin" ? 60_000 : 30_000;
+
 for (const managedDsh of [false, true]) {
-  test(`confirmed Windows retirement with ${managedDsh ? "managed" : "unmanaged"} DSH enables parent recovery before restoration begins`, { timeout: 30_000 }, async t => {
+  test(`confirmed Windows retirement with ${managedDsh ? "managed" : "unmanaged"} DSH enables parent recovery before restoration begins`, { timeout: realRecoveryTimeout }, async t => {
     const fixture = await createFixture({ publicUpdate: true, npmMode: "before-postinstall", lifecyclePlatform: "win32" });
     t.after(() => fixture.cleanup());
     await attachRealBackendRuntime(fixture, { managedDsh });
@@ -956,7 +961,7 @@ for (const managedDsh of [false, true]) {
   });
 }
 
-test("a confirmed Windows retire never substitutes for an unconfirmed real managed DSH restoration", { timeout: 60_000 }, async t => {
+test("a confirmed Windows retire never substitutes for an unconfirmed real managed DSH restoration", { timeout: 2 * realRecoveryTimeout }, async t => {
   for (const scenario of ["status-fails", "start-fails", "start-interrupted"]) {
     await t.test(scenario, async subtest => {
       const fixture = await createFixture({ publicUpdate: true, npmMode: "restore-failure", lifecyclePlatform: "win32",
@@ -996,7 +1001,7 @@ test("a confirmed Windows retire never substitutes for an unconfirmed real manag
   }
 });
 
-test("a user stop after confirmed managed DSH retirement revokes parent restoration", { timeout: 30_000 }, async t => {
+test("a user stop after confirmed managed DSH retirement revokes parent restoration", { timeout: realRecoveryTimeout }, async t => {
   const fixture = await createFixture({ publicUpdate: true, npmMode: "user-stop-after-retire", lifecyclePlatform: "win32" });
   t.after(() => fixture.cleanup());
   await attachRealBackendRuntime(fixture, { managedDsh: true });
@@ -1019,7 +1024,7 @@ test("a user stop after confirmed managed DSH retirement revokes parent restorat
   assert.equal(reports.at(-1).report.ok, false);
 });
 
-test("invalid DSH state produces no Windows retirement proof and leaves the live Backend intact", { timeout: 30_000 }, async t => {
+test("invalid DSH state produces no Windows retirement proof and leaves the live Backend intact", { timeout: realRecoveryTimeout }, async t => {
   const fixture = await createFixture({ publicUpdate: true, npmMode: "before-postinstall", lifecyclePlatform: "win32" });
   t.after(() => fixture.cleanup());
   await attachRealBackendRuntime(fixture, { managedDsh: true });

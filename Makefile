@@ -2,6 +2,12 @@
 
 NPM ?= npm
 
+# Several npm test files install real packages and stage complete Hook trees.
+# On macOS, running one copy per CPU can exhaust the fixture deadlines.
+ifeq ($(shell uname -s),Darwin)
+NPM_TEST_OPTIONS := --test-concurrency=2
+endif
+
 test: release-version-check test-ts test-npm-package
 
 test-ts:
@@ -71,7 +77,7 @@ test-opencode-e2e: npm-package-check
 
 test-npm-package:
 	$(NPM) ci --prefix packages/ts/memorax-code-backend
-	node --test packages/npm/memorax-code/test/*.test.mjs scripts/check-local-trace-only.test.mjs scripts/ci/dsh/*.test.mjs
+	node --test $(NPM_TEST_OPTIONS) packages/npm/memorax-code/test/*.test.mjs scripts/check-local-trace-only.test.mjs scripts/ci/dsh/*.test.mjs
 	node scripts/check-local-trace-only.mjs
 
 lint:
