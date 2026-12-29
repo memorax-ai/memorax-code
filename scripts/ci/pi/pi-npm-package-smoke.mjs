@@ -14,7 +14,7 @@ import { freePort, isolatedEnv, readJson } from "../shared/isolated-process-supp
 assert.ok(process.argv[2], "Usage: node scripts/ci/pi/pi-npm-package-smoke.mjs PACKAGE_ROOT");
 const pkg = await realpath(resolve(process.argv[2]));
 const manifest = await readJson(join(pkg, "package.json"));
-assert.equal(manifest.bin["memorax-code-pi"], "bin/memorax-code-pi.mjs");
+assert.equal(manifest.bin["memorax-code-pi"], "bin/memorax-code-pi");
 assert.deepEqual(manifest.pi, { extensions: ["./lib/memorax-code-pi-adapter/src/package-entry.mjs"] });
 assert.ok(manifest.keywords.includes("pi-package"));
 
@@ -37,7 +37,7 @@ const provider = createServer(async (req, res) => {
 });
 const exec = promisify(execFile);
 const run = async (name, args) => {
-  const { stdout } = await exec(process.execPath, [join(pkg, "bin", name + ".mjs"), ...args, "--json"], {
+  const { stdout } = await exec(process.execPath, [join(pkg, manifest.bin[name]), ...args, "--json"], {
     env, cwd: workspace, timeout: 30_000,
   });
   return JSON.parse(stdout);

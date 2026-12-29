@@ -356,6 +356,16 @@ bodies or exception details. Failed evaluation falls back to the existing
 reminder cadence and does not add a generic reminder on other turns. Jev does
 not execute Search or suppress independent personal-memory delivery.
 
+### Lightweight account boundary
+
+The terminal-only `setup --lightweight` path validates the candidate with
+one fixed read-only provider search before writing credentials. The private
+`lightweight/config.toml` contains a plaintext API Key. Exclude this file
+from diagnostics and version control. Missing or unsafe profiles and
+conflicting identity or endpoint environment variables fail closed.
+The lightweight path never imports credentials from full setup. Explicit
+memory calls send the selected text and scoped identifiers to MemoraX.
+
 ## Local Data and Diagnostics
 
 `MEMORAX_CODE_HOME` defaults to `~/.memorax-code` and contains configuration,

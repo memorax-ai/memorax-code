@@ -9,6 +9,16 @@ CodeBuddy CLI, WorkBuddy, DeepSeek Harness, OpenCode, Trae, Cursor, Qoder, Antig
 - At least one of Codex, Claude Code, CodeBuddy CLI, WorkBuddy, DeepSeek Harness,
   OpenCode Desktop or CLI, Trae, Cursor, Qoder, Antigravity, or Pi.
 
+## Memory-only account
+
+To use explicit memory commands without installing client Hooks or starting
+a service, run `memorax-code setup --lightweight` in a private terminal.
+Enter the existing MemoraX username and API Key only at the prompts. After
+one read-only check the CLI saves a separate private profile. Run
+`memorax-cli --lightweight status --config-only --json` to check it locally.
+Use the same leading flag for `search` and explicit `add`. Automatic writeback
+is off. Full setup remains a separate operation.
+
 ## Install
 
 ```bash

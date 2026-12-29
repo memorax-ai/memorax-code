@@ -1,3 +1,4 @@
+import { linkNodeFixture } from "../../../../test/support/native-cli-fixture.mjs";
 import { nativeCliCommand, writeNativeCliFixture } from "../../../../test/support/native-cli-fixture.mjs";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -56,7 +57,7 @@ async function writeMockNodeCommand(command, source, { npmCodeBuddy = false } = 
   const modulePath = `${command}.mjs`;
   await writeFile(modulePath, contents, { mode: 0o755 });
   await chmod(modulePath, 0o755);
-  await symlink(basename(modulePath), command);
+  await linkNodeFixture(modulePath, command);
 }
 
 function pathWithoutCommand(command, pathValue) {

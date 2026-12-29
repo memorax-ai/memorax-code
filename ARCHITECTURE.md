@@ -129,6 +129,13 @@ The system separates the **control plane** (installation, setup, updates,
 lifecycle) from the **data plane** (Hooks, retrieval, explicit CLI, writeback,
 local memory).
 
+The optional `setup --lightweight` route in the npm wrapper returns before
+the setup and lifecycle paths. It uses the existing repository scope and
+MemoraX provider for a read-only check, then the shared configuration lock
+to persist a separate profile. The leading `memorax-cli --lightweight` flag
+selects that profile for explicit commands. No setup completion, service
+authority, adapter or shared Hook runtime is provisioned by this route.
+
 ### 3.1 Installation and lifecycle control plane
 
 ```mermaid

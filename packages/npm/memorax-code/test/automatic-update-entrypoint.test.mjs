@@ -1,8 +1,9 @@
+import { linkNodeFixture } from "../../../../test/support/native-cli-fixture.mjs";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { chmod, cp, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { basename, delimiter, dirname, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { stageAdapterCommon } from "./support/stage-package-fixture.mjs";
@@ -209,7 +210,7 @@ async function createFixture(t, homeName = "memorax-code-home") {
   ].join("\n"));
   if (process.platform !== "win32") {
     await chmod(npmModule, 0o755);
-    await symlink(basename(npmModule), join(fakeBin, "npm"));
+    await linkNodeFixture(npmModule, join(fakeBin, "npm"));
   }
   t.after(() => rm(root, { recursive: true, force: true }));
   return {
