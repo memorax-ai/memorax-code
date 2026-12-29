@@ -104,7 +104,7 @@ test("memorax-code frontmatter description stays within the 1024-character skill
   assert.match(description, /single router for persistent coding, repository-local, work, and user-global personal memory across conversations and agents/);
   assert.match(description, /invoke it BEFORE answering or seeking clarification/);
   assert.match(description, /indexed documents or images/);
-  assert.match(description, /user-sent documents or images, even without text/);
+  assert.match(description, /user-sent documents, even without text/);
   assert.match(description, /Skip self-contained one-off tasks/);
   assert.match(skill, /Reuse relevant coding-memory results from this conversation when they already cover the facts needed\./);
   assert.match(skill, /Follow the selected operation reference to decide whether to search or add\./);
@@ -177,29 +177,32 @@ test("memorax-code references keep authority and operation boundaries explicit",
   assert.match(repoUpdate, /scripts\/repo-memory\.mjs detect-updates/);
 });
 
-test("memorax-code routes user-sent documents and images to default proactive upload with explicit exclusions", () => {
+test("memorax-code limits default proactive upload to supported user-sent documents", () => {
   const skill = readSkillFile("SKILL.md");
   const workMemory = readSkillFile("references/work-memory.md");
 
-  assert.match(skill, /indexed documents or images/);
-  assert.match(skill, /user-sent documents or images, even without text/);
   assert.match(skill, /bare attachment with no accompanying request/);
   assert.match(skill, /PDF, DOCX, XLSX, PPTX/);
-  assert.match(skill, /PNG, JPEG, WEBP,\s+GIF/);
+  assert.match(skill, /`\.md`, `\.markdown`, `\.txt`/);
+  assert.doesNotMatch(skill, /user-sent images|or image \(|\b(?:PNG|JPEG|WEBP|GIF)\b/i);
   assert.match(skill, /submit it to MemoraX by default/);
   assert.match(skill, /Never scan the workspace or upload files merely visible or open in an editor/);
 
+  assert.match(workMemory, /`PDF`, `DOCX`, `XLSX`, `PPTX`/);
+  assert.match(workMemory, /`\.md`, `\.markdown`, `\.txt`/);
   assert.match(workMemory, /proactively submit it to MemoraX by default/);
   assert.match(workMemory, /memorax-cli add[\s\S]*--file '/);
   assert.match(workMemory, /memorax-cli\.cmd add --file '/);
   assert.match(workMemory, /If the user says not to save/);
   assert.match(workMemory, /Never upload credential or secret files/);
   assert.match(workMemory, /Do not proactively upload source code files, logs, archives/);
-  assert.match(workMemory, /Never scan\s+native conversations, crawl the workspace/);
+  assert.match(workMemory, /Never scan\s+native conversations,\s+crawl the workspace/);
   assert.match(workMemory, /at most 32 MiB of encoded JSON payload/);
   assert.match(workMemory, /at most 10 document `input_file` parts/);
-  assert.match(workMemory, /input_image/);
-  assert.match(workMemory, /input_file/);
+  assert.match(workMemory, /Upload only supported documents the user actually sent/);
+  assert.match(workMemory, /sends documents as `input_file`/);
+  assert.match(workMemory, /--messages-file/);
+  assert.doesNotMatch(workMemory, /\b(?:images?|PNG|JPEG|WEBP|GIF|input_image|image_url)\b/i);
 });
 
 test("memorax-code keeps memory-impact attribution bounded and private", () => {

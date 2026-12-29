@@ -6,6 +6,15 @@ behavior.
 
 ## Unreleased
 
+## [0.1.30] - 2026-12-26
+
+### Fixed
+
+- The shared `memorax-code` Skill now limits proactive uploads to supported
+  documents. When a message includes both documents and images, the Skill
+  directs the agent to upload only the documents. Users can still opt out
+  or request temporary use.
+
 ## [0.1.29] - 2026-12-17
 
 ### Changed

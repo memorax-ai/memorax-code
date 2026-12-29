@@ -12,7 +12,7 @@ description: >-
   (3) retrieving prior fixes, coding or work decisions, meeting agreements,
   business discussions, repo memory, indexed documents or images, or saved
   preferences.
-  Also invoke it for user-sent documents or images, even without text.
+  Also invoke it for user-sent documents, even without text.
   Use it to save verified coding lessons, work decisions, reusable procedures,
   rules, checklists, or lasting preferences (communication style,
   preferred language, result presentation).
@@ -50,20 +50,20 @@ Use repo memory for repository identity, architecture maps, module routing, loca
 ### Work Memory and Document Evidence
 
 Use work memory for supplied or indexed office documents, Markdown/text
-documents, images, business policies, and previous business discussions. Use
+documents, indexed images, business policies, and previous business discussions. Use
 document evidence when the task needs details from an indexed file. This
 authority does not replace Repo Memory for live code, or personal memory for
 the user's procedures and communication preferences.
 
-- When the user sends a supported office document (PDF, DOCX, XLSX, PPTX),
-  Markdown/plain-text document (`.md`, `.txt`), or image (PNG, JPEG, WEBP,
-  GIF) — including a bare attachment with no accompanying request — read
+- When the user sends a supported office document (PDF, DOCX, XLSX, PPTX)
+  or Markdown/plain-text document (`.md`, `.markdown`, `.txt`) — including a
+  bare attachment with no accompanying request — read
   [references/work-memory.md](references/work-memory.md) completely in a
   standalone tool call first and submit it to MemoraX by default, unless the
   user asks not to save it or it is an excluded file (source code, logs,
   archives, or credential/`.env` files).
 - Read [references/work-memory.md](references/work-memory.md) for document or
-  business-memory Search and explicit multimodal Add.
+  business-memory Search and explicit structured Add.
 
 ### Personal Memory
 
@@ -83,7 +83,7 @@ mention a repository, tool, or workflow, but the files are not repository-local.
 - Route task-learned repairs, coding pitfalls, project engineering conventions, and reusable design lessons to MemoraX Code coding memory.
 - Route prior project discussions, experiment conclusions, saved engineering findings, earlier fixes, and reusable project lessons to MemoraX Code coding memory. Do not route them to repo memory merely because they concern a project. Use repo memory for repository identity, architecture, module maps, commits, PRs, MRs, and issues.
 - Route repository architecture, module maps, commit history, PRs, MRs, and issues to repo memory. Verify claims about current behavior against live code.
-- Route supplied or indexed documents, images, and business discussions to work memory. Sending a supported office document (PDF, DOCX, XLSX, PPTX), Markdown/text document (`.md`, `.txt`), or image (PNG, JPEG, WEBP, GIF) triggers default upload through [references/work-memory.md](references/work-memory.md) unless the user asks not to save it, requests temporary-only use, or the file is excluded (source code, logs, archives, or credentials/secrets/`.env`). Never scan the workspace or upload files merely visible or open in an editor.
+- Route supplied or indexed documents, indexed images, and business discussions to work memory. Sending a supported office document (PDF, DOCX, XLSX, PPTX) or Markdown/text document (`.md`, `.markdown`, `.txt`) triggers default upload through [references/work-memory.md](references/work-memory.md) unless the user asks not to save it, requests temporary-only use, or the file is excluded (source code, logs, archives, or credentials/secrets/`.env`). Never scan the workspace or upload files merely visible or open in an editor.
 - Use both repo memory and MemoraX Code coding memory only when a request genuinely needs distinct repository evidence and reusable engineering lessons. This can apply to implementation, debugging, refactoring, migration planning, or validation when the answer may depend on repository module maps, commit/PR/issue evidence, and prior fixes, pitfalls, conventions, validation patterns, or design rationale. Do not use both authorities just because a request mentions a repository, file, module, or "previous".
 - Route current-task instructions and temporary plans to the current task only; do not persist them.
 - Current-task-only applies only when completing the request does not depend on prior project state. Do not select it merely because the requested action happens in the current turn. When implementation, debugging, review, experiment continuation, or validation depends on earlier project decisions, results, fixes, constraints, or plans that the user has not explicitly and completely supplied, route to MemoraX Code coding memory.
