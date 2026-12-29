@@ -43,7 +43,7 @@ function profile(root, create) {
       || CLIENT_DESCRIPTORS.some(({ id }) => config.clients?.[id] !== false)) {
     throw new Error("invalid profile");
   }
-  return { home, path, text };
+  return { home, path, text, addEnabled: config.memory?.cli?.add_enabled };
 }
 
 function valid(value) {
@@ -148,7 +148,10 @@ export async function setupLightweight(args, root) {
   const config = {
     memorax,
     clients: Object.fromEntries(CLIENT_DESCRIPTORS.map(({ id }) => [id, false])),
-    memory: { writeback: { enabled: false, buffer_enabled: false }, cli: { add_enabled: true } },
+    memory: {
+      writeback: { enabled: false, buffer_enabled: false },
+      cli: { add_enabled: before.addEnabled ?? true },
+    },
     trace: Object.fromEntries(CLIENT_DESCRIPTORS.map(({ traceClientId }) =>
       [traceClientId, { enabled: false, capture_content: false }])),
   };

@@ -37,7 +37,7 @@ test("lightweight setup rejects conflicting flags and piped input before setup o
   assert.deepEqual(await readdir(home), []);
 });
 
-test("the npm setup launcher verifies before saving and leaves full setup untouched", async (t) => {
+async function setupFixture(t) {
   const { home, root, lib } = await fixture(t);
   const dist = join(lib, "memorax-code-backend/dist");
   await mkdir(join(dist, "repository"), { recursive: true });
@@ -90,11 +90,17 @@ test("the npm setup launcher verifies before saving and leaves full setup untouc
   };
   const profile = join(home, "lightweight");
   const config = join(profile, "config.toml");
+  return { home, profile, config, setup };
+}
+
+test("the npm setup launcher verifies before saving and leaves full setup untouched", async (t) => {
+  const { home, profile, config, setup } = await setupFixture(t);
   setup(true);
   assert.deepEqual(await readdir(profile), []);
   setup(false);
   const saved = await readFile(config, "utf8");
   assert.match(saved, /\[memory\.writeback\]\s+enabled = false/);
+  assert.match(saved, /\[memory\.cli\]\s+add_enabled = true/);
   if (process.platform !== "win32") {
     assert.equal((await stat(profile)).mode & 0o777, 0o700);
     assert.equal((await stat(config)).mode & 0o777, 0o600);
@@ -103,6 +109,23 @@ test("the npm setup launcher verifies before saving and leaves full setup untouc
   assert.equal(await readFile(config, "utf8"), saved);
   assert.deepEqual(await readdir(home), ["lightweight"]);
   assert.deepEqual(await readdir(profile), ["config.toml"]);
+});
+
+test("lightweight --replace preserves the manual add opt-out across key and account changes", async (t) => {
+  const { config, setup } = await setupFixture(t);
+  setup(false);
+  const saved = await readFile(config, "utf8");
+  const disabled = saved.replace("add_enabled = true", "add_enabled = false");
+  assert.match(disabled, /\[memory\.cli\]\s+add_enabled = false/);
+  for (const previous of [
+    disabled.replace("synthetic-hidden-key", "previous-key"),
+    disabled.replace("synthetic-user", "previous-user").replace("synthetic-hidden-key", "previous-key"),
+  ]) {
+    assert.notEqual(previous, disabled);
+    await writeFile(config, previous);
+    setup(false, "--replace");
+    assert.equal(await readFile(config, "utf8"), disabled);
+  }
 });
 
 test("a full config never satisfies lightweight memory commands", async (t) => {
