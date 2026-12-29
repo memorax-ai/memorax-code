@@ -161,7 +161,7 @@ async function stageMainPackage(destination) {
   );
   if (process.platform !== "win32") {
     for (const name of await readdir(join(destination, "bin"))) {
-      if (name.endsWith(".mjs")) await chmod(join(destination, "bin", name), 0o755);
+      await chmod(join(destination, "bin", name), 0o755);
     }
   }
 }

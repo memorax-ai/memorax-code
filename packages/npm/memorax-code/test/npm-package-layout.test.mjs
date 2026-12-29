@@ -28,6 +28,19 @@ test("packed archives reject every symlink, including entries absent from npm's 
   assert.match(result.stderr, /npm pack tarball contains a symbolic link/);
 });
 
+test("npm commands use portable Node launchers and retain their direct module entrypoints", async () => {
+  const manifest = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
+  const required = requiredNpmPackagePaths(manifest);
+  for (const [command, path] of Object.entries(manifest.bin)) {
+    assert.equal(path, `bin/${command}`);
+    assert.ok(required.includes(path), path);
+    assert.ok(required.includes(`${path}.mjs`), path);
+    const source = await readFile(new URL(`../${path}`, import.meta.url), "utf8");
+    assert.equal(source.replaceAll("\r\n", "\n"), `#!/usr/bin/env node\nimport "./${command}.mjs";\n`);
+  }
+  assert.equal(isAllowedNpmPackFilePath("bin/memorax-code-unknown"), false);
+});
+
 test("single npm package layout accepts declared paths and rejects unknown trees", () => {
   for (const path of npmShippedDocs) {
     assert.equal(isAllowedNpmPackPath(`docs/${path}`), true);
@@ -106,7 +119,7 @@ test("Qoder adapter ships the canonical MemoraX skill and Hook runtime", () => {
 test("Pi ships the extension, doctor and shared Skill without a root Pi manifest", async () => {
   const manifest = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
   assert.equal(Object.hasOwn(manifest, "pi"), false);
-  const wrapper = "bin/memorax-code-pi.mjs";
+  const wrapper = "bin/memorax-code-pi";
   assert.equal(manifest.bin["memorax-code-pi"], wrapper);
   const required = requiredNpmPackagePaths(manifest);
   for (const file of [wrapper, ...["config.mjs", "cli.mjs", "extension.mjs"].map((name) =>

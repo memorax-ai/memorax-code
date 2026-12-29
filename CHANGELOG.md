@@ -6,6 +6,21 @@ behavior.
 
 ## Unreleased
 
+## [0.1.31] - 2026-12-28
+
+### Added
+
+- `memorax-code setup --lightweight` verifies a separate memory account.
+  Use `memorax-cli --lightweight` for explicit status, search, and add
+  commands without enabling adapters, shared Hooks, automatic writeback,
+  or a resident Backend.
+
+### Fixed
+
+- npm commands use extensionless Node launchers on systems that reject
+  direct execution of executable JavaScript modules. Existing modules remain
+  available to integrations that run them through Node.
+
 ## [0.1.30] - 2026-12-26
 
 ### Fixed

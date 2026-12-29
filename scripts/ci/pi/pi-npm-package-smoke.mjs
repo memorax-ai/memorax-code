@@ -14,7 +14,7 @@ import { freePort, isolatedEnv, readJson } from "../shared/isolated-process-supp
 assert.ok(process.argv[2], "Usage: node scripts/ci/pi/pi-npm-package-smoke.mjs PACKAGE_ROOT");
 const pkg = await realpath(resolve(process.argv[2]));
 const manifest = await readJson(join(pkg, "package.json"));
-assert.equal(manifest.bin["memorax-code-pi"], "bin/memorax-code-pi.mjs");
+assert.equal(manifest.bin["memorax-code-pi"], "bin/memorax-code-pi");
 assert.equal(Object.hasOwn(manifest, "pi"), false);
 
 const root = await realpath(await mkdtemp(join(tmpdir(), "memorax pi package-")));

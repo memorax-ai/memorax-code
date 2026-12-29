@@ -59,6 +59,7 @@ Commands:
   token       Manage the local Backend token
 
 Run \`memorax-code setup\` to complete first-time setup or repair an installation.
+Use the --lightweight option with setup for a separate memory-only account.
 Run \`memorax-code\` with no command to show setup guidance or current status.
 Run \`memorax-code <command> --help\` for command-specific options.
 To inspect a single client, use \`--clients\`, for example \`memorax-code status --clients pi\`.`);
@@ -78,11 +79,14 @@ Options:
 
 function printSetupHelp() {
   console.log(`Usage: memorax-code setup [--existing-account | --reconfigure] [--non-interactive] [--home DIR]
+       memorax-code setup --lightweight [--replace] [--home DIR]
 
 Configure or repair MemoraX Code interactively, or use --existing-account
 --non-interactive with an API Key on stdin. Plain setup reuses a complete configuration.
 
 Options:
+  --lightweight       Verify an existing account in a terminal without Hooks, service or automatic writeback
+  --replace           Replace the lightweight account after successful verification
   --existing-account  Configure an existing account instead of anonymous access
   --non-interactive   With --existing-account, read the API Key from stdin and use defaults without prompting
   --reconfigure       Re-detect memory preferences instead of reusing configuration
@@ -565,7 +569,23 @@ if (process.argv.length === 3 && (process.argv[2] === "--help" || process.argv[2
 }
 
 if (process.argv[2] === "setup") {
-  process.exit(await runSetupCommand(process.argv.slice(3)));
+  const args = process.argv.slice(3);
+  if (args.includes("--lightweight")) {
+    if (helpRequested(args)) {
+      printSetupHelp();
+      process.exit(0);
+    }
+    try {
+      const { setupLightweight } = await import("../lib/lightweight-account.mjs");
+      const code = await setupLightweight(args, requestedMemoraxCodeHome(args));
+      if (code === 2) printSetupHelp();
+      process.exit(code);
+    } catch {
+      console.error("Lightweight setup failed. Check private profile permissions, account overrides, TLS and terminal input.");
+      process.exit(1);
+    }
+  }
+  process.exit(await runSetupCommand(args));
 }
 
 if (process.argv[2] === "account") {

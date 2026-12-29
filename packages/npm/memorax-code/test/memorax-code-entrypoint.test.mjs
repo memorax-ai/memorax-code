@@ -1,9 +1,10 @@
+import { linkNodeFixture } from "../../../../test/support/native-cli-fixture.mjs";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmod, cp, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { chmod, cp, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { basename, delimiter, dirname, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { stageAdapterCommon } from "./support/stage-package-fixture.mjs";
@@ -253,7 +254,7 @@ test("update reconciles clients and verified Hooks or migrates a configured lega
         ].join("\n"));
         if (process.platform !== "win32") {
           await chmod(npmModule, 0o755);
-          await symlink(basename(npmModule), join(fakeBin, "npm"));
+          await linkNodeFixture(npmModule, join(fakeBin, "npm"));
         }
         if (completed) {
           await writeSetupRecord(fixture.memoraxCodeHome, validSetupRecord());
@@ -612,6 +613,9 @@ test("start and restart stage a pending Hook generation for the effective client
       const home = await mkdtemp(join(fixture.root, "state-"));
       const result = runCli(fixture, args, {
         backendExitCode: 23,
+        // Staging copies the complete Hook generation. Keep this I/O-heavy
+        // integration check independent of the short CLI parser watchdog.
+        timeout: stage ? 20_000 : 5_000,
         extraEnv: {
           MEMORAX_CODE_HOME: home,
           MEMORAX_CODE_PENDING_CLIENT_HOOK_RUNTIME_V1: "",
@@ -620,6 +624,7 @@ test("start and restart stage a pending Hook generation for the effective client
           MEMORAX_CODE_WORKBUDDY_COMMAND: process.execPath,
         },
       });
+      assert.ifError(result.error);
       assert.equal(result.status, 23, result.stderr);
       const root = join(home, "runtime", "client-hooks");
       const pending = JSON.parse(result.stdout);
@@ -642,7 +647,8 @@ test("start and restart stage a pending Hook generation for the effective client
       ["--home", home, `--home=${other}`], [`--home=${other}`, "--home", home],
       ["--home", home, "--home", other], [`--home=${home}`, `--home=${other}`],
     ]) {
-      const result = runCli(fixture, ["start", "--clients=codex", ...options]);
+      const result = runCli(fixture, ["start", "--clients=codex", ...options], { timeout: 20_000 });
+      assert.ifError(result.error);
       assert.equal(result.status, 0, result.stderr);
       const pending = JSON.parse(result.stdout);
       assert.equal(pending.memoraxCodeHome, home);

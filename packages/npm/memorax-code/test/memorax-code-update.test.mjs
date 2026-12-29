@@ -1,8 +1,9 @@
+import { linkNodeFixture } from "../../../../test/support/native-cli-fixture.mjs";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { chmod, cp, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { basename, delimiter, dirname, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { stageAdapterCommon } from "./support/stage-package-fixture.mjs";
@@ -420,7 +421,7 @@ test("memorax-code update resolves argument and environment homes before npm cha
     ].join("\n"));
     if (process.platform !== "win32") {
       await chmod(npmStubModule, 0o755);
-      await symlink(basename(npmStubModule), npmStub);
+      await linkNodeFixture(npmStubModule, npmStub);
     }
 
     for (const [args, envHome] of [

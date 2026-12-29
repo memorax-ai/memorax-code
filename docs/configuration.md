@@ -157,6 +157,30 @@ Client selection controls managed client-integration lifecycle only. It does
 not change any coding agent's provider settings.
 `--clients none` runs the Backend without managing a client integration.
 
+## Lightweight account
+
+Use `memorax-code setup --lightweight [--home DIR]` in an interactive
+terminal. The CLI performs a single read-only search in a fresh temporary
+workspace with the standard MemoraX provider and a fixed query. It saves
+the verified profile under `$MEMORAX_CODE_HOME/lightweight/config.toml`
+(default `~/.memorax-code/lightweight/config.toml`). The file contains a
+plaintext API Key. Keep it private. The POSIX directory and file modes are
+0700 and 0600. To switch accounts, add `--replace`. Verification failure
+leaves the previous profile intact. No full-profile credentials are imported.
+Do not specify the lightweight subdirectory itself as the full setup home.
+
+Use `memorax-cli --lightweight status --config-only --json` for a local
+check. For search and add, place `--lightweight` before the operation.
+Pass the same parent directory via `MEMORAX_CODE_HOME` if it was customized.
+The profile disables every client and automatic writeback. Explicit add
+is available unless the user disables it, including via
+`MEMORAX_CODE_MEMORAX_WRITEBACK_ENABLED=false`. Account and endpoint
+overrides are rejected. This flow does not run the full installer, register
+clients, activate a shared Hook runtime, enable automatic updates, start
+a service, or change an already running full installation. To disconnect,
+remove the dedicated profile after stopping any in-flight commands.
+Previously saved cloud memories remain subject to server retention.
+
 ## Existing-account setup without a terminal
 
 `memorax-code setup --existing-account --non-interactive` is the public
