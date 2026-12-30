@@ -31,6 +31,9 @@
     "antigravity",
     "pi"
   ],
+  "pi": {
+    "extensions": ["./lib/memorax-code-pi-adapter/src/package-entry.mjs"]
+  },
   "bin": {
     "memorax-code": "bin/memorax-code",
     "memorax-cli": "bin/memorax-cli",

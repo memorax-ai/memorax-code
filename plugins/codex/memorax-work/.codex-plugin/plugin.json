@@ -1,0 +1,33 @@
+{
+  "name": "memorax-work",
+  "version": "0.1.29",
+  "description": "Save and retrieve selected project decisions with MemoraX using the official local CLI.",
+  "author": {
+    "name": "MemoraX AI"
+  },
+  "license": "MIT",
+  "skills": "./skills/",
+  "requires_local_executor": true,
+  "interface": {
+    "displayName": "MemoraX Work",
+    "shortDescription": "Save and recall project notes",
+    "longDescription": "Recall prior decisions from the current project in MemoraX. Save one selected decision when you explicitly request it. Queries can run when a question depends on project history and you have authorized external lookup. Requires local execution on macOS, Node.js 20+, a stable MemoraX Code CLI 0.1.31 or later with lightweight authentication v1, and a MemoraX account. Connect in your terminal using a separate lightweight profile. This plugin leaves automatic writeback off and starts no Hooks or background service.",
+    "developerName": "MemoraX AI",
+    "category": "Productivity",
+    "capabilities": [
+      "Search project notes",
+      "Save selected decisions"
+    ],
+    "websiteURL": "https://work.memoraxai.com/",
+    "composerIcon": "./assets/composer-icon.png",
+    "logo": "./assets/logo.png",
+    "defaultPrompt": [
+      "帮我连接 MemoraX 账号，告诉我如何从本机终端打开向导。",
+      "上次这个项目确定的验收编号是什么？",
+      "请把这个项目上线前要做双人复核的约定保存到 MemoraX。"
+    ],
+    "supportURL": "https://www.memoraxai.com/aboutus/",
+    "privacyPolicyURL": "https://www.memoraxai.com/privacypolicy/",
+    "termsOfServiceURL": "https://www.memoraxai.com/termsofservice/"
+  }
+}

@@ -6,6 +6,9 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
+import { pathToFileURL } from "node:url";
+import { DISABLED_CLIENTS } from "./ci/shared/isolated-process-support.mjs";
+import { MEMORAX_DEFAULT_BASE_URL } from "../packages/ts/memorax-code-adapter-common/src/memorax-defaults.mjs";
 
 const execFileAsync = promisify(execFile);
 assert.ok(process.argv[2], "An installed npm package root is required");
@@ -172,11 +175,70 @@ try {
       assert.ok(payload.includes(memory));
     }
   }
+  await checkManualAccounts();
   console.log("Installed memory CLI diagnostics E2E passed (debug off, trace off, local mock only).");
 } finally {
   server.closeAllConnections();
   await new Promise((done) => server.close(done));
   await rm(root, { recursive: true, force: true });
+}
+
+async function checkManualAccounts() {
+  const env = isolatedEnv("");
+  for (const key of ["ENDPOINT", "USER_ID", "API_KEY"]) delete env["MEMORAX_CODE_MEMORAX_" + key];
+  const parent = join(root, "manual-accounts");
+  env.MEMORAX_CODE_HOME = parent;
+  const profile = join(parent, "lightweight");
+  const config = name => ["[memorax]",
+    'endpoint="' + MEMORAX_DEFAULT_BASE_URL + '"', 'user_id="' + name + '"', 'api_key="synthetic-' + name + '"',
+    DISABLED_CLIENTS, "[memory.writeback]", "enabled=false", "[memory.cli]", "add_enabled=true", ""].join("\n");
+  // Lightweight rejects endpoint overrides. Intercept fetch before loading the CLI
+  // so neither account can reach a live provider, even when selection is wrong.
+  const mock = join(root, "manual-provider.mjs");
+  await writeFile(mock, `
+    import assert from "node:assert/strict";
+    let sent = false;
+    globalThis.fetch = async (url, options) => {
+      assert.equal(sent, false);
+      sent = true;
+      const op = process.env.EXPECT_OPERATION;
+      assert.equal(new URL(url).pathname, "/v1/memories/" + op);
+      assert.equal(options.headers.Authorization === "Token synthetic-" + process.env.EXPECT_ACCOUNT, true);
+      const data = op === "add" ? { task_id: "manual", status: "queued" } : { data: [] };
+      return Response.json({ success: true, data });
+    };
+    process.on("exit", () => assert.equal(sent, Boolean(process.env.EXPECT_ACCOUNT)));
+  `);
+  const check = async (lightweight, expected) => {
+    for (const args of [["search", "--query", query], ["add", "--memory", memory, "--type", "procedural", "--reason", reason]]) {
+      const command = ["--import", pathToFileURL(mock).href, entrypoint, ...(lightweight ? ["--lightweight"] : []), ...args, "--json"];
+      const result = await execFileAsync(process.execPath, command, { cwd: workspace, timeout: 15000,
+        env: { ...env, EXPECT_OPERATION: args[0], EXPECT_ACCOUNT: expected ?? "" } }).catch(error => {
+        if (expected || error.code !== 1) throw error;
+        return error;
+      });
+      const body = JSON.parse(result.stdout);
+      assert.equal(result.stderr, "");
+      assert.equal(body.ok, Boolean(expected));
+      if (!expected && lightweight) assert.equal(body.errorCode, "LIGHTWEIGHT_ACCOUNT_UNAVAILABLE");
+    }
+  };
+  await mkdir(profile, { recursive: true, mode: 0o700 });
+  await check(true, null);
+  await check(false, null);
+  const light = join(profile, "config.toml");
+  await writeFile(light, "# MemoraX Code lightweight account v1\n" + config("light"), { mode: 0o600 });
+  await check(true, "light");
+  await check(false, null);
+  await writeFile(join(parent, "config.toml"), config("regular"), { mode: 0o600 });
+  await check(true, "light");
+  await check(false, "regular");
+  await writeFile(light, "invalid");
+  await check(true, null);
+  await rm(light);
+  await check(false, "regular");
+  await check(true, null);
+  console.log("Installed CLI manual Search and Add use only the selected account.");
 }
 
 function isolatedEnv(endpoint) {

@@ -166,13 +166,43 @@ to exclude one.
 | Cursor | Restart or refresh Cursor, then open a new conversation to load its native user Hooks, shared Skill, and managed background subagent. |
 | Qoder | Restart Qoder and start a new task to load the managed user Hooks, shared Skill, and background subagent. |
 | Antigravity | Restart the app, IDE, or `agy` and open a new conversation. After the first prompt, run `memorax-code-antigravity status --json` to check Hook activation. |
-| Pi | Start Pi or run `/reload`, then use `/skill:memorax-code`. Run `memorax-code-pi doctor --json` to check the extension, Skill, and Backend. |
+| Pi | Register the global package directory as shown below, then start Pi or run `/reload`. Use `/memorax-work-status` to check package discovery and `/skill:memorax-code` to use the Skill. Run `memorax-code-pi doctor --json` to check the managed extension and Backend. |
 
 Antigravity shares one customization root across its clients (`~/.gemini/config/`
 by default). Setup installs a native `memorax-code` plugin bundle under
 `~/.gemini/config/plugins/memorax-code/` containing the plugin manifest, named
 Hook bundle, shared Skill, and native Repo Memory subagent. See
 [Antigravity configuration](docs/configuration.md#antigravity-integration-paths).
+
+Register the global package directory with Pi. Use the same npm prefix as
+`memorax-code`. Install the global package only if missing. Direct npm installation
+through Pi is unsupported. A second copy can replace the running Backend and
+removing it can disrupt other clients such as Cursor. Set `PI_CODING_AGENT_DIR`
+first if needed.
+
+```bash
+pi install "$(npm root -g)/@memorax/memorax-code"
+```
+
+Restart Pi or run `/reload`. Check `/memorax-work-status` and invoke
+`/skill:memorax-code`. To unregister this local path, run
+`pi remove "$(npm root -g)/@memorax/memorax-code"` with the same prefix
+and reload. Leave the global package installed.
+
+Directory registration provides the shared Skill and a status command without
+starting a Backend or enabling automatic writeback. For manual use with an
+existing account, run `memorax-code setup --lightweight` once if needed.
+Use `memorax-cli --lightweight status`, `memorax-cli --lightweight search`
+and `memorax-cli --lightweight add`. When both accounts exist, package-only
+Pi uses lightweight by default. For a regular account alone or by explicit
+choice, omit `--lightweight`.
+
+For the optional managed integration, check `memorax-code status` first.
+**`start --clients` replaces the active client list.** Omitted clients are disabled.
+If Cursor is already enabled, run `memorax-code start --clients cursor,pi`.
+Include every other client you want to keep in the comma-separated list.
+Use `memorax-code start --clients pi` only for Pi alone. Reload Pi and check
+`memorax-code-pi doctor --json`.
 
 Qoder uses `~/.qoder/settings.json` and `~/.qoder/skills/memorax-code/`;
 `QODER_CONFIG_DIR` overrides the root. The tested target is Qoder Desktop 0.4.3

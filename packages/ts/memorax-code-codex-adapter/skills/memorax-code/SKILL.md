@@ -29,6 +29,21 @@ tool call and wait for the full result before constructing or executing that
 operation. Never combine reading a required reference with the command or
 action it governs in the same shell command or tool call.
 
+## Account for manual CLI operations
+
+Honor an explicit choice of account. In Pi, when using the Skill discovered
+from the global package (no managed `.memorax-code-package.json` beside this
+Skill), prefer the lightweight account even when both exist. Check only for
+the presence of `lightweight/config.toml` under `MEMORAX_CODE_HOME` (default
+`~/.memorax-code`). Never open it. If absent, keep the regular account. If
+uncertain, ask which account to use before sending anything. Managed clients
+keep their regular account by default.
+
+For lightweight use, insert `--lightweight` immediately after the executable
+in every reference example, including on Windows. Use `memorax-cli --lightweight search`,
+`memorax-cli --lightweight add` and, for diagnosis, `memorax-cli --lightweight status`.
+Keep the selected account throughout. Never retry on another account after an error.
+
 ## Authority Router
 
 ### MemoraX Code Coding Memory

@@ -108,10 +108,36 @@ custom root. Restart the app, IDE, or `agy`, send a prompt in a new conversation
 and run `memorax-code-antigravity status --json` to check activation.
 See the Antigravity section in `docs/configuration.md`.
 
-For Pi (`@earendil-works/pi-coding-agent` 1.8.0, Node.js 22.19.0+), setup
-installs a managed extension and Skill under `~/.pi/agent/` or
-`PI_CODING_AGENT_DIR`. Open Pi or run `/reload`, then use `/skill:memorax-code`.
-To check activation and Backend health, run `memorax-code-pi doctor --json`.
+For Pi (`@earendil-works/pi-coding-agent` 1.8.0, Node.js 22.19.0+),
+register the global package directory with Pi. Use the same npm prefix as
+`memorax-code`. Install the global package only if missing. Direct npm installation
+through Pi is unsupported. A second copy can replace the running Backend and
+removing it can disrupt other clients such as Cursor. Set `PI_CODING_AGENT_DIR`
+first if needed.
+
+```bash
+pi install "$(npm root -g)/@memorax/memorax-code"
+```
+
+Restart Pi or run `/reload`. Check `/memorax-work-status` and invoke
+`/skill:memorax-code`. To unregister this local path, run
+`pi remove "$(npm root -g)/@memorax/memorax-code"` with the same prefix
+and reload. Leave the global package installed.
+
+Directory registration provides the shared Skill and a status command without
+starting a Backend or enabling automatic writeback. For manual use with an
+existing account, run `memorax-code setup --lightweight` once if needed.
+Use `memorax-cli --lightweight status`, `memorax-cli --lightweight search`
+and `memorax-cli --lightweight add`. When both accounts exist, package-only
+Pi uses lightweight by default. For a regular account alone or by explicit
+choice, omit `--lightweight`.
+
+For the optional managed integration, check `memorax-code status` first.
+**`start --clients` replaces the active client list.** Omitted clients are disabled.
+If Cursor is already enabled, run `memorax-code start --clients cursor,pi`.
+Include every other client you want to keep in the comma-separated list.
+Use `memorax-code start --clients pi` only for Pi alone. Reload Pi and check
+`memorax-code-pi doctor --json`.
 
 Qoder installs user Hooks in `~/.qoder/settings.json` and the canonical Skill
 in `~/.qoder/skills/memorax-code/`; use `QODER_CONFIG_DIR` for a custom root.

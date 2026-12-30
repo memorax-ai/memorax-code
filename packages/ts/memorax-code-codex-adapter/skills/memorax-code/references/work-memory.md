@@ -1,5 +1,10 @@
 # Work Memory and Document Evidence
 
+Apply the Skill's account selection to all examples below. They show the regular
+account. For lightweight use `memorax-cli --lightweight search` and `memorax-cli --lightweight add`,
+placing `--lightweight` immediately after `memorax-cli.cmd` on PowerShell.
+Never switch accounts on failure.
+
 Use the configured `memorax-cli` from the active task workspace; use
 `memorax-cli.cmd` on Windows PowerShell. Keep its authoritative session and
 workspace binding. Never infer a different user namespace, call the MemoraX API
