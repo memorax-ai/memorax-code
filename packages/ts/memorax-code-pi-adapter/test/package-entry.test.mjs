@@ -19,6 +19,8 @@ test("Pi package exposes only one Skill alongside a managed installation", async
     let notice;
     await handlers.get("memorax-work-status").handler("", { ui: { notify(text) { notice = text; } } });
     assert.match(notice, /skill:memorax-code/);
+    assert.match(notice, /memorax-cli --lightweight status/);
+    assert.match(notice, /memorax-cli status/);
     assert.doesNotMatch(notice, /memorax-code setup/);
     const discover = handlers.get("resources_discover");
     const first = discover();

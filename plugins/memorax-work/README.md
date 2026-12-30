@@ -8,9 +8,16 @@ Save a project decision and find it in a later coding session in the same worksp
 
 Use a trusted local project, a client with terminal access, Node.js 20 or later and the public MemoraX Code CLI. The package must be able to reach MemoraX. The CLI sends the selected project summary, reason or search query to the service under your configured workspace identity. Keep sensitive content out of requests. See the [privacy notice](https://www.memoraxai.com/privacypolicy/).
 
-Check `memorax-cli --help` where the client runs. Reuse the installed CLI and skip setup if already connected. Only if the CLI is missing, install it with `npm install -g @memorax/memorax-code`. Avoid downgrading a shared CLI when adding this plugin. For a new connection, see the [official setup guide](https://github.com/memorax-ai/memorax-code#quick-start) and run `memorax-code setup`.
+Use Node.js 20 or later. Check `memorax-cli --help` in the client environment and reuse your installation. Only if missing, run `npm install -g @memorax/memorax-code`. Never downgrade a shared CLI. Lightweight use requires a CLI that lists `--lightweight` (0.1.31 or later).
 
-Setup can detect and enable integrations for other supported agents, including automatic writeback. Review the [configuration options](https://github.com/memorax-ai/memorax-code/blob/main/docs/configuration.md) before setup. Use `memorax-code setup --existing-account` instead for an existing account. Never put API keys in chat, a plugin or a project file. An administrator can run an already configured backend with `memorax-code start --clients none` in an isolated environment without managing other clients.
+Skip setup if connected. To connect an existing account for manual use, run `memorax-code setup --lightweight` in a private terminal. Verify locally with `memorax-cli --lightweight status --config-only --json`. This needs no preparation script, starts no Backend and leaves existing managed integrations unchanged. Enter credentials only at the local prompt.
+
+In the trusted project, use one account throughout. Check the workspace, Search, manual Add and writeback settings. Keep status output private.
+
+- Lightweight, including when both accounts are configured — use `memorax-cli --lightweight status`, `memorax-cli --lightweight search` and `memorax-cli --lightweight add`.
+- Regular account only or explicitly selected — keep `memorax-cli status`, `memorax-cli search` and `memorax-cli add`. Omit `--lightweight` in the examples. Never switch accounts on failure.
+
+Guests need the regular `memorax-code setup` flow. Full setup may enable other integrations and automatic writeback. Review [configuration](https://github.com/memorax-ai/memorax-code/blob/main/docs/configuration.md) first.
 
 ## Install this folder
 
@@ -21,7 +28,7 @@ Setup can detect and enable integrations for other supported agents, including a
 
 1. Ask “Use MemoraX Work to save our decision to export invoices as UTF-8 for the legacy importer.” Review the proposed terminal action and its response.
 2. Start a new chat in the same project. Ask “Use MemoraX Work to look up our invoice export encoding and why we chose it.”
-3. Check that an actual lookup ran. A missing CLI, blocked command or connection problem must be resolved before the memory can be retrieved. Use `memorax-cli status` locally for diagnosis. Keep the output private.
+3. Check that an actual lookup ran. A missing CLI, blocked command or connection problem must be resolved before the memory can be retrieved. Use the selected account’s status command locally for diagnosis. Keep the output private.
 
 ## Remove
 

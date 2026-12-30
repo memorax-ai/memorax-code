@@ -31,7 +31,10 @@ export default {
       const value = query.exec(event.currentUserMessage.trim())?.[1].trim();
       if (!value || sensitive.test(value) || !inProject(config, ctx)) return;
       return {
-        prependContext: "No MemoraX lookup ran. Suggest the user run memorax-cli search in the trusted project. Do not run a memory tool or infer a decision.",
+        prependContext: "No MemoraX lookup ran. Suggest the user search manually in the trusted project. "
+          + "Use memorax-cli --lightweight search when configured, including with both accounts. "
+          + "Use memorax-cli search for a regular account alone or by explicit choice. "
+          + "Never switch accounts on failure. Do not run a memory tool or infer a decision.",
       };
     });
   },

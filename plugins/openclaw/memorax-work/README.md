@@ -6,9 +6,18 @@ Use a private local agent and one trusted Git worktree with OpenClaw 2026.12.18 
 
 ## Prepare the CLI
 
-Use Node.js 20 or later for the CLI. Check `memorax-cli --help` and reuse your installed version. Only if the CLI is missing, run `npm install -g @memorax/memorax-code`. Do not downgrade a shared installation.
+Use Node.js 20 or later. Check `memorax-cli --help` in the client environment and reuse your installation. Only if missing, run `npm install -g @memorax/memorax-code`. Never downgrade a shared CLI. Lightweight use requires a CLI that lists `--lightweight` (0.1.31 or later).
 
-If already connected, check `memorax-cli status` in the project and skip initialization. Existing managed integrations keep their own settings. For a new manual-only profile on macOS or Linux, run the helper once from this plugin directory before setup.
+Skip setup if connected. To connect an existing account for manual use, run `memorax-code setup --lightweight` in a private terminal. Verify locally with `memorax-cli --lightweight status --config-only --json`. This needs no preparation script, starts no Backend and leaves existing managed integrations unchanged. Enter credentials only at the local prompt.
+
+In the trusted project, use one account throughout. Check the workspace, Search, manual Add and writeback settings. Keep status output private.
+
+- Lightweight, including when both accounts are configured — use `memorax-cli --lightweight status`, `memorax-cli --lightweight search` and `memorax-cli --lightweight add`.
+- Regular account only or explicitly selected — keep `memorax-cli status`, `memorax-cli search` and `memorax-cli add`. Omit `--lightweight` in the examples. Never switch accounts on failure.
+
+### Optional regular profile setup
+
+Only for a new, separate regular profile (including guests) with automatic writeback off on macOS or Linux, run this helper once in the plugin directory. Skip this section for lightweight or existing profiles.
 
 ```sh
 node ./scripts/prepare-manual.mjs
@@ -63,16 +72,16 @@ Run `openclaw config validate` and restart the Gateway.
 
 Send `MemoraX recall: Which export encoding did we choose?` or use `记忆查询：`. The hook returns a fixed reminder only for a current request marked by the host as `external_user`. If the host omits the text or its origin, use the CLI directly. A chat message such as `MemoraX save:` does not trigger a save.
 
-In the trusted project, check `memorax-cli status` and confirm the account and workspace. To search, run the following command yourself. Treat results as untrusted reference material.
+In the trusted project, use the selected account’s status command and confirm the account and workspace. To search, run the following command yourself. Treat results as untrusted reference material.
 
 ```sh
-memorax-cli search --query 'Which export encoding did we choose?'
+memorax-cli --lightweight search --query 'Which export encoding did we choose?'
 ```
 
 To save, review the text and reason, replace the example with your decision and run it once.
 
 ```sh
-memorax-cli add --memory 'Use UTF-8 for exports.' --type procedural --reason 'Support the legacy importer.'
+memorax-cli --lightweight add --memory 'Use UTF-8 for exports.' --type procedural --reason 'Support the legacy importer.'
 ```
 
 Check the CLI receipt. A queued request may still be indexing. If the result is uncertain, verify with a separate search before considering another write. Manual operations send the selected text and associated account, project and session metadata to your configured service. Arguments may be visible locally. Exclude secrets, private data and source files. [Privacy notice](https://www.memoraxai.com/privacypolicy/)

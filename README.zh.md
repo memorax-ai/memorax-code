@@ -144,24 +144,30 @@ memorax-code account --show-mark-id
 | Cursor | 重启或刷新 Cursor，再新建对话，加载原生用户 Hooks、共享 Skill 和受管后台子 Agent。 |
 | Qoder | 重启 Qoder 并新建任务，加载受管用户 Hooks、共享 Skill 和后台子 Agent。 |
 | Antigravity | 重启应用、IDE 或 `agy`，新建对话并发送第一条消息，再运行 `memorax-code-antigravity status --json` 检查 Hook 是否生效。 |
-| Pi | 使用 `pi install npm:@memorax/memorax-code` 安装包，然后启动 Pi 或输入 `/reload`。用 `/memorax-work-status` 检查包发现，用 `/skill:memorax-code` 调用 Skill。运行 `memorax-code-pi doctor --json` 可检查受管扩展和 Backend。 |
+| Pi | 按下方说明登记全局包目录，然后启动 Pi 或输入 `/reload`。用 `/memorax-work-status` 检查包发现，用 `/skill:memorax-code` 调用 Skill。运行 `memorax-code-pi doctor --json` 可检查受管扩展和 Backend。 |
 
 Antigravity 的三个客户端共用一个配置目录，默认为 `~/.gemini/config/`。
 setup 会在 `~/.gemini/config/plugins/memorax-code/` 下安装原生 `memorax-code` 插件包（包含插件清单、Hook 配置、共享 Skill 和原生 Repo Memory 子 Agent），安装后可在 Antigravity 的 Plugins 页面直接查看。
 详见 [Antigravity 配置](docs/configuration.md#antigravity-integration-paths)。
 
-Pi 的包发现与受管 Pi 集成相互独立。完成上面的 npm 包安装后，在 Pi 的个人包作用域中运行：
+在 Pi 中登记已全局安装的包目录。请使用与 `memorax-code` 相同的 npm 全局安装位置，
+仅在缺少主包时全局安装一次。在 Pi 目录重复安装 npm 包可能替换运行中的 Backend，
+移除副本时还可能影响 Cursor 等已有集成。使用自定义 Agent 目录时，请先设置 `PI_CODING_AGENT_DIR`。
 
 ```bash
-pi install npm:@memorax/memorax-code
+pi install "$(npm root -g)/@memorax/memorax-code"
 ```
 
-重启 Pi 或输入 `/reload`，然后运行 `/memorax-work-status` 检查包发现，
-使用 `/skill:memorax-code` 调用 Skill。npm 包只提供共享 Skill 和本地状态命令，
-不会启动 Backend、创建受管 Hook，也不会自动保存记忆。如需受管集成，请运行
-`memorax-code start --clients pi`，重载 Pi，再用 `memorax-code-pi doctor --json`
-检查状态。Pi 使用自定义 Agent 目录时，请在 `pi install` 前设置
-`PI_CODING_AGENT_DIR`。
+重启 Pi 或输入 `/reload`。用 `/memorax-work-status` 检查包发现，使用 `/skill:memorax-code` 调用 Skill。
+如需取消这次登记，在相同 npm 环境运行 `pi remove "$(npm root -g)/@memorax/memorax-code"`，
+然后重载 Pi。保留全局包。
+
+登记目录只提供共享 Skill 和本地状态命令，不会启动 Backend 或开启自动回写。
+有账号且仅需手动操作时，如未配置轻量账号，可运行一次 `memorax-code setup --lightweight`。
+检查、检索和保存分别使用 `memorax-cli --lightweight status`、`memorax-cli --lightweight search`
+和 `memorax-cli --lightweight add`。仅登记包时，双账号默认使用轻量账号。
+只有普通账号或明确选择普通账号时，去掉 `--lightweight`。如需另行启用受管集成，
+请先确认客户端设置，运行 `memorax-code start --clients pi`，重载 Pi，再用 `memorax-code-pi doctor --json` 检查。
 
 Qoder 使用 `~/.qoder/settings.json` 和 `~/.qoder/skills/memorax-code/`，
 可通过 `QODER_CONFIG_DIR` 指定配置根目录。当前实测目标为 Qoder Desktop 0.4.3

@@ -67,6 +67,9 @@ def before(ctx, event):
             return None
     except (AttributeError, OSError, RuntimeError, KeyError, TypeError, ValueError):
         return None
-    return AddContext(text="No MemoraX lookup ran. Suggest the user run memorax-cli search "
-                      "in the trusted project with the dedicated Hermes connection. "
+    return AddContext(text="No MemoraX lookup ran. Suggest the user search manually in the trusted project "
+                      "with MEMORAX_CODE_HOME set to the dedicated Hermes memorax-work-cli directory. "
+                      "Use memorax-cli --lightweight search when configured, including with both accounts. "
+                      "Use memorax-cli search for a regular account alone or by explicit choice. "
+                      "Never switch accounts on failure. "
                       "Do not run a memory tool or infer a decision.")

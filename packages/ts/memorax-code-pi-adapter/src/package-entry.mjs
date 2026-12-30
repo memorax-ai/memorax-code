@@ -21,7 +21,9 @@ export default function registerPackage(pi) {
       const managed = occupied(paths.extensionPath);
       ctx.ui.notify(managed
         ? "Pi extension path present. Check the active integration with memorax-code-pi doctor --json."
-        : "Package loaded. Use /skill:memorax-code with a configured CLI. Optional managed integration: review your settings first, then run memorax-code start --clients pi and /reload.",
+        : "Package loaded. Use /skill:memorax-code. For manual use, check memorax-cli --lightweight status. "
+          + "Use memorax-cli status for a regular account alone or by explicit choice. "
+          + "For managed integration, review your settings first, then run memorax-code start --clients pi and /reload.",
       "info");
     },
   });

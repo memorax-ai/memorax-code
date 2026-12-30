@@ -10,8 +10,8 @@ import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { freePort, isolatedEnv, readJson } from "../shared/isolated-process-support.mjs";
 
-// Drive the installed extension's public event handlers, without a Pi binary or model.
-assert.ok(process.argv[2], "Usage: node scripts/ci/pi/pi-npm-package-smoke.mjs PACKAGE_ROOT");
+// Use the public extension handlers without a model. Optionally exercise a local Pi CLI too.
+assert.ok(process.argv[2], "Usage: node scripts/ci/pi/pi-npm-package-smoke.mjs PACKAGE_ROOT [PI_CLI_JS]");
 const pkg = await realpath(resolve(process.argv[2]));
 const manifest = await readJson(join(pkg, "package.json"));
 assert.equal(manifest.bin["memorax-code-pi"], "bin/memorax-code-pi");
@@ -61,19 +61,71 @@ try {
   // The loader runs in this process too: never let it inherit a developer's home or credentials.
   process.env = { ...env };
   await Promise.all([env.HOME, env.TMPDIR, piHome, workspace].map(path => mkdir(path, { recursive: true })));
-  await writeFile(join(piHome, "settings.json"), settings);
-  const entry = await import(pathToFileURL(join(pkg, manifest.pi.extensions[0])).href);
+  const cursor = action => run("memorax-code", [action, "--clients", "cursor", "--home", env.MEMORAX_CODE_HOME,
+    "--cursor-home", env.CURSOR_HOME, "--port", env.MEMORAX_CODE_BACKEND_PORT]);
+  const settingsPath = join(piHome, "settings.json");
+  const hooksPath = join(env.CURSOR_HOME, "hooks.json");
+  const backendPath = join(env.MEMORAX_CODE_HOME, "runtime/backend/backend.pid.json");
   const discoveryHandlers = new Map();
-  entry.default({
-    on(name, callback) { discoveryHandlers.set(name, callback); },
-    registerCommand(name, command) { discoveryHandlers.set(name, command); },
-  });
-  assert.equal(discoveryHandlers.size, 2);
-  assert.ok(discoveryHandlers.has("memorax-work-status"));
-  const discover = discoveryHandlers.get("resources_discover");
-  const { skillPaths } = discover();
-  assert.equal(skillPaths.length, 1);
-  assert.ok((await stat(skillPaths[0])).isFile());
+  let discover;
+  try {
+    assert.equal((await cursor("start")).cursorAdapter.enabled, true);
+    const hooks = await readFile(hooksPath);
+    const backend = await readJson(backendPath);
+    assert.ok(backend.instanceId);
+    const checkCursor = async () => {
+      const current = await readJson(backendPath);
+      assert.equal(current.pid, backend.pid);
+      assert.equal(current.instanceId, backend.instanceId);
+      const health = await fetch(new URL("/health", backend.url), { signal: AbortSignal.timeout(5000) });
+      assert.equal(health.ok, true);
+      assert.equal((await health.json()).instanceId, backend.instanceId);
+      assert.deepEqual(await readFile(hooksPath), hooks);
+      assert.equal((await cursor("status")).summary.clients.cursor.ready, true);
+      await assert.rejects(stat(stateDir), { code: "ENOENT" });
+      assert.equal(requests.length, 0);
+    };
+
+    // Keep the default install check offline and independent of a native Pi install.
+    // With a Pi entrypoint, let its package manager edit the isolated settings.
+    const piCli = process.argv[3] && resolve(process.argv[3]);
+    const register = async action => {
+      if (piCli) {
+        await exec(process.execPath, [piCli, action, pkg], {
+          cwd: workspace, env: { ...env, PI_OFFLINE: "1", npm_config_offline: "true" }, timeout: 30_000,
+        });
+      } else {
+        const packages = action === "install" ? [pkg] : [];
+        await writeFile(settingsPath, JSON.stringify({ ...JSON.parse(settings), packages }));
+      }
+      const config = await readJson(settingsPath);
+      assert.equal(config.theme, "dark");
+      assert.equal(config.packages?.length ?? 0, action === "install" ? 1 : 0);
+      await checkCursor();
+      return config.packages?.[0];
+    };
+    await writeFile(settingsPath, settings);
+    const source = resolve(piHome, await register("install"));
+    assert.equal(await realpath(source), pkg);
+    const { pi } = await readJson(join(source, "package.json"));
+    const entry = await import(pathToFileURL(join(source, pi.extensions[0])).href);
+    entry.default({
+      on(name, callback) { discoveryHandlers.set(name, callback); },
+      registerCommand(name, command) { discoveryHandlers.set(name, command); },
+    });
+    assert.equal(discoveryHandlers.size, 2);
+    assert.ok(discoveryHandlers.has("memorax-work-status"));
+    discover = discoveryHandlers.get("resources_discover");
+    const { skillPaths } = discover();
+    assert.deepEqual(skillPaths, [join(pkg, "lib/memorax-code-pi-adapter/skills/memorax-code/SKILL.md")]);
+    assert.ok((await stat(skillPaths[0])).isFile());
+    await checkCursor();
+    await register("remove");
+    console.log("Pi local discovery and removal preserved the running Backend and Cursor hooks.");
+  } finally {
+    await cursor("stop");
+  }
+  await writeFile(settingsPath, settings);
   needsStop = true;
   const started = await lifecycle("start");
   assert.equal(started.piAdapter.enabled, true);

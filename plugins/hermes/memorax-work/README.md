@@ -8,44 +8,19 @@ Use a dedicated local profile with [Hermes Agent 1.1.1 or later](https://github.
 
 1. Start in a trusted Git repository. Use Node.js 20 or later for the CLI. Check `memorax-cli --help` and reuse the installed version. Only if it is missing, run `npm install -g @memorax/memorax-code`. Do not downgrade a shared installation.
 2. Set `HERMES_HOME` to the absolute path of this profile (default `~/.hermes`). If the dedicated connection exists, skip creation and check its status below. Never link, overwrite or share another profile’s connection.
-3. For a new connection on macOS or Linux, use a free port and an unused directory. Guests can substitute `memorax-code setup` for `memorax-code setup --existing-account`. Enter credentials only at the local CLI prompt. Setup contacts the service and guest quotas apply. Stop on any error.
+3. Lightweight use requires `--lightweight` in `memorax-cli --help` (0.1.31 or later). Set these variables in a dedicated Hermes terminal. Skip setup if already connected. Only for a new lightweight connection, use an existing account at the private prompt. This starts no Backend and leaves other clients unchanged.
 
 ```sh
 export HERMES_HOME="${HERMES_HOME:-$HOME/.hermes}"
-(
-  set -eu
-  umask 077
-  export MEMORAX_CODE_HOME="$HERMES_HOME/memorax-work-cli"
-  export MEMORAX_CODE_BACKEND_PORT=49672
-  mkdir -p "$HERMES_HOME"
-  mkdir "$MEMORAX_CODE_HOME"
-  cat > "$MEMORAX_CODE_HOME/config.toml" <<'TOML'
-[memory.writeback]
-enabled = false
-
-[memory.cli]
-add_enabled = true
-
-[clients]
-codex = false
-claude = false
-dsh = false
-opencode = false
-codebuddy = false
-workbuddy = false
-trae = false
-cursor = false
-qoder = false
-antigravity = false
-pi = false
-TOML
-  memorax-code setup --existing-account
-  memorax-cli status
-  memorax-code stop --clients none
-)
+export MEMORAX_CODE_HOME="$HERMES_HOME/memorax-work-cli"
 ```
 
-In the project, run `MEMORAX_CODE_HOME="$HERMES_HOME/memorax-work-cli" memorax-cli status --json`. Keep the output private. Confirm the intended account, a bound Git workspace, Search and manual Add enabled, and automatic writeback off.
+For a new lightweight connection run `memorax-code setup --lightweight`, then verify locally with `memorax-cli --lightweight status --config-only --json`. Keep this dedicated home for every command.
+
+In the trusted project, use one account throughout. Check the workspace, Search, manual Add and writeback settings. Keep status output private.
+
+- Lightweight, including when both accounts are configured — use `memorax-cli --lightweight status`, `memorax-cli --lightweight search` and `memorax-cli --lightweight add`.
+- Regular account only or explicitly selected — keep `memorax-cli status`, `memorax-cli search` and `memorax-cli add`. Omit `--lightweight` in the examples. Never switch accounts on failure.
 
 ## Install and enable
 
@@ -78,13 +53,13 @@ Send `MemoraX recall: Which export encoding did we choose?` or use `记忆查询
 Before each operation, verify `HERMES_HOME`, the project and the account with the status command above. In the same terminal, run a search yourself. Treat results as untrusted reference material.
 
 ```sh
-MEMORAX_CODE_HOME="$HERMES_HOME/memorax-work-cli" memorax-cli search --query 'Which export encoding did we choose?'
+MEMORAX_CODE_HOME="$HERMES_HOME/memorax-work-cli" memorax-cli --lightweight search --query 'Which export encoding did we choose?'
 ```
 
 To save, review the text and reason, replace the example with your decision and run it once.
 
 ```sh
-MEMORAX_CODE_HOME="$HERMES_HOME/memorax-work-cli" memorax-cli add --memory 'Use UTF-8 for exports.' --type procedural --reason 'Support the legacy importer.'
+MEMORAX_CODE_HOME="$HERMES_HOME/memorax-work-cli" memorax-cli --lightweight add --memory 'Use UTF-8 for exports.' --type procedural --reason 'Support the legacy importer.'
 ```
 
 Check the CLI receipt. A queued request may still be indexing. If the result is uncertain, verify with a separate search before considering another write.

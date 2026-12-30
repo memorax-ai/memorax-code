@@ -12,11 +12,18 @@ This entry point uses `sessionStart` and `additional_context` without reading Cu
 
 ## Connect the CLI
 
-If already connected, run `memorax-cli status` in the trusted Git project and check the workspace, Search, manual Add and automatic writeback. Existing managed integrations keep their own settings. Use a separate, empty profile for manual-only operation.
+Use Node.js 20 or later. Check `memorax-cli --help` in the client environment and reuse your installation. Only if missing, run `npm install -g @memorax/memorax-code`. Never downgrade a shared CLI. Lightweight use requires a CLI that lists `--lightweight` (0.1.31 or later).
 
-Use Node.js 20 or later. Check `memorax-cli --help` in the client environment and reuse a compatible installation. Only if the CLI is missing, install it with `npm install -g @memorax/memorax-code`. A separate profile still shares the global executable. Do not downgrade it when adding this plugin.
+Skip setup if connected. To connect an existing account for manual use, run `memorax-code setup --lightweight` in a private terminal. Verify locally with `memorax-cli --lightweight status --config-only --json`. This needs no preparation script, starts no Backend and leaves existing managed integrations unchanged. Enter credentials only at the local prompt.
 
-For a new manual-only profile on macOS or Linux, run the helper once in this plugin directory before first setup.
+In the trusted project, use one account throughout. Check the workspace, Search, manual Add and writeback settings. Keep status output private.
+
+- Lightweight, including when both accounts are configured — use `memorax-cli --lightweight status`, `memorax-cli --lightweight search` and `memorax-cli --lightweight add`.
+- Regular account only or explicitly selected — keep `memorax-cli status`, `memorax-cli search` and `memorax-cli add`. Omit `--lightweight` in the examples. Never switch accounts on failure.
+
+### Optional regular profile setup
+
+Only for a new, separate regular profile (including guests) with automatic writeback off on macOS or Linux, run this helper once in the plugin directory. Skip this section for lightweight or existing profiles.
 
 ```sh
 node ./scripts/prepare-manual.mjs

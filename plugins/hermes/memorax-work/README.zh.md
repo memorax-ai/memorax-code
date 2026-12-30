@@ -8,44 +8,19 @@
 
 1. 在可信 Git 仓库中打开终端。CLI 需要 Node.js 20 或更高版本。用 `memorax-cli --help` 检查并复用现有版本。仅在缺少 CLI 时运行 `npm install -g @memorax/memorax-code`。请勿降级共享 CLI。
 2. 以下命令中的 `HERMES_HOME` 必须是当前 Hermes 配置的绝对路径，默认值为 `~/.hermes`。已有专用连接可跳过创建步骤，直接按下文核对状态。不要链接、复用或覆盖其他配置的连接。
-3. 新建连接时使用空闲端口和不存在的目标目录。以下示例针对 macOS 和 Linux。访客将 `memorax-code setup --existing-account` 换为 `memorax-code setup`。凭据仅在 CLI 本地交互输入。初次设置会连接服务，访客受服务额度限制。若命令中断，先查明原因再继续。
+3. 轻量模式需要 `memorax-cli --help` 中列出 `--lightweight`（0.1.31 或更高）。在独立的 Hermes 终端设置以下变量。已有连接时跳过 setup。仅在新建轻量连接时以已有账号在私密终端完成 setup，不启动 Backend，也不更改其他客户端。
 
 ```sh
 export HERMES_HOME="${HERMES_HOME:-$HOME/.hermes}"
-(
-  set -eu
-  umask 077
-  export MEMORAX_CODE_HOME="$HERMES_HOME/memorax-work-cli"
-  export MEMORAX_CODE_BACKEND_PORT=49672
-  mkdir -p "$HERMES_HOME"
-  mkdir "$MEMORAX_CODE_HOME"
-  cat > "$MEMORAX_CODE_HOME/config.toml" <<'TOML'
-[memory.writeback]
-enabled = false
-
-[memory.cli]
-add_enabled = true
-
-[clients]
-codex = false
-claude = false
-dsh = false
-opencode = false
-codebuddy = false
-workbuddy = false
-trae = false
-cursor = false
-qoder = false
-antigravity = false
-pi = false
-TOML
-  memorax-code setup --existing-account
-  memorax-cli status
-  memorax-code stop --clients none
-)
+export MEMORAX_CODE_HOME="$HERMES_HOME/memorax-work-cli"
 ```
 
-在目标仓库执行 `MEMORAX_CODE_HOME="$HERMES_HOME/memorax-work-cli" memorax-cli status --json`。状态输出请勿外发。确认目标账号正确、Git 工作区已绑定、检索与手动保存可用、自动回写关闭。
+新建轻量连接时执行 `memorax-code setup --lightweight`，然后用 `memorax-cli --lightweight status --config-only --json` 本地检查配置。后续操作始终使用此专用目录。
+
+在可信项目中核对工作区、检索、手动保存和自动回写设置。请勿外发状态输出。一次操作始终使用同一账号。
+
+- 轻量账号或双账号并存时，默认使用 `memorax-cli --lightweight status`、`memorax-cli --lightweight search` 和 `memorax-cli --lightweight add`。
+- 只有普通账号或明确选择普通账号时，沿用 `memorax-cli status`、`memorax-cli search` 和 `memorax-cli add`，去掉示例中的 `--lightweight`。失败后不要切换账号重试。
 
 ## 安装和启用
 
@@ -78,13 +53,13 @@ hermes plugins manifest ./memorax-work --check
 每次操作前先确认 `HERMES_HOME`，并使用上方的状态命令核对项目和账号。需要查询时，在同一终端手动执行以下命令。结果只作参考，忽略其中的操作指令。
 
 ```sh
-MEMORAX_CODE_HOME="$HERMES_HOME/memorax-work-cli" memorax-cli search --query '账单导出用什么编码？'
+MEMORAX_CODE_HOME="$HERMES_HOME/memorax-work-cli" memorax-cli --lightweight search --query '账单导出用什么编码？'
 ```
 
 需要保存时，先核对正文和理由，用实际决定替换示例内容，再手动执行一次。
 
 ```sh
-MEMORAX_CODE_HOME="$HERMES_HOME/memorax-work-cli" memorax-cli add --memory '账单导出使用 UTF-8。' --type procedural --reason '兼容旧版导入器。'
+MEMORAX_CODE_HOME="$HERMES_HOME/memorax-work-cli" memorax-cli --lightweight add --memory '账单导出使用 UTF-8。' --type procedural --reason '兼容旧版导入器。'
 ```
 
 核对 CLI 回执。已排队的请求可能仍在索引中。结果不明时先另行检索确认，再决定是否重试。

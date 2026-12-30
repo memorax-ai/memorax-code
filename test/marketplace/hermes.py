@@ -48,6 +48,8 @@ assert before(ctx, event) is None
 settings.write_text(json.dumps(dict(projectRoot=str(project), recall=True, writeback=True)))
 hint = before(ctx, event).text
 assert "No MemoraX lookup ran" in hint and "private-query" not in hint
+assert "memorax-cli --lightweight search" in hint and "memorax-cli search" in hint
+assert "MEMORAX_CODE_HOME" in hint and "memorax-work-cli" in hint
 event.user_message = "记忆查询：其他问题"
 assert before(ctx, event).text == hint
 for text in ("MemoraX save: use UTF-8", "记忆保存：使用 UTF-8", "", "unmarked",

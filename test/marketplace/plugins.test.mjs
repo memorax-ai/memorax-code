@@ -22,8 +22,12 @@ test("marketplace onboarding ships both languages and Copilot paths resolve to t
     assert.match(en, /^## Install/m);
     assert.match(en, /^## Verify/m);
     for (const doc of [en, zh]) {
-      assert.match(doc, /memorax-code setup/);
-      assert.match(doc, /memorax-cli status/);
+      assert.match(doc, /memorax-code setup --lightweight/);
+      assert.match(doc, /memorax-cli --lightweight status --config-only --json/);
+      for (const operation of ["status", "search", "add"]) {
+        assert.ok(doc.includes("memorax-cli --lightweight " + operation), folder);
+        assert.ok(doc.includes("memorax-cli " + operation), folder);
+      }
       if (!plugin) {
         const paths = Array.from(doc.matchAll(/copilot plugin install (\.\/[^\x60]+)/g), m => m[1]);
         assert.deepEqual(paths, ["./plugins/memorax-work", "./memorax-work"]);
@@ -43,7 +47,7 @@ test("marketplace instructions reuse the shared CLI without pinning an old globa
   for (const host of marketplaceHosts) {
     const folder = join("plugins", host, "memorax-work");
     files.push(join(folder, "README.md"), join(folder, "README.zh.md"));
-    if (host === "cursor" || host === "grok-build") files.push(join(folder, "skills/memorax-work/SKILL.md"));
+    if (!host || host === "cursor" || host === "grok-build") files.push(join(folder, "skills/memorax-work/SKILL.md"));
   }
   for (const file of files) {
     const doc = await read(join(root, file));
@@ -53,7 +57,44 @@ test("marketplace instructions reuse the shared CLI without pinning an old globa
   }
 });
 
-test("Pi onboarding documents npm discovery separately from managed integration", async () => {
+test("standalone Skills apply one account to both operations and keep the regular CLI available", async () => {
+  const directories = ["skills/memorax-work", ...["cursor", "grok-build", ""].map(host =>
+    join("plugins", host, "memorax-work/skills/memorax-work"))];
+  for (const directory of directories) {
+    const skill = await read(join(root, directory, "SKILL.md"));
+    assert.match(skill, /memorax-code setup --lightweight/, directory);
+    assert.match(skill, /lightweight\/config\.toml/, directory);
+    assert.match(skill, /including when both accounts exist/, directory);
+    assert.match(skill, /Never switch accounts on failure/, directory);
+    for (const operation of ["status", "search", "add"]) {
+      assert.ok(skill.includes("memorax-cli --lightweight " + operation), directory);
+      assert.ok(skill.includes("memorax-cli " + operation), directory);
+    }
+    for (const [reference, operation, flag] of [["recall", "search", "--query"], ["save", "add", "--memory"]]) {
+      const doc = await read(join(root, directory, "references", reference + ".md"));
+      const commands = doc.split("\n").filter(line => line.startsWith("memorax-cli "));
+      assert.equal(commands.length, 1, directory);
+      assert.ok(commands[0].startsWith("memorax-cli --lightweight " + operation + " " + flag + " "), directory);
+      assert.ok(doc.includes("memorax-cli " + operation), directory);
+    }
+  }
+});
+
+test("Pi package discovery uses the shared Skill without changing managed account defaults", async () => {
+  const folder = join(root, "packages/ts/memorax-code-codex-adapter/skills/memorax-code");
+  const skill = await read(join(folder, "SKILL.md"));
+  assert.match(skill, /\.memorax-code-package\.json/);
+  assert.match(skill, /lightweight\/config\.toml/);
+  assert.match(skill, /Managed clients\s+keep their regular account by default/);
+  for (const op of ["search", "add"]) {
+    for (const name of ["memorax-" + op, "work-memory"]) {
+      const ref = await read(join(folder, "references", name + ".md"));
+      assert.ok(ref.includes("memorax-cli --lightweight " + op), name);
+    }
+  }
+});
+
+test("Pi registers and removes the same global directory without another npm install", async () => {
   const docs = [
     "README.md",
     "README.zh.md",
@@ -61,7 +102,12 @@ test("Pi onboarding documents npm discovery separately from managed integration"
   ];
   for (const file of docs) {
     const doc = await read(join(root, file));
-    assert.ok(doc.includes("pi install npm:@memorax/memorax-code"), file);
+    const source = '"$(npm root -g)/@memorax/memorax-code"';
+    assert.ok(doc.includes("pi install " + source), file);
+    assert.ok(doc.includes("pi remove " + source), file);
+    assert.doesNotMatch(doc, /pi (?:install|remove) [^\n]*npm:@memorax\/memorax-code/, file);
+    assert.match(doc, /memorax-cli --lightweight search/, file);
+    assert.match(doc, /memorax-cli --lightweight add/, file);
     assert.ok(doc.includes("memorax-work-status"), file);
     assert.ok(doc.includes("skill:memorax-code"), file);
     assert.ok(doc.includes("memorax-code start --clients pi"), file);
@@ -73,8 +119,13 @@ test("OpenClaw and Hermes document manual operations and expose only reminder se
     for (const name of ["README.md", "README.zh.md"]) {
       const file = join(root, "plugins", host, "memorax-work", name);
       const doc = await read(file);
-      assert.match(doc, /memorax-cli search --query /, file);
-      assert.match(doc, /memorax-cli add --memory .* --type procedural --reason /, file);
+      assert.match(doc, /memorax-cli --lightweight search --query /, file);
+      assert.match(doc, /memorax-cli --lightweight add --memory .* --type procedural --reason /, file);
+      if (host === "hermes") {
+        const home = 'MEMORAX_CODE_HOME="$HERMES_HOME/memorax-work-cli"';
+        assert.ok(doc.includes("export " + home), file);
+        for (const action of ["search", "add"]) assert.ok(doc.includes(home + " memorax-cli --lightweight " + action), file);
+      }
       const block = doc.match(/```json\r?\n([\s\S]+?)\r?\n```/);
       assert.ok(block, file);
       const example = JSON.parse(block[1]);
@@ -118,6 +169,8 @@ test("OpenClaw returns a fixed local query hint and never handles saves, even wi
   const query = "MemoraX recall: private-query";
   const hint = await start({ currentUserMessage: query }, ctx);
   assert.match(hint.prependContext, /No MemoraX lookup ran/);
+  assert.match(hint.prependContext, /memorax-cli --lightweight search/);
+  assert.match(hint.prependContext, /memorax-cli search/);
   assert.doesNotMatch(hint.prependContext, /private-query/);
   assert.deepEqual(await start({ currentUserMessage: "记忆查询：其他问题" }, ctx), hint);
   for (const text of ["MemoraX save: use UTF-8", "记忆保存：使用 UTF-8", "", "unmarked",

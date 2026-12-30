@@ -14,11 +14,18 @@
 
 ## 本机连接与首次授权
 
-已有连接可直接在目标 Git 仓库执行 `memorax-cli status`。核对项目绑定、检索、手动保存及回写状态。原有受管集成仍按自己的配置运行。需要完全手动模式时使用空白的独立用户配置，避免更改共享设置。
+使用 Node.js 20 或更高版本。在客户端环境运行 `memorax-cli --help`，优先复用已安装的 CLI。仅在缺少 CLI 时执行 `npm install -g @memorax/memorax-code`。请勿降级共享 CLI。轻量模式需要帮助中列出 `--lightweight` 的版本（0.1.31 或更高）。
 
-请使用 Node.js 20 或更高版本。在客户端环境运行 `memorax-cli --help`，优先复用已安装的兼容版本。仅在缺少 CLI 时执行 `npm install -g @memorax/memorax-code`。独立的用户配置仍可能共用全局 CLI。添加本插件时请勿降级共享 CLI。
+已连接时跳过初始化。已有账号且仅需手动操作时，在本机私密终端运行 `memorax-code setup --lightweight`，用 `memorax-cli --lightweight status --config-only --json` 检查配置。无需准备脚本，不启动 Backend，也不改变已有受管集成。凭据只在本机交互输入。
 
-在 macOS 或 Linux 上新建纯手动配置时，首次设置前在本插件目录执行一次初始化脚本。
+在可信项目中核对工作区、检索、手动保存和自动回写设置。请勿外发状态输出。一次操作始终使用同一账号。
+
+- 轻量账号或双账号并存时，默认使用 `memorax-cli --lightweight status`、`memorax-cli --lightweight search` 和 `memorax-cli --lightweight add`。
+- 只有普通账号或明确选择普通账号时，沿用 `memorax-cli status`、`memorax-cli search` 和 `memorax-cli add`，去掉示例中的 `--lightweight`。失败后不要切换账号重试。
+
+### 可选的普通账号初始化
+
+仅在 macOS 或 Linux 上需要新建独立普通配置（包括访客）并关闭自动回写时，在本插件目录运行一次以下脚本。已有配置或使用轻量模式时跳过本节。
 
 ```sh
 node ./scripts/prepare-manual.mjs

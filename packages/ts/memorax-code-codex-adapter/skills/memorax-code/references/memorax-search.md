@@ -1,5 +1,10 @@
 # MemoraX Code Coding Memory Search
 
+Apply the Skill's account selection to all examples below. They show the regular
+account. For lightweight use `memorax-cli --lightweight search`,
+placing `--lightweight` immediately after `memorax-cli.cmd` on PowerShell.
+Never switch accounts on failure.
+
 Use these instructions only to search reusable coding memory through `memorax-cli`. Invoke the skill as `$memorax-code` in Codex or `/memorax-code` in Claude Code. In OpenCode, ask the agent to use the `memorax-code` skill by name. Do not route memory operations through the lifecycle-only `memorax-code` CLI. Do not call MemoraX HTTP endpoints directly, print credentials, or edit memory storage by hand.
 
 ## Scope
