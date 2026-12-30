@@ -877,8 +877,14 @@ For upstream Pi (`@earendil-works/pi-coding-agent` 1.8.0), set
 For Skill-only discovery, register the existing global directory with
 `pi install "$(npm root -g)/@memorax/memorax-code"` and run `/reload`.
 Remove just that registration with `pi remove "$(npm root -g)/@memorax/memorax-code"`.
-Keep the same npm prefix. A second npm install can replace a running Backend.
+Keep the same npm prefix. Direct npm installation through Pi is unsupported
+because a second copy can replace a running Backend.
 See [Lightweight account](#lightweight-account) for manual use.
+
+For managed Pi, check `memorax-code status` first. `start --clients` disables
+omitted clients. Include every client you want to keep. For example, use
+`memorax-code start --clients cursor,pi` to keep Cursor enabled alongside Pi.
+Use `memorax-code start --clients pi` only for Pi alone.
 
 For lifecycle commands, `--pi-home DIR` selects that directory explicitly.
 The default is `~/.pi/agent`. To probe a nonstandard Pi executable, set

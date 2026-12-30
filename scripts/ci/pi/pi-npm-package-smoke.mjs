@@ -16,7 +16,7 @@ const pkg = await realpath(resolve(process.argv[2]));
 const manifest = await readJson(join(pkg, "package.json"));
 assert.equal(manifest.bin["memorax-code-pi"], "bin/memorax-code-pi");
 assert.deepEqual(manifest.pi, { extensions: ["./lib/memorax-code-pi-adapter/src/package-entry.mjs"] });
-assert.ok(manifest.keywords.includes("pi-package"));
+assert.equal(manifest.keywords.includes("pi-package"), false, "Pi must load the global directory without advertising npm installation");
 
 const root = await realpath(await mkdtemp(join(tmpdir(), "memorax pi package-")));
 const workspace = join(root, "workspace");
@@ -61,7 +61,7 @@ try {
   // The loader runs in this process too: never let it inherit a developer's home or credentials.
   process.env = { ...env };
   await Promise.all([env.HOME, env.TMPDIR, piHome, workspace].map(path => mkdir(path, { recursive: true })));
-  const cursor = action => run("memorax-code", [action, "--clients", "cursor", "--home", env.MEMORAX_CODE_HOME,
+  const cursor = (action, clients = "cursor") => run("memorax-code", [action, "--clients", clients, "--home", env.MEMORAX_CODE_HOME,
     "--cursor-home", env.CURSOR_HOME, "--port", env.MEMORAX_CODE_BACKEND_PORT]);
   const settingsPath = join(piHome, "settings.json");
   const hooksPath = join(env.CURSOR_HOME, "hooks.json");
@@ -122,8 +122,20 @@ try {
     await checkCursor();
     await register("remove");
     console.log("Pi local discovery and removal preserved the running Backend and Cursor hooks.");
+
+    // An explicit start replaces the managed client list. Keep Cursor selected
+    // when adding Pi, then verify that stopping only Pi leaves Cursor ready.
+    const combined = await cursor("start", "cursor,pi");
+    assert.equal(combined.cursorAdapter.enabled, true);
+    assert.equal(combined.piAdapter.enabled, true);
+    const { clients } = (await cursor("status", "cursor,pi")).summary;
+    assert.equal(clients.cursor.ready, true);
+    assert.equal(clients.pi.ready, true);
+    assert.equal((await lifecycle("stop")).ok, true);
+    assert.equal((await cursor("status")).summary.clients.cursor.ready, true);
+    console.log("Managed Cursor and Pi started together and Cursor remained ready after stopping Pi.");
   } finally {
-    await cursor("stop");
+    await cursor("stop", "cursor,pi");
   }
   await writeFile(settingsPath, settings);
   needsStop = true;

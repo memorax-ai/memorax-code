@@ -119,7 +119,7 @@ test("Qoder adapter ships the canonical MemoraX skill and Hook runtime", () => {
 test("Pi ships the extension, doctor and shared Skill with a single discovery entry", async () => {
   const manifest = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
   assert.deepEqual(manifest.pi, { extensions: ["./lib/memorax-code-pi-adapter/src/package-entry.mjs"] });
-  assert.ok(manifest.keywords.includes("pi-package"));
+  assert.equal(manifest.keywords.includes("pi-package"), false, "Pi must load the global directory without advertising npm installation");
   const wrapper = "bin/memorax-code-pi";
   assert.equal(manifest.bin["memorax-code-pi"], wrapper);
   const required = requiredNpmPackagePaths(manifest);

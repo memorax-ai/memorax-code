@@ -175,9 +175,10 @@ Hook bundle, shared Skill, and native Repo Memory subagent. See
 [Antigravity configuration](docs/configuration.md#antigravity-integration-paths).
 
 Register the global package directory with Pi. Use the same npm prefix as
-`memorax-code`. Install the global package only if missing. Installing a second
-npm copy inside Pi can replace the running Backend and disrupt other clients
-such as Cursor when removed. Set `PI_CODING_AGENT_DIR` first if needed.
+`memorax-code`. Install the global package only if missing. Direct npm installation
+through Pi is unsupported. A second copy can replace the running Backend and
+removing it can disrupt other clients such as Cursor. Set `PI_CODING_AGENT_DIR`
+first if needed.
 
 ```bash
 pi install "$(npm root -g)/@memorax/memorax-code"
@@ -194,9 +195,14 @@ existing account, run `memorax-code setup --lightweight` once if needed.
 Use `memorax-cli --lightweight status`, `memorax-cli --lightweight search`
 and `memorax-cli --lightweight add`. When both accounts exist, package-only
 Pi uses lightweight by default. For a regular account alone or by explicit
-choice, omit `--lightweight`. To enable managed integration separately,
-review your client settings, run `memorax-code start --clients pi`, reload Pi
-and check `memorax-code-pi doctor --json`.
+choice, omit `--lightweight`.
+
+For the optional managed integration, check `memorax-code status` first.
+**`start --clients` replaces the active client list.** Omitted clients are disabled.
+If Cursor is already enabled, run `memorax-code start --clients cursor,pi`.
+Include every other client you want to keep in the comma-separated list.
+Use `memorax-code start --clients pi` only for Pi alone. Reload Pi and check
+`memorax-code-pi doctor --json`.
 
 Qoder uses `~/.qoder/settings.json` and `~/.qoder/skills/memorax-code/`;
 `QODER_CONFIG_DIR` overrides the root. The tested target is Qoder Desktop 0.4.3

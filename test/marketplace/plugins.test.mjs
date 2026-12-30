@@ -111,6 +111,9 @@ test("Pi registers and removes the same global directory without another npm ins
     assert.ok(doc.includes("memorax-work-status"), file);
     assert.ok(doc.includes("skill:memorax-code"), file);
     assert.ok(doc.includes("memorax-code start --clients pi"), file);
+    assert.ok(doc.includes("memorax-code start --clients cursor,pi"), file);
+    assert.match(doc, /Omitted clients are disabled|未列出的客户端会被停用/, file);
+    assert.match(doc, /Direct npm installation\s+through Pi is unsupported|暂不支持通过 Pi 直接从 npm 安装/, file);
   }
 });
 
