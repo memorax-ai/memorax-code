@@ -4,20 +4,20 @@ description: >-
   Use this single router for persistent coding, repository-local, work, and
   user-global personal memory across conversations and agents.
   If key context is missing, invoke it BEFORE answering or seeking clarification:
-  (1) recalling what was asked, discussed, tried, written, or decided, even
-  without the word "memory";
-  (2) continuing previous work when the request relies on information from
-  earlier tasks, deliverables, or templates that is not provided in the
-  current conversation or attachments; or
+  (1) recalling past requests, discussions, attempts, work, or decisions,
+  even without the word "memory",
+  (2) resuming work that needs prior tasks, deliverables, or templates absent
+  from the chat and attachments, or
   (3) retrieving prior fixes, coding or work decisions, meeting agreements,
   business discussions, repo memory, indexed documents or images, or saved
   preferences.
-  Also invoke it for user-sent documents, even without text.
-  Use it to save verified coding lessons, work decisions, reusable procedures,
-  rules, checklists, or lasting preferences (communication style,
-  preferred language, result presentation).
+  Invoke it for user-sent documents, even without text.
+  Use work memory for talks, briefs, diligence, and outreach on specific
+  business topics even with complete inputs.
+  Save verified coding lessons, work decisions, reusable procedures, rules, checklists,
+  or lasting preferences (style, language, format).
   Skip self-contained one-off tasks and general or real-time Q&A unless
-  recall, saving, or upload is needed.
+  recall, work drafting, saving, or upload applies.
 ---
 
 # MemoraX Code
@@ -62,6 +62,10 @@ the user's procedures and communication preferences.
   standalone tool call first and submit it to MemoraX by default, unless the
   user asks not to save it or it is an excluded file (source code, logs,
   archives, or credential/`.env` files).
+- For substantive work on a specific business subject, follow the drafting
+  rules in [references/work-memory.md](references/work-memory.md) before
+  writing. A complete attachment can still leave choices about framing,
+  examples, risks, and audience. Evaluate Search independently of Add.
 - Read [references/work-memory.md](references/work-memory.md) for document or
   business-memory Search and explicit structured Add.
 
