@@ -73,6 +73,7 @@ native content interpretation for memory workflows.
 | [Backend](packages/ts/memorax-code-backend) | Local memory service, native interpretation, repository scope, local memory helpers, trace, lifecycle, and update scheduling; see [capability ownership](#43-capability-ownership) | Client model execution, client provider credentials, or native transcript creation |
 | [adapter-common](packages/ts/memorax-code-adapter-common) | Shared client descriptors, connection/record/lock/diagnostic primitives, credential storage, Hook transport/generations, Windows CLI invocation, and Repo Memory helpers | Backend composition, native content interpretation, MemoraX requests, or client plugin policy |
 | [Codex adapter](packages/ts/memorax-code-codex-adapter) | Codex plugin, Hooks, workspace observation, and the canonical shared Skill | Rollout interpretation or Backend writeback orchestration |
+| [Standalone Codex plugin](plugins/codex/memorax-work) | Project recall and explicit save Skills through the local lightweight CLI | Account storage, managed Hooks, Backend lifecycle, or automatic writeback |
 | [Claude Code adapter](packages/ts/memorax-code-claude-adapter) | Claude plugin, Hooks, installer, and marketplace source | Transcript interpretation or Backend memory orchestration |
 | [DSH adapter](packages/ts/memorax-code-dsh-adapter) | Cordis Turn bridge, persisted-interval delivery, Profile/runtime-generation lifecycle, and supervised Repo Memory | Backend event interpretation or DSH provider/session ownership |
 | [OpenCode adapter](packages/ts/memorax-code-opencode-adapter) | Plugin/thin loader, SDK record delivery, shell-session identity, workspace evidence, and supervised Repo Memory | Backend message interpretation or provider configuration |
@@ -135,6 +136,12 @@ MemoraX provider for a read-only check, then the shared configuration lock
 to persist a separate profile. The leading `memorax-cli --lightweight` flag
 selects that profile for explicit commands. No setup completion, service
 authority, adapter or shared Hook runtime is provisioned by this route.
+
+The standalone Codex plugin uses this route exclusively. It selects the
+newest compatible dedicated CLI before checking global installations. Both
+Skills require a stable release, a supported lightweight authentication
+protocol and intact entrypoints. Account failures stop the operation without
+switching profiles. Only the CLI prompts for credentials in a local terminal.
 
 ### 3.1 Installation and lifecycle control plane
 
@@ -477,9 +484,12 @@ flowchart LR
 - Source mappings live in [npm-source-files.mjs](scripts/npm-source-files.mjs),
   required artifact paths in [npm-package-layout.mjs](scripts/npm-package-layout.mjs),
   and shipped user docs in [shipped-docs.json](packages/npm/memorax-code/shipped-docs.json).
-- All client Skill artifacts materialize from the canonical Codex source;
+- All managed client Skill artifacts materialize from the canonical Codex source;
   installed CLI wrappers resolve staged entrypoints through
   [run-entrypoint.mjs](packages/npm/memorax-code/lib/run-entrypoint.mjs).
+- The [Codex marketplace catalog](.agents/plugins/marketplace.json) points
+  directly to the standalone plugin. Its two project memory Skills ship
+  separately from npm and the managed `memorax-code` Skill.
 - Always run installed-package checks in the
   [isolated development environment](CONTRIBUTING.md#isolated-development-environment).
 
@@ -491,7 +501,8 @@ repository-root `test/shared-skill` (via the canonical Skill launcher), and
 `test/architecture` inspects `src/` directly for topology/boundary contracts.
 Direct `adapter-common` contracts live in `packages/ts/memorax-code-adapter-common/test`.
 Standalone marketplace contracts in `test/marketplace` check installation
-instructions, manifests and reminder-only Hooks with isolated host fixtures.
+instructions, manifests, reminder-only Hooks and the Codex lightweight CLI
+selection and invocation rules with isolated host fixtures.
 Backend, `adapter-common`, and `test/shared-skill` discover nested tests
 recursively; the adapter packages currently use flat `test/*.test.mjs`
 globs, so update a package's `scripts.test` before nesting tests inside it.

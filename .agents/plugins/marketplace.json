@@ -1,0 +1,17 @@
+{
+  "name": "memorax-plugins",
+  "plugins": [
+    {
+      "name": "memorax-work",
+      "source": {
+        "source": "local",
+        "path": "./plugins/codex/memorax-work"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Productivity"
+    }
+  ]
+}
