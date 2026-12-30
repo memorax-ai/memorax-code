@@ -440,7 +440,9 @@ test("postinstall retries only a confirmed failed stage and preserves the first 
       memoraxCodeHome: fixture.home,
       memoraxCodeBin: join(fixture.root, "bin", "memorax-code.mjs"),
       retryRestore: true,
-      commandTimeoutMs: 300,
+      // The first start hangs deliberately. Subsequent real Node processes
+      // need enough startup time even while other test files are running.
+      commandTimeoutMs: 3_000,
       env: fixture.env,
     }), (error) => {
       assert.equal(error.code, "PACKAGE_TRANSITION_COMMAND_FAILED");
@@ -900,8 +902,13 @@ test("Windows retirement relay preserves native-command exclusions and existing 
   }
 });
 
+// Each scenario copies the real runtime, starts and stops a detached Backend,
+// then exercises recovery through several CLI processes. Account for macOS
+// fixture I/O without changing any product deadline or process-tree assertion.
+const realRecoveryTimeout = process.platform === "darwin" ? 60_000 : 30_000;
+
 for (const managedDsh of [false, true]) {
-  test(`confirmed Windows retirement with ${managedDsh ? "managed" : "unmanaged"} DSH enables parent recovery before restoration begins`, { timeout: 30_000 }, async t => {
+  test(`confirmed Windows retirement with ${managedDsh ? "managed" : "unmanaged"} DSH enables parent recovery before restoration begins`, { timeout: realRecoveryTimeout }, async t => {
     const fixture = await createFixture({ publicUpdate: true, npmMode: "before-postinstall", lifecyclePlatform: "win32" });
     t.after(() => fixture.cleanup());
     await attachRealBackendRuntime(fixture, { managedDsh });
@@ -954,7 +961,7 @@ for (const managedDsh of [false, true]) {
   });
 }
 
-test("a confirmed Windows retire never substitutes for an unconfirmed real managed DSH restoration", { timeout: 60_000 }, async t => {
+test("a confirmed Windows retire never substitutes for an unconfirmed real managed DSH restoration", { timeout: 2 * realRecoveryTimeout }, async t => {
   for (const scenario of ["status-fails", "start-fails", "start-interrupted"]) {
     await t.test(scenario, async subtest => {
       const fixture = await createFixture({ publicUpdate: true, npmMode: "restore-failure", lifecyclePlatform: "win32",
@@ -994,7 +1001,7 @@ test("a confirmed Windows retire never substitutes for an unconfirmed real manag
   }
 });
 
-test("a user stop after confirmed managed DSH retirement revokes parent restoration", { timeout: 30_000 }, async t => {
+test("a user stop after confirmed managed DSH retirement revokes parent restoration", { timeout: realRecoveryTimeout }, async t => {
   const fixture = await createFixture({ publicUpdate: true, npmMode: "user-stop-after-retire", lifecyclePlatform: "win32" });
   t.after(() => fixture.cleanup());
   await attachRealBackendRuntime(fixture, { managedDsh: true });
@@ -1017,7 +1024,7 @@ test("a user stop after confirmed managed DSH retirement revokes parent restorat
   assert.equal(reports.at(-1).report.ok, false);
 });
 
-test("invalid DSH state produces no Windows retirement proof and leaves the live Backend intact", { timeout: 30_000 }, async t => {
+test("invalid DSH state produces no Windows retirement proof and leaves the live Backend intact", { timeout: realRecoveryTimeout }, async t => {
   const fixture = await createFixture({ publicUpdate: true, npmMode: "before-postinstall", lifecyclePlatform: "win32" });
   t.after(() => fixture.cleanup());
   await attachRealBackendRuntime(fixture, { managedDsh: true });
@@ -1191,12 +1198,13 @@ test("transition records use private POSIX permissions", {
   }
 });
 
-test("absent postinstall never waits for an open stdin pipe", { timeout: 3_000 }, async () => {
+test("absent postinstall never waits for an open stdin pipe", { timeout: 20_000 }, async () => {
   const fixture = await createFixture();
   try {
     const result = await runEntry(fixture, "postinstall", { keepStdinOpen: true });
     assert.equal(result.code, 0, result.stderr);
-    assert.ok(result.elapsedMs < 2_000, `postinstall took ${result.elapsedMs} ms`);
+    assert.equal(result.stdinEnded, false, "the parent must not supply EOF to let postinstall finish");
+    assert.deepEqual(await readCalls(fixture), []);
   } finally {
     await fixture.cleanup();
   }
@@ -1813,7 +1821,6 @@ async function runEntry(fixture, entry, {
     ? "memorax-code-npm-preinstall.mjs"
     : entry === "recover" || entry === "update" ? "update-cli.mjs" : "memorax-code-plugin-postinstall.mjs";
   return await new Promise((resolve) => {
-    const startedAt = Date.now();
     const child = spawn(process.execPath, [join(fixture.root, "bin", filename),
       ...(entry === "recover" || entry === "update"
         ? ["update", ...(entry === "recover" ? ["--recover"] : []), "--home", memoraxCodeHome] : []),
@@ -1825,6 +1832,8 @@ async function runEntry(fixture, entry, {
         MEMORAX_CODE_HOME: entry === "recover" ? join(fixture.root, "unrelated-home") : memoraxCodeHome,
       },
       stdio: [keepStdinOpen ? "pipe" : "ignore", "pipe", "pipe"],
+      // A reader blocked on stdin must fail and be reaped even if the test times out.
+      ...(keepStdinOpen ? { timeout: 10_000, killSignal: "SIGKILL" } : {}),
     });
     let stdout = "";
     let stderr = "";
@@ -1834,7 +1843,7 @@ async function runEntry(fixture, entry, {
       code,
       stdout,
       stderr,
-      elapsedMs: Date.now() - startedAt,
+      stdinEnded: child.stdin?.writableEnded,
     }));
   });
 }

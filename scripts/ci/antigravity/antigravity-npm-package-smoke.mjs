@@ -12,7 +12,7 @@ assert.ok(process.argv[2], "Usage: node scripts/ci/antigravity/antigravity-npm-p
 const packageRoot = resolve(process.argv[2]);
 const bin = (name) => join(packageRoot, "bin", name + ".mjs");
 const manifest = JSON.parse(await readFile(join(packageRoot, "package.json"), "utf8"));
-assert.equal(manifest.bin["memorax-code-antigravity"], "bin/memorax-code-antigravity.mjs");
+assert.equal(manifest.bin["memorax-code-antigravity"], "bin/memorax-code-antigravity");
 
 const root = await realpath(await mkdtemp(join(tmpdir(), "memorax antigravity smoke-")));
 const home = join(root, "user");
