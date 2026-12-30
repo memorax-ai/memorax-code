@@ -164,6 +164,61 @@ test("Codex connects only from a terminal and rejects invalid inputs before invo
   }
 });
 
+test("Codex recall and save reject conflicting account settings before starting the CLI", posix, t => {
+  const { home, cwd, local, run } = fixture(t);
+  const entry = install(local("0.1.31"), manifest("0.1.31"));
+  const calls = join(cwd, "calls");
+  writeFileSync(calls, "");
+  writeFileSync(entry, [
+    'import { appendFileSync } from "node:fs";',
+    'appendFileSync("calls", process.argv[3] + "\\n");',
+    'console.log(JSON.stringify({ ok: true, action: "memory." + process.argv[3], receipt: { accepted: true } }));',
+  ].join("\n"));
+  for (const [kind, flag] of [["recall", "--query"], ["save", "--memory"]]) {
+    for (const override of [
+      { MEMORAX_CODE_HOME: join(home, "other-account") },
+      { MEMORAX_CODE_HOME: "../other-account" },
+      { MEMORAX_CODE_MEMORAX_USER_ID: "other-account" },
+      { MEMORAX_CODE_MEMORAX_API_KEY: "fixture-only" },
+      { MEMORAX_CODE_MEMORAX_ENDPOINT: "https://example.invalid" },
+      { NODE_TLS_REJECT_UNAUTHORIZED: "0" },
+    ]) {
+      const result = run([script(kind), flag, "project decision"], override);
+      assert.equal(read(calls), "", kind + " started the CLI with " + Object.keys(override)[0]);
+      assert.equal(result.status, 1);
+      assert.equal(result.stdout, "");
+      assert.match(result.stderr, override.MEMORAX_CODE_HOME ? /MEMORAX_CODE_HOME/ : /外部账号/);
+      assert.doesNotMatch(result.stderr, /other-account|fixture-only|example\.invalid|project decision|\n +at /);
+    }
+  }
+});
+
+test("Codex pins the default home for setup checks and Skills even when the CLI changes directory", posix, t => {
+  const { home, cwd, local, run } = fixture(t);
+  const root = join(home, ".memorax-code");
+  mkdirSync(join(root, "lightweight"), { recursive: true });
+  writeFileSync(join(root, "lightweight/config.toml"), "");
+  const entry = install(local("0.1.31"), manifest("0.1.31"));
+  writeFileSync(entry, [
+    'import { appendFileSync } from "node:fs";',
+    'const command = process.argv[3];',
+    'appendFileSync(process.env.CALLS, JSON.stringify([command, process.env.MEMORAX_CODE_HOME]) + "\\n");',
+    'console.log(JSON.stringify({ ok: true, action: "memory." + command, receipt: { accepted: true },',
+    '  searchEnabled: true, config: { baseUrl: "https://platform.memoraxai.com", writeback: { writebackEnabled: false } } }));',
+  ].join("\n"));
+  const env = { CALLS: join(cwd, "calls"), MEMORAX_CODE_HOME: "../home/.memorax-code" };
+  const account = pathToFileURL(join(plugin, "lib/account.mjs")).href;
+  const check = run(["--input-type=module", "--eval",
+    'const { checkConnection } = await import(process.argv[1]); checkConnection({ remote: true });', account], env);
+  assert.equal(check.status, 0, check.stderr);
+  for (const [kind, flag] of [["recall", "--query"], ["save", "--memory"]]) {
+    const result = run([script(kind), flag, "project decision"], env);
+    assert.equal(result.status, 0, result.stderr);
+  }
+  assert.deepEqual(read(env.CALLS).trim().split("\n").map(line => JSON.parse(line)),
+    ["status", "search", "search", "add"].map(command => [command, root]));
+});
+
 test("Codex sends scoped lightweight commands once and only exposes confirmed results", posix, t => {
   const { cwd, local, run } = fixture(t);
   const entry = install(local("0.1.31"), manifest("0.1.31"));

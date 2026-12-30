@@ -1,5 +1,5 @@
-import { spawnSync } from 'node:child_process';
-import { cliHint, findEntry, fail, connectionHint, sessionArgs } from '../../../lib/runtime.mjs';
+import { runSkill } from '../../../lib/account.mjs';
+import { fail, connectionHint, sessionArgs } from '../../../lib/runtime.mjs';
 
 if (Number(process.versions.node.split('.')[0]) < 20) fail('Node.js 20+ required.', 1);
 const [flag, raw, ...extra] = process.argv.slice(2);
@@ -12,13 +12,8 @@ if (!version) {
     fail('Remove credentials before using this skill.', 2);
   }
 }
-const entry = findEntry();
-if (!entry) fail(cliHint, 127);
 const args = version ? ['--version'] : ['--lightweight', 'add', ...sessionArgs(), flag, value, '--content-type', 'work', '--type', 'semantic', '--reason', '用户明确要求保存这条项目约定。', '--json'];
-const result = spawnSync(process.execPath, [entry, ...args], {
-  shell: false, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
-  timeout: 45000, maxBuffer: 2 * 1024 * 1024,
-});
+const result = runSkill(args);
 if (result.error || result.signal) fail('Memory operation interrupted. Outcome unknown. Do not retry automatically.', 1);
 if (version) {
   if (result.status !== 0) fail('CLI version check failed.', 1);

@@ -2,7 +2,7 @@ import { spawnSync } from 'node:child_process';
 import { homedir, tmpdir } from 'node:os';
 import { lstatSync, mkdtempSync, realpathSync, rmdirSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
-import { cliHint, findEntry } from './runtime.mjs';
+import { cliHint, fail, findEntry } from './runtime.mjs';
 import { Notice } from './terminal.mjs';
 
 export function installedRoot() {
@@ -17,7 +17,7 @@ export function targetHome() {
   }
   const root = join(home, '.memorax-code');
   if (process.env.MEMORAX_CODE_HOME && resolve(process.env.MEMORAX_CODE_HOME) !== root) {
-    throw new Notice('检测到自定义账号目录。请先确认本机 MemoraX 主目录。');
+    throw new Notice('检测到自定义账号目录。请确认 MEMORAX_CODE_HOME 指向本机默认的 ~/.memorax-code，操作已停止。');
   }
   if (process.env.NODE_TLS_REJECT_UNAUTHORIZED === '0' ||
       ['API_KEY','ENDPOINT','USER_ID'].some(k => process.env['MEMORAX_CODE_MEMORAX_' + k]?.trim())) {
@@ -26,18 +26,40 @@ export function targetHome() {
   return join(root, 'lightweight');
 }
 
+// The CLI appends 'lightweight' itself. Pin the validated parent even when
+// the connection check runs in a different working directory.
+export function accountEnv() {
+  return { ...process.env, MEMORAX_CODE_HOME: dirname(targetHome()) };
+}
+
 // Check presence only. The official CLI owns all account data and validation.
 export function hasProfile() {
   return !!lstatSync(join(targetHome(), 'config.toml'), { throwIfNoEntry: false });
 }
 
+function invoke(entry, args, env, cwd) {
+  return spawnSync(process.execPath, [entry, ...args], {
+    shell: false, env, cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+    timeout: 45000, maxBuffer: 2 * 1024 * 1024,
+  });
+}
+
+export function runSkill(args) {
+  let env;
+  try {
+    env = args.length === 1 && args[0] === '--version' ? process.env : accountEnv();
+  } catch (error) {
+    fail(error instanceof Notice ? error.message : 'Unable to verify the lightweight account directory.', 1);
+  }
+  const entry = findEntry();
+  if (!entry) fail(cliHint, 127);
+  return invoke(entry, args, env);
+}
+
 function run(args, cwd) {
   const entry = findEntry();
   if (!entry) throw new Notice(cliHint);
-  const result = spawnSync(process.execPath, [entry, '--lightweight', ...args, '--json'], {
-    shell: false, cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
-    timeout: 45000, maxBuffer: 2 * 1024 * 1024,
-  });
+  const result = invoke(entry, ['--lightweight', ...args, '--json'], accountEnv(), cwd);
   if (result.status === 0 && !result.error && !result.signal) {
     try { return JSON.parse(result.stdout); } catch { /* Never display private output. */ }
   }
