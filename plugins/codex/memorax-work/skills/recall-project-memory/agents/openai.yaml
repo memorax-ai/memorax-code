@@ -1,0 +1,6 @@
+interface:
+  display_name: "查找项目约定"
+  short_description: "从 MemoraX 只读查找当前项目之前确定的决定、标准和约定"
+
+policy:
+  allow_implicit_invocation: true

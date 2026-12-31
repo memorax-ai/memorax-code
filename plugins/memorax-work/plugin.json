@@ -1,0 +1,11 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "memorax-work",
+  "version": "0.1.0",
+  "description": "Save and recall project decisions across coding sessions with MemoraX Work. Requires the MemoraX Code CLI and network access.",
+  "author": { "name": "MemoraX AI", "url": "https://work.memoraxai.com/" },
+  "homepage": "https://work.memoraxai.com/",
+  "repository": "https://github.com/memorax-ai/memorax-code",
+  "license": "MIT",
+  "keywords": ["memorax", "project-memory", "coding-memory", "project-decisions"]
+}

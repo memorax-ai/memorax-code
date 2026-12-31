@@ -1992,7 +1992,9 @@ function printUnavailableDiagnostics({ codexSkipReason, claudeSkipReason, openco
   if (cursorSkipReason) printCursorSkippedDiagnostics(cursorSkipReason);
   if (qoderSkipReason) printQoderSkippedDiagnostics(qoderSkipReason);
   if (antigravitySkipReason) printAntigravitySkippedDiagnostics(antigravitySkipReason);
-  if (piSkipReason) log("Pi setup was skipped. After installing Pi, run `memorax-code start --clients pi`, then use `/reload` in Pi.");
+  if (piSkipReason) log("Pi setup was skipped. After installing Pi, check `memorax-code status`. "
+    + "Include Pi and every client you want to keep in `start --clients`. Omitted clients are disabled. "
+    + "For Cursor and Pi, run `memorax-code start --clients cursor,pi`, then use `/reload` in Pi.");
   printCommonCommands({
     codexAdapterEnabled: !codexSkipReason,
     claudeAdapterEnabled: !claudeSkipReason,

@@ -1,0 +1,6 @@
+interface:
+  display_name: "记住项目约定"
+  short_description: "按明确请求将一条已确定的项目约定保存到 MemoraX"
+
+policy:
+  allow_implicit_invocation: true

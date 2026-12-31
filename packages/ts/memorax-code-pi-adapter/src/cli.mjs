@@ -5,7 +5,10 @@ import { defaultMemoraxCodeHome, nonBlankPath } from "./adapter-paths.mjs";
 import { readPiAdapterStatus } from "./config.mjs";
 
 const usage = "Usage: memorax-code-pi [status|doctor] [--pi-home DIR] [--memorax-code-home DIR] [--backend-url URL] [--backend-token-env NAME] [--json]";
-const lifecycle = "Use memorax-code start --clients pi to install or repair the integration; use memorax-code stop --clients pi to disable it.";
+const lifecycle = "To install or repair Pi, check memorax-code status first. "
+  + "Include Pi and every client you want to keep in start --clients. Omitted clients are disabled. "
+  + "For Cursor and Pi, run memorax-code start --clients cursor,pi. For Pi alone, run memorax-code start --clients pi. "
+  + "Use memorax-code stop --clients pi to disable Pi.";
 
 try {
   const args = process.argv.slice(2);

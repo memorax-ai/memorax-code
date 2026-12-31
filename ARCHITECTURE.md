@@ -73,6 +73,7 @@ native content interpretation for memory workflows.
 | [Backend](packages/ts/memorax-code-backend) | Local memory service, native interpretation, repository scope, local memory helpers, trace, lifecycle, update scheduling, and opt-in attribution delivery; see [capability ownership](#43-capability-ownership) | Client model execution, client provider credentials, or native transcript creation |
 | [adapter-common](packages/ts/memorax-code-adapter-common) | Shared client descriptors, connection/record/lock/diagnostic primitives, credential storage, Hook transport/generations, Windows CLI invocation, Repo Memory helpers, and local attribution identity/queue primitives | Backend composition, native content interpretation, MemoraX requests, or client plugin policy |
 | [Codex adapter](packages/ts/memorax-code-codex-adapter) | Codex plugin, Hooks, workspace observation, and the canonical shared Skill | Rollout interpretation or Backend writeback orchestration |
+| [Standalone Codex plugin](plugins/codex/memorax-work) | Project recall and explicit save Skills through the local lightweight CLI | Account storage, managed Hooks, Backend lifecycle, or automatic writeback |
 | [Claude Code adapter](packages/ts/memorax-code-claude-adapter) | Claude plugin, Hooks, installer, and marketplace source | Transcript interpretation or Backend memory orchestration |
 | [DSH adapter](packages/ts/memorax-code-dsh-adapter) | Cordis Turn bridge, persisted-interval delivery, Profile/runtime-generation lifecycle, and supervised Repo Memory | Backend event interpretation or DSH provider/session ownership |
 | [OpenCode adapter](packages/ts/memorax-code-opencode-adapter) | Plugin/thin loader, SDK record delivery, shell-session identity, workspace evidence, and supervised Repo Memory | Backend message interpretation or provider configuration |
@@ -81,7 +82,7 @@ native content interpretation for memory workflows.
 | [Cursor adapter](packages/ts/memorax-code-cursor-adapter) | Marker-owned native Hooks, versioned runtime, shared Skill, and managed Repo Memory subagent | Native SQLite/transcript interpretation or third-party import settings |
 | [Qoder adapter](packages/ts/memorax-code-qoder-adapter) | Marker-owned user-settings Hooks, private runtime generations, shared Skill, and managed Repo Memory subagent | Qoder plugin registry, provider settings, or native transcript interpretation |
 | [Antigravity adapter](packages/ts/memorax-code-antigravity-adapter) | Native plugin bundle (`plugin.json`, Hook bundle, shared Skill, managed Repo Memory subagent), immutable runtime, and step tracking | Language-server `config.json` writes, tool approval, or final answer selection |
-| [Pi adapter](packages/ts/memorax-code-pi-adapter) | Marker-owned native extension and Skill, immutable runtime generations, and session-tree event correlation | Pi settings, native transcript interpretation, or background Repo Memory maintenance |
+| [Pi adapter](packages/ts/memorax-code-pi-adapter) | Read-only npm package discovery (yielding to an existing Skill), marker-owned native extension and Skill, immutable runtime generations, and session-tree event correlation | Pi settings, native transcript interpretation, or background Repo Memory maintenance |
 | [npm package](packages/npm/memorax-code) | Installed CLI wrappers, setup/update reconciliation, trial provisioning, and package replacement hooks | Backend lifecycle semantics, uninstall orchestration, or artifact staging |
 | [scripts](scripts) | Build, staging/materialization, packaging, and repository/CI gates | Product runtime authority |
 | [.github](.github) | Contribution templates and CI workflows | Product runtime behavior |
@@ -135,6 +136,12 @@ MemoraX provider for a read-only check, then the shared configuration lock
 to persist a separate profile. The leading `memorax-cli --lightweight` flag
 selects that profile for explicit commands. No setup completion, service
 authority, adapter or shared Hook runtime is provisioned by this route.
+
+The standalone Codex plugin uses this route exclusively. It selects the
+newest compatible dedicated CLI before checking global installations. Both
+Skills require a stable release, a supported lightweight authentication
+protocol and intact entrypoints. Account failures stop the operation without
+switching profiles. Only the CLI prompts for credentials in a local terminal.
 
 ### 3.1 Installation and lifecycle control plane
 
@@ -249,6 +256,11 @@ sequenceDiagram
 Backend HTTP dependency for Search/Add). It resolves workspace scope from the
 trusted Hook/current-turn or active workspace using the same read-only Git
 scope rules as Hooks and never falls back to a bare Base User ID.
+
+The standalone OpenClaw and Hermes plugins only return a fixed local reminder
+for a marked query in a trusted project. They never run the CLI, forward user
+text or register an end-of-turn callback. Users run Search and Add manually
+in the intended project with their chosen CLI connection.
 
 ### 3.4 Automatic writeback
 
@@ -480,9 +492,12 @@ flowchart LR
 - Source mappings live in [npm-source-files.mjs](scripts/npm-source-files.mjs),
   required artifact paths in [npm-package-layout.mjs](scripts/npm-package-layout.mjs),
   and shipped user docs in [shipped-docs.json](packages/npm/memorax-code/shipped-docs.json).
-- All client Skill artifacts materialize from the canonical Codex source;
+- All managed client Skill artifacts materialize from the canonical Codex source;
   installed CLI wrappers resolve staged entrypoints through
   [run-entrypoint.mjs](packages/npm/memorax-code/lib/run-entrypoint.mjs).
+- The [Codex marketplace catalog](.agents/plugins/marketplace.json) points
+  directly to the standalone plugin. Its two project memory Skills ship
+  separately from npm and the managed `memorax-code` Skill.
 - Always run installed-package checks in the
   [isolated development environment](CONTRIBUTING.md#isolated-development-environment).
 
@@ -493,6 +508,9 @@ with two structural exceptions: `src/repo-memory` is exercised through
 repository-root `test/shared-skill` (via the canonical Skill launcher), and
 `test/architecture` inspects `src/` directly for topology/boundary contracts.
 Direct `adapter-common` contracts live in `packages/ts/memorax-code-adapter-common/test`.
+Standalone marketplace contracts in `test/marketplace` check installation
+instructions, manifests, reminder-only Hooks and the Codex lightweight CLI
+selection and invocation rules with isolated host fixtures.
 Backend, `adapter-common`, and `test/shared-skill` discover nested tests
 recursively; the adapter packages currently use flat `test/*.test.mjs`
 globs, so update a package's `scripts.test` before nesting tests inside it.

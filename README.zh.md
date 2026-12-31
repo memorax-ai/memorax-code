@@ -144,11 +144,36 @@ memorax-code account --show-mark-id
 | Cursor | 重启或刷新 Cursor，再新建对话，加载原生用户 Hooks、共享 Skill 和受管后台子 Agent。 |
 | Qoder | 重启 Qoder 并新建任务，加载受管用户 Hooks、共享 Skill 和后台子 Agent。 |
 | Antigravity | 重启应用、IDE 或 `agy`，新建对话并发送第一条消息，再运行 `memorax-code-antigravity status --json` 检查 Hook 是否生效。 |
-| Pi | 启动 Pi 或输入 `/reload`，然后用 `/skill:memorax-code` 调用 Skill。运行 `memorax-code-pi doctor --json` 可检查扩展、Skill 和 Backend。 |
+| Pi | 按下方说明登记全局包目录，然后启动 Pi 或输入 `/reload`。用 `/memorax-work-status` 检查包发现，用 `/skill:memorax-code` 调用 Skill。运行 `memorax-code-pi doctor --json` 可检查受管扩展和 Backend。 |
 
 Antigravity 的三个客户端共用一个配置目录，默认为 `~/.gemini/config/`。
 setup 会在 `~/.gemini/config/plugins/memorax-code/` 下安装原生 `memorax-code` 插件包（包含插件清单、Hook 配置、共享 Skill 和原生 Repo Memory 子 Agent），安装后可在 Antigravity 的 Plugins 页面直接查看。
 详见 [Antigravity 配置](docs/configuration.md#antigravity-integration-paths)。
+
+在 Pi 中登记已全局安装的包目录。请使用与 `memorax-code` 相同的 npm 全局安装位置，
+仅在缺少主包时全局安装一次。暂不支持通过 Pi 直接从 npm 安装。重复安装可能替换运行中的 Backend，
+移除副本时还可能影响 Cursor 等已有集成。使用自定义 Agent 目录时，请先设置 `PI_CODING_AGENT_DIR`。
+
+```bash
+pi install "$(npm root -g)/@memorax/memorax-code"
+```
+
+重启 Pi 或输入 `/reload`。用 `/memorax-work-status` 检查包发现，使用 `/skill:memorax-code` 调用 Skill。
+如需取消这次登记，在相同 npm 环境运行 `pi remove "$(npm root -g)/@memorax/memorax-code"`，
+然后重载 Pi。保留全局包。
+
+登记目录只提供共享 Skill 和本地状态命令，不会启动 Backend 或开启自动回写。
+有账号且仅需手动操作时，如未配置轻量账号，可运行一次 `memorax-code setup --lightweight`。
+检查、检索和保存分别使用 `memorax-cli --lightweight status`、`memorax-cli --lightweight search`
+和 `memorax-cli --lightweight add`。仅登记包时，双账号默认使用轻量账号。
+只有普通账号或明确选择普通账号时，去掉 `--lightweight`。
+
+如需另行启用受管集成，先用 `memorax-code status` 查看当前启用的客户端。
+**`start --clients` 会替换当前客户端列表，未列出的客户端会被停用。**
+如果已启用 Cursor，运行 `memorax-code start --clients cursor,pi`。
+如需保留其他客户端，也要把它们加入列表，用英文逗号分隔。
+如果只启用 Pi，才使用 `memorax-code start --clients pi`。重载 Pi 后，
+用 `memorax-code-pi doctor --json` 检查状态。
 
 Qoder 使用 `~/.qoder/settings.json` 和 `~/.qoder/skills/memorax-code/`，
 可通过 `QODER_CONFIG_DIR` 指定配置根目录。当前实测目标为 Qoder Desktop 0.4.3

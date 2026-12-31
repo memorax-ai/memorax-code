@@ -932,7 +932,10 @@ Run `memorax-code-pi doctor --json` using the
 [agent directory](configuration.md#pi-integration-paths) selected at setup.
 If enabled but not yet observed, start Pi or run `/reload`. If the extension
 or Skill conflicts with files you own, back them up and move them out of the
-reported directory before running `memorax-code start --clients pi`.
+reported directory before restarting the integration. Check `memorax-code status`
+first. Include Pi and every client you want to keep in `start --clients`.
+For example, `memorax-code start --clients cursor,pi` keeps Cursor enabled.
+Omitted clients are disabled.
 You do not need to edit Pi's `settings.json`.
 
 If explicit Search works but automatic Add does not, send a plain prompt in a

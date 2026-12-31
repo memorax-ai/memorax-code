@@ -1,0 +1,36 @@
+{
+  "id": "memorax-work",
+  "name": "MemoraX Work",
+  "description": "Show a local reminder for manual MemoraX lookups in a trusted project.",
+  "version": "0.1.1",
+  "activation": {
+    "onStartup": true
+  },
+  "contracts": {
+    "conversationAccess": [
+      "read"
+    ]
+  },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "projectRoot": {
+        "type": "string",
+        "description": "Absolute path to one trusted Git worktree."
+      },
+      "agentId": {
+        "type": "string",
+        "description": "Private agent allowed to access this project."
+      },
+      "recall": {
+        "type": "boolean",
+        "default": false,
+        "description": "Show a local reminder for marked queries. The hook never runs a search."
+      }
+    }
+  },
+  "recommendedPrompts": [
+    "MemoraX recall: What encoding did we choose for project exports?"
+  ]
+}

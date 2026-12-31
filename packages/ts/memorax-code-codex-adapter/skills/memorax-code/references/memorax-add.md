@@ -1,5 +1,10 @@
 # MemoraX Code Coding Memory Add
 
+Apply the Skill's account selection to all examples below. They show the regular
+account. For lightweight use `memorax-cli --lightweight add`,
+placing `--lightweight` immediately after `memorax-cli.cmd` on PowerShell.
+Never switch accounts on failure.
+
 Use these instructions only to add reusable coding knowledge through `memorax-cli`. Invoke the skill as `$memorax-code` in Codex or `/memorax-code` in Claude Code. In OpenCode, ask the agent to use the `memorax-code` skill by name. Do not route memory operations through the lifecycle-only `memorax-code` CLI. Do not use this authority for personal procedures, interaction preferences, generated repository facts, or one-off task details.
 
 ## Eligible Knowledge
@@ -62,7 +67,7 @@ anchors: <stable repository source, tests, or public docs>
 
 Keep the card under 1,100 characters when practical. It must guide future investigation while still requiring live-code inspection.
 
-Pass a completed multi-line card as one single-quoted `--memory` argument. On Windows PowerShell, the command must start with `memorax-cli.cmd add`; on macOS and Linux, use the form shown below.
+Pass a completed multi-line card as one single-quoted `--memory` argument. On Windows PowerShell, the regular account command starts with `memorax-cli.cmd add`; on macOS and Linux, use the form shown below.
 
 ```bash
 memorax-cli add \
