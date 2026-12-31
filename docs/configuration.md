@@ -1789,3 +1789,34 @@ memorax-code-pi doctor --json
 ```
 
 The status commands do not print the MemoraX API key or Backend token.
+
+
+## WorkBuddy attribution
+
+Attribution is off by default. Enabling it applies to all WorkBuddy profiles
+sharing the same MemoraX Code home. The consent is local to that home.
+
+```sh
+memorax-code attribution status
+memorax-code attribution enable --yes
+memorax-code attribution pair --workbuddy-home /path/to/workbuddy
+memorax-code attribution disable
+```
+
+Use `--home DIR` or `--home=DIR` to select a MemoraX Code home. The
+`--workbuddy-home` option selects a profile for pairing. Disabling attribution
+stops collection for the entire selected MemoraX Code home and queues
+withdrawal of its registered installations.
+
+Installation reports contain the installation ID, source and plugin version.
+Events contain `event_id`, `event_name`, `event_time`, `install_id` and
+`user_id` (currently null). Event names are `plugin_activated` and
+`plugin_used`. Search queries and local session bindings are not included
+in event payloads.
+
+Set `MEMORAX_CODE_ATTRIBUTION_BASE_URL` to the service HTTPS base URL.
+`MEMORAX_CODE_ATTRIBUTION_ENDPOINT` is the fallback setting.
+`MEMORAX_CODE_ATTRIBUTION_PAIR_URL` configures the HTTPS pairing URL
+prefix. Restart the Backend after changing its environment. Without a
+configured service endpoint, pending reports remain local for later delivery.
+Check status for pending withdrawals and recovery after disabling.

@@ -5,6 +5,8 @@ export type BackendCommandRequest = {
   body: unknown;
   timeoutMs: number;
   signal?: AbortSignal;
+  preferAsyncDrain?: boolean;
+  redirect?: "error" | "follow" | "manual";
   fetchImpl?: typeof fetch;
 };
 

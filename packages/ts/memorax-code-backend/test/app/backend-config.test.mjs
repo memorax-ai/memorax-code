@@ -80,7 +80,7 @@ test("memorax-code CLI documents current commands without exposing trace export"
   assert.equal(help.code, 0);
   assert.match(
     help.stdout,
-    /^Usage: memorax-code \[start\|stop\|restart\|uninstall\|logs\|token\|status\]/,
+    /^Usage: memorax-code \[start\|stop\|restart\|uninstall\|logs\|token\|status\|attribution\]/,
   );
   assert.match(help.stdout, /Memory CLI: memorax-cli status, memorax-cli search/);
   assert.doesNotMatch(help.stdout, /\btrace\b/);

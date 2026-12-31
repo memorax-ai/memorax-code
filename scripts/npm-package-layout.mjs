@@ -1,5 +1,6 @@
+import { createHash } from "node:crypto";
 import { lstat, readFile } from "node:fs/promises";
-import { join } from "node:path";
+import { join, posix } from "node:path";
 import { npmShippedDocs } from "./npm-shipped-docs.mjs";
 
 const rootFiles = new Set(["LICENSE", "README.md", "package.json"]);
@@ -78,13 +79,37 @@ const reviewedCredentialFiles = new Set([
   "trial-credential-record.mjs",
   "trial-credential-store.d.mts",
   "trial-credential-store.mjs",
+  "attribution-credential-store.d.mts",
+  "attribution-credential-store.mjs",
   "windows-dpapi.mjs",
 ]);
-const credentialRuntimePrefixes = [
-  "lib/memorax-code-adapter-common/src/credentials/",
-  "lib/memorax-code-claude-marketplace/plugins/memorax-code-claude-adapter/memorax-code-adapter-common/src/credentials/",
+const commonRuntimePrefixes = [
+  "lib/memorax-code-adapter-common/src/",
+  "lib/memorax-code-claude-marketplace/plugins/memorax-code-claude-adapter/memorax-code-adapter-common/src/",
 ];
+const credentialRuntimePrefixes = commonRuntimePrefixes.map((prefix) => prefix + "credentials/");
 const sensitivePath = /(?:secret|credential|authorization|api[_-]?key)/i;
+
+// These modules are loaded by normal commands too. Checking the allowlist
+// alone does not detect an untracked dependency omitted by the source copier.
+const attributionRuntime = [
+  ...["client", "consent", "constants", "event-queue", "install-identity", "session-binding", "state"]
+    .flatMap((name) => ["attribution/" + name + ".mjs", "attribution/" + name + ".d.mts"]),
+  "credentials/attribution-credential-store.mjs", "credentials/attribution-credential-store.d.mts",
+  "credentials/linux-secret-service.mjs", "credentials/macos-keychain.mjs",
+  "credentials/windows-dpapi.mjs", "credentials/secure-command.mjs",
+  "clients/pi-turn-id.mjs", "clients/pi-turn-id.d.mts",
+  "backend-command.mjs", "backend-connection.mjs", "clients/client-descriptors.mjs", "clients/codebuddy-command.mjs",
+  "config-utils.mjs", "diagnostic-record.mjs", "hooks/hook-diagnostics.mjs", "package-command.mjs",
+  "repo-memory/repo-memory-job-context.mjs", "repo-memory/repo-memory-job-context.d.mts",
+  "runtime-record.mjs", "windows-directory-retry.mjs",
+];
+const attributionBackend = [
+  "attribution/cli", "attribution/delivery", "attribution/event-queue", "attribution/event-recorder",
+  "attribution/revocations", "config/attribution-env", "provider/attribution/client", "transport/http/attribution",
+  "app/backend-server", "entrypoints/backend-cli", "memory/cli", "app/state", "config/backend-env",
+  "lifecycle/cli-args", "transport/http/json", "transport/http/request",
+];
 
 // Required entrypoints are a completeness check, separate from the publish allowlist.
 // Source-tree copying and TS output mapping cover internal implementation files.
@@ -107,7 +132,7 @@ export function requiredNpmPackagePaths(manifest) {
     "bin/memorax-code-npm-preinstall.mjs",
     "bin/memorax-code-plugin-postinstall.mjs",
     "bin/memorax-code-setup.mjs",
-    "lib/run-entrypoint.mjs",
+    ...[...rootLibFiles].filter((path) => path !== "lib/lightweight-account.mjs"),
     ...(manifest.memoraxCode?.lightweightAuth === 1 ? ["lib/lightweight-account.mjs"] : []),
     "lib/memorax-code-adapter-common/src/lifecycle-deadline.mjs",
     ...(manifest.memoraxCode?.updateRecoveryProtocol === 1 ? [
@@ -115,6 +140,8 @@ export function requiredNpmPackagePaths(manifest) {
       "lib/memorax-code-adapter-common/src/package-recovery.mjs",
       "lib/memorax-code-backend/dist/lifecycle/orchestrator.js",
     ] : []),
+    ...commonRuntimePrefixes.flatMap((prefix) => attributionRuntime.map((path) => prefix + path)),
+    ...attributionBackend.map((path) => "lib/memorax-code-backend/dist/" + path + ".js"),
     "lib/memorax-code-backend/package.json",
     ...["memorax-code", "memorax-cli", "server", "service-entrypoint", "repo-memory", "user-profile"]
       .map((name) => `lib/memorax-code-backend/dist/${name}.js`),
@@ -167,11 +194,44 @@ export function requiredNpmPackagePaths(manifest) {
   ];
 }
 
-export async function assertRequiredNpmPackageFiles(packageRoot) {
+// The pack report comes from the same candidate and may have the same
+// omission. Independently check the source inventory and relative module
+// edges of the CLI, Backend and both shipped common runtimes.
+function addRuntimeSources(required, declared) {
+  const common = "packages/ts/memorax-code-adapter-common/src/";
+  const backend = "packages/ts/memorax-code-backend/src/";
+  for (const file of declared) {
+    if (file.startsWith(common) && /\.(?:mjs|d\.mts)$/.test(file)) {
+      for (const prefix of commonRuntimePrefixes) required.add(prefix + file.slice(common.length));
+    }
+    if (file.startsWith(backend) && file.endsWith(".ts") && !file.endsWith(".d.ts")) {
+      required.add("lib/memorax-code-backend/dist/" + file.slice(backend.length, -3) + ".js");
+    }
+  }
+}
+
+export function assertNpmArchiveIntegrity(bytes, report) {
+  const integrity = "sha512-" + createHash("sha512").update(bytes).digest("base64");
+  if (integrity !== report.integrity) throw new Error("npm archive integrity differs from pack.json");
+}
+
+export async function assertRequiredNpmPackageFiles(packageRoot, declared = []) {
   const manifest = JSON.parse(await readFile(join(packageRoot, "package.json"), "utf8"));
-  for (const path of requiredNpmPackagePaths(manifest)) {
+  const required = new Set(requiredNpmPackagePaths(manifest));
+  addRuntimeSources(required, declared);
+  for (const path of required) {
     if (!(await lstat(join(packageRoot, path)).catch(() => undefined))?.isFile()) {
-      throw new Error(`npm package is missing required file: ${path}`);
+      throw new Error(`npm package is missing required file: ` + path);
+    }
+    if (!/\.[cm]?js$/.test(path) || !(path.startsWith("bin/") || rootLibFiles.has(path)
+      || path.startsWith("lib/memorax-code-backend/dist/") || commonRuntimePrefixes.some((prefix) => path.startsWith(prefix)))) continue;
+    const source = await readFile(join(packageRoot, path), "utf8");
+    for (const [, specifier] of source.matchAll(/\b(?:from\s*|import\s*(?:\(\s*)?|require\s*\(\s*)["'](\.\.?\/[^'"\r\n]+?\.[cm]?js)(?:[?#][^'"]*)?["']/g)) {
+      const target = posix.join(posix.dirname(path), specifier);
+      if (!isAllowedNpmPackFilePath(target) || target.startsWith("../") || target.includes("\\")) {
+        throw new Error("Invalid npm runtime dependency in " + path);
+      }
+      required.add(target);
     }
   }
 }
@@ -195,6 +255,7 @@ export function isReviewedCredentialRuntimePath(rawPath) {
 export function isAllowedNpmPackFilePath(rawPath) {
   const path = String(rawPath).replaceAll("\\", "/");
   return isAllowedNpmPackPath(path)
+    && !/(?:^|\/)(?:sync-workbuddy-marketplace|test-workbuddy-attribution|test-workbuddy-candidate|workbuddy-test-runtime)\.mjs$/.test(path)
     && !/\.(?:py|pyc|pyo)$/i.test(path)
     && (!sensitivePath.test(path) || isReviewedCredentialRuntimePath(path));
 }

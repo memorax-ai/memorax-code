@@ -16,8 +16,11 @@ import { json } from "../transport/http/json.js";
 import { createBackendState, type BackendState } from "./state.js";
 import { TRACE_RUNTIME_CLIENTS } from "../trace/config.js";
 import { pruneExpiredTraceSessionsForClient } from "../trace/store.js";
+import { handleAttributionRequest } from "../transport/http/attribution.js";
+import { createAttributionDelivery } from "../attribution/delivery.js";
 
 export type BackendServerOptions = {
+  attributionDelivery?: ReturnType<typeof createAttributionDelivery>;
   memoryObservability?: MemoryObservabilityHook;
   shutdownTimeoutMs?: number;
 };
@@ -27,6 +30,7 @@ export type BackendServer = Server & {
 };
 
 type BackendShutdownResources = {
+  attributionDelivery: ReturnType<typeof createAttributionDelivery>;
   activeRequests: Set<Promise<unknown>>;
   memoryObservability?: MemoryObservabilityHook;
   memoryService: ReturnType<typeof createMemoryService>;
@@ -59,6 +63,7 @@ export function createBackendServer(
       memoraxCodeHome: state.sessionHome,
     }),
   };
+  const attributionDelivery = options.attributionDelivery ?? createAttributionDelivery(state.sessionHome);
   for (const client of TRACE_RUNTIME_CLIENTS) {
     void pruneExpiredTraceSessionsForClient({
       client,
@@ -73,11 +78,12 @@ export function createBackendServer(
     const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "127.0.0.1"}`);
     backendDebug("http.request", {
       method: req.method,
-      path: url.pathname,
+      path: url.pathname.startsWith("/attribution/") ? "/attribution" : url.pathname,
     });
     try {
       if (req.method === "GET" && url.pathname === "/health") return handleHealthRequest(state, res);
       if (!authorized(state, req, url)) return json(res, 401, { ok: false, error: "unauthorized" });
+      if (await handleAttributionRequest(state, url, req, res, attributionDelivery)) return;
       if (await handleMemoryHookRequest(memoryHookDependencies, url, req, res)) return;
       return json(res, 404, { ok: false, error: "not found" });
     } catch (error) {
@@ -91,6 +97,7 @@ export function createBackendServer(
     }
   };
   const activeRequests = new Set<Promise<unknown>>();
+  attributionDelivery.start();
   const server = createServer((req, res) => {
     const request = handleRequest(req, res);
     activeRequests.add(request);
@@ -101,6 +108,7 @@ export function createBackendServer(
   });
   return attachBackendShutdown(server, {
     activeRequests,
+    attributionDelivery,
     memoryObservability,
     memoryService,
     timeoutMs: positiveShutdownTimeout(options.shutdownTimeoutMs),
@@ -137,6 +145,7 @@ async function shutdownBackend(
   resources: BackendShutdownResources,
 ): Promise<void> {
   const deadline = Date.now() + resources.timeoutMs;
+  const attributionClosed = resources.attributionDelivery.close();
   try {
     await waitForShutdownPhase(
       "http_server",
@@ -166,6 +175,7 @@ async function shutdownBackend(
       );
     }
   } finally {
+    await waitForShutdownPhase("attribution", attributionClosed, deadline);
     resources.memoryService.close();
   }
 }

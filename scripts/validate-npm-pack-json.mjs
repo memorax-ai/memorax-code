@@ -6,11 +6,12 @@ import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { assertLocalTraceOnly } from "./check-local-trace-only.mjs";
 import {
+  assertNpmArchiveIntegrity,
   assertRequiredNpmPackageFiles,
   isAllowedNpmPackFilePath,
   isAllowedNpmPackPath,
 } from "./npm-package-layout.mjs";
-import { loadUndeclaredNpmPackPaths } from "./npm-source-files.mjs";
+import { loadDeclaredNpmSourceFiles, loadUndeclaredNpmPackPaths } from "./npm-source-files.mjs";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const [reportPath] = process.argv.slice(2);
@@ -36,11 +37,14 @@ if (
 const forbidden = /(^|\/)(?:target|test|tests|__pycache__|\.git|\.env(?:\.|$)|coverage)(?:\/|$)|\.(?:py[co]?|pem|key)$/i;
 const undeclaredWorkspacePaths = loadUndeclaredNpmPackPaths(repoRoot);
 
+const reported = new Map();
 for (const entry of report.files) {
   const path = String(entry?.path ?? "").replaceAll("\\", "/");
   if (!path || path.startsWith("/") || /^[A-Za-z]:\//.test(path) || path.includes("../")) {
     throw new Error(`invalid npm pack path: ${path || "<empty>"}`);
   }
+  if (reported.has(path)) throw new Error("Duplicate npm manifest path: " + path);
+  reported.set(path, entry);
   if (!isAllowedNpmPackPath(path)) {
     throw new Error(`undeclared npm pack entry: ${path}`);
   }
@@ -76,14 +80,30 @@ try {
       || `tar exited with status ${unpacked.status ?? "unknown"}`,
     );
   }
-  async function rejectSymlinks(directory) {
+  // Walk the extracted tree independently. Never trust the list in pack.json
+  // to say what was actually shipped, even for hidden files.
+  const actual = new Map();
+  async function inspect(directory, prefix = "") {
     for (const entry of await readdir(directory, { withFileTypes: true })) {
+      const name = prefix + entry.name;
+      const path = join(directory, entry.name);
       if (entry.isSymbolicLink()) throw new Error("npm pack tarball contains a symbolic link");
-      if (entry.isDirectory()) await rejectSymlinks(join(directory, entry.name));
+      if (entry.isDirectory()) await inspect(path, name + "/");
+      else if (entry.isFile() && name.startsWith("package/")) actual.set(name.slice(8), path);
+      else throw new Error("Unexpected npm archive entry: " + name);
     }
   }
-  await rejectSymlinks(extracted);
-  await assertRequiredNpmPackageFiles(join(extracted, "package"));
+  await inspect(extracted);
+  for (const name of new Set([...reported.keys(), ...actual.keys()])) {
+    const expected = reported.get(name);
+    if (!expected || !actual.has(name) || (expected.size !== undefined && (await readFile(actual.get(name))).length !== expected.size)) {
+      throw new Error("npm archive manifest mismatch: " + name);
+    }
+  }
+  await assertRequiredNpmPackageFiles(join(extracted, "package"), loadDeclaredNpmSourceFiles(repoRoot));
+  // Check the original npm digest after path diagnostics, including changes
+  // that kept the file names and lengths identical.
+  assertNpmArchiveIntegrity(await readFile(tarballPath), report);
   const sourceLicense = await readFile(join(repoRoot, "LICENSE"), "utf8");
   const packedLicense = await readFile(join(extracted, "package", "LICENSE"), "utf8");
   if (packedLicense !== sourceLicense) {

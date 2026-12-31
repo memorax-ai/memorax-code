@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import {
+  assertNpmArchiveIntegrity,
+  assertRequiredNpmPackageFiles,
   isAllowedNpmPackFilePath,
   isAllowedNpmPackPath,
   isReviewedCredentialRuntimePath,
@@ -200,4 +202,97 @@ test("credential runtime allowlist accepts only reviewed main and marketplace fi
   );
   assert.equal(isAllowedNpmPackFilePath("lib/memorax-code-adapter-common/src/credential-leak.mjs"), false);
   assert.equal(isAllowedNpmPackFilePath("lib/unknown-runtime.mjs"), false);
+});
+
+test("P0-02 missing attribution entrypoints, mirrors and secure drivers fail staging and extraction checks", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "npm-attribution-layout-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const manifest = { bin: { "memorax-code": "bin/memorax-code.mjs" } };
+  const required = requiredNpmPackagePaths(manifest);
+  for (const file of required) {
+    const path = join(root, file);
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(path, file === "package.json" ? JSON.stringify(manifest) : "");
+  }
+  await assertRequiredNpmPackageFiles(root);
+  for (const prefix of ["lib/", "lib/memorax-code-claude-marketplace/plugins/memorax-code-claude-adapter/"]) {
+    for (const name of [
+      "attribution/consent", "attribution/client", "attribution/event-queue", "attribution/install-identity",
+      "attribution/session-binding", "attribution/state", "attribution/constants", "credentials/attribution-credential-store",
+      "credentials/macos-keychain", "credentials/linux-secret-service", "credentials/windows-dpapi", "credentials/secure-command",
+    ]) assert.ok(required.includes(prefix + "memorax-code-adapter-common/src/" + name + ".mjs"));
+  }
+  for (const name of ["attribution/cli", "attribution/delivery", "attribution/event-queue", "attribution/event-recorder",
+    "attribution/revocations", "provider/attribution/client", "config/attribution-env", "transport/http/attribution"]) {
+    assert.ok(required.includes("lib/memorax-code-backend/dist/" + name + ".js"));
+  }
+  for (const file of required.filter((name) => /attribution|adapter-common\/src\//.test(name))) {
+    const path = join(root, file);
+    await rename(path, path + ".absent");
+    await assert.rejects(assertRequiredNpmPackageFiles(root), (error) => error.message.endsWith(file));
+    await rename(path + ".absent", path);
+  }
+});
+
+test("NEW-09 runtime closure includes ordinary status dependencies even when the pack report omits them", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "npm-complete-runtime-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const manifest = { bin: { "memorax-code": "bin/memorax-code.mjs" } };
+  for (const file of requiredNpmPackagePaths(manifest)) {
+    const path = join(root, file);
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(path, file === "package.json" ? JSON.stringify(manifest) : "");
+  }
+  const deps = [
+    "lib/node-version.mjs", "lib/memorax-code-adapter-common/src/clients/pi-turn-id.mjs",
+    ...["app/state", "config/backend-env", "lifecycle/cli-args", "transport/http/json", "transport/http/request"]
+      .map((name) => "lib/memorax-code-backend/dist/" + name + ".js"),
+  ];
+  for (const file of deps) {
+    const path = join(root, file);
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(path, "");
+  }
+  await assertRequiredNpmPackageFiles(root);
+  for (const file of deps) {
+    const path = join(root, file);
+    await rename(path, path + ".absent");
+    await assert.rejects(assertRequiredNpmPackageFiles(root), (error) => error.message.endsWith(file));
+    await rename(path + ".absent", path);
+  }
+  for (const code of ['export { check } from "./later.js";', 'await import("./later.js");']) {
+    await writeFile(join(root, "lib/memorax-code-backend/dist/app/state.js"), code);
+    await assert.rejects(assertRequiredNpmPackageFiles(root), /app\/later\.js/);
+  }
+});
+
+test("marketplace test preloads and review tools cannot enter a shipped runtime", () => {
+  for (const name of ["sync-workbuddy-marketplace", "test-workbuddy-attribution", "test-workbuddy-candidate", "workbuddy-test-runtime"]) {
+    assert.equal(isAllowedNpmPackFilePath("lib/memorax-code-adapter-common/src/" + name + ".mjs"), false);
+  }
+});
+
+test("NEW-09 same-size byte changes and missing npm integrity are rejected", () => {
+  const original = Buffer.from("abc");
+  const report = { integrity: "sha512-3a81oZNherrMQXNJriBBMRLm+k6JqX6iCp7u5ktV05ohkpkqJ0/BqDa6PCOj/uu9RU1EI2Q86A4qmslPpUyknw==" };
+  assertNpmArchiveIntegrity(original, report);
+  assert.throws(() => assertNpmArchiveIntegrity(Buffer.from("abd"), report), /integrity/);
+  assert.throws(() => assertNpmArchiveIntegrity(original, {}), /integrity/);
+});
+
+test("NEW-09 package validation compares physical files with the JSON manifest in both directions", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "npm-content-mismatch-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(join(root, "tarballs"));
+  await mkdir(join(root, "package"));
+  await writeFile(join(root, "package/LICENSE"), "synthetic");
+  const filename = "test.tgz";
+  assert.equal(spawnSync("tar", ["-czf", join(root, "tarballs", filename), "-C", root, "package"]).status, 0);
+  const report = join(root, "pack.json");
+  for (const [files, missing] of [[[], "LICENSE"], [[{ path: "LICENSE" }, { path: "README.md" }], "README.md"]]) {
+    await writeFile(report, JSON.stringify([{ filename, files }]));
+    const result = spawnSync(process.execPath, [fileURLToPath(new URL("../../../../scripts/validate-npm-pack-json.mjs", import.meta.url)), report], { encoding: "utf8" });
+    assert.notEqual(result.status, 0);
+    assert.ok(result.stderr.includes("manifest mismatch") && result.stderr.includes(missing));
+  }
 });

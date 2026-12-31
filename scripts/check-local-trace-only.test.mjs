@@ -520,3 +520,104 @@ async function runChecker(artifactRoot, checkerPath = checker) {
     child.on("close", (code) => resolve({ code, stdout, stderr }));
   });
 }
+
+test("attribution gate covers helper imports and extra provider fields in sources and packages", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "attribution-gate-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const init = spawnSync("git", ["init", "--quiet"], { cwd: root });
+  assert.equal(init.status, 0);
+  const source = join(root, "packages/ts/memorax-code-backend/src");
+  const artifact = join(root, "staged");
+  for (const [dir, ext] of [[source, "ts"], [join(artifact, "lib/memorax-code-backend/dist"), "js"]]) {
+    await mkdir(join(dir, "provider/attribution"), { recursive: true });
+    await mkdir(join(dir, "memory"), { recursive: true });
+    await writeFile(join(dir, "memory/forward." + ext),
+      'import { readCurrentTraceTurn } from "../trace/store.js";\nimport { postAttributionJson as submit } from "../provider/attribution/client.js";\nexport { submit };');
+    await writeFile(join(dir, "provider/attribution/indirect." + ext),
+      'import { readCurrentTraceTurn } from "../../trace/store.js";\nexport const helper = import("./client.js");');
+    await writeFile(join(dir, "provider/attribution/client." + ext),
+      'export const send = () => fetch("https://example.invalid", { body: JSON.stringify({install_id, query: "x"}) });');
+  }
+  for (const includeSource of [true, false]) {
+    const failures = await collectLocalTraceOnlyFailures({ repoRoot: root, includeSource, artifactRoots: includeSource ? [] : [artifact] });
+    for (const name of ["forward.ts", "indirect.ts"]) {
+      assert.ok(failures.some((f) => f.includes(name) && f.includes("unreviewed trace-aware outbound bridge")), name);
+    }
+    assert.ok(failures.some((f) => f.includes("provider/attribution/client.ts") && f.includes("unexpected attribution field")));
+  }
+});
+
+test("P2-06 delivery aliases, re-exports and variable request bodies are checked in source and dist", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "delivery-gate-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  assert.equal(spawnSync("git", ["init", "--quiet"], { cwd: root }).status, 0);
+  const source = join(root, "packages/ts/memorax-code-backend/src");
+  const artifact = join(root, "staged");
+  for (const [dir, ext] of [[source, "ts"], [join(artifact, "lib/memorax-code-backend/dist"), "js"]]) {
+    const file = (name, text) => writeFile(join(dir, name + "." + ext), text);
+    await mkdir(join(dir, "attribution"), { recursive: true });
+    await mkdir(join(dir, "memory"), { recursive: true });
+    const trace = 'import { readCurrentTraceTurn as read } from "../trace/store.js";\n';
+    await file("memory/bridge", trace + 'export { send as post } from "../attribution/delivery.js";');
+    await file("memory/factory", trace + 'const request = createAttributionDelivery(home);');
+    await file("memory/pass", 'export * from "../attribution/delivery.js";');
+    await file("memory/forwarded", trace + 'import { post as save } from "./pass.js";');
+    await file("attribution/delivery", [
+      'const record = { install_id, query: "private" }; const payload = record;',
+      'const body = JSON.stringify(payload);',
+      'const message = { install_id }; message.transcript = data; JSON.stringify(message);',
+    ].join("\n"));
+  }
+  for (const includeSource of [true, false]) {
+    const failures = await collectLocalTraceOnlyFailures({ repoRoot: root, includeSource, artifactRoots: includeSource ? [] : [artifact] });
+    for (const name of ["bridge.ts", "factory.ts", "forwarded.ts"]) {
+      assert.ok(failures.some((f) => f.includes(name) && f.includes("unreviewed trace-aware outbound bridge")), name);
+    }
+    for (const field of ["query", "transcript"]) {
+      assert.ok(failures.some((f) => f.includes("attribution/delivery.ts") && f.includes("unexpected attribution field " + field)), field);
+    }
+  }
+});
+
+for (const includeSource of [true, false]) {
+  for (const kind of ["mutable payload", "factory wrapper"]) {
+    test("R3-06 " + kind + " in " + (includeSource ? "source" : "artifact"), async (t) => {
+      const root = await mkdtemp(join(tmpdir(), "attribution-helpers-"));
+      t.after(() => rm(root, { recursive: true, force: true }));
+      assert.equal(spawnSync("git", ["init", "--quiet"], { cwd: root }).status, 0);
+      const artifact = join(root, "staged");
+      const dir = includeSource ? join(root, "packages/ts/memorax-code-backend/src") : join(artifact, "lib/memorax-code-backend/dist");
+      const file = async (name, text) => {
+        await mkdir(join(dir, name.split("/").slice(0, -1).join("/")), { recursive: true });
+        await writeFile(join(dir, name + (includeSource ? ".ts" : ".js")), text);
+      };
+      const run = () => collectLocalTraceOnlyFailures({ repoRoot: root, includeSource, artifactRoots: includeSource ? [] : [artifact] });
+      if (includeSource) {
+        // The source gate also requires the complete reviewed file list.
+        // Materialize those unrelated entries before asserting a clean control.
+        for (const failure of await run()) {
+          const match = failure.match(/^([^:]+): reviewed network source is missing or is not a file$/);
+          assert.ok(match, failure);
+          const file = join(root, match[1]);
+          await mkdir(join(file, ".."), { recursive: true });
+          await writeFile(file, "// clean fixture\n");
+        }
+      }
+      if (kind === "mutable payload") {
+        const sample = (field) => 'const bodyForTest = { install_id }; Object.assign(bodyForTest, { ' + field + ': "value" }); JSON.stringify(bodyForTest);';
+        await file("provider/attribution/client", sample("plugin_version"));
+        assert.deepEqual(await run(), []);
+        await file("provider/attribution/client", sample("trace"));
+        const failures = await run();
+        assert.ok(failures.some((f) => f.includes("provider/attribution/client.ts") && f.includes("unexpected attribution field trace")), failures.join("\n"));
+      } else {
+        await file("memory/sample", 'import { readCurrentTraceTurn } from "../trace/store.js";\nimport { sampleWrapper } from "../attribution/cli.js";');
+        await file("attribution/cli", 'export function sampleWrapper() { return 1; }');
+        assert.deepEqual(await run(), []);
+        await file("attribution/cli", 'import { createAttributionDelivery as transportFactory } from "./delivery.js";\nexport function sampleWrapper() { return transportFactory; }');
+        const failures = await run();
+        assert.ok(failures.some((f) => f.includes("memory/sample.ts") && f.includes("unreviewed trace-aware outbound bridge")), failures.join("\n"));
+      }
+    });
+  }
+}

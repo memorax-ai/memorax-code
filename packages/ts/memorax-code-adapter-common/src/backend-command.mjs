@@ -14,10 +14,13 @@ export async function postBackendCommand({
   body,
   timeoutMs,
   signal,
+  redirect,
+  preferAsyncDrain,
   memoraxCodeHome,
   fetchImpl = globalThis.fetch,
 }) {
   const headers = { "content-type": "application/json", connection: "close" };
+  if (preferAsyncDrain && path === "/attribution/drain") headers.prefer = "respond-async";
   if (connection.token) headers["x-memorax-code-backend-token"] = connection.token;
   // This signal also bounds the caller's response-body read. Cancellation does
   // not undo an accepted command, so this transport must not retry it.
@@ -26,6 +29,7 @@ export async function postBackendCommand({
   try {
     const response = await fetchImpl(new URL(path, connection.url), {
       method: "POST",
+      ...(redirect ? { redirect } : {}),
       headers,
       body: JSON.stringify(body),
       signal: signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal,
