@@ -23,6 +23,7 @@ import {
   CLIENT_HOOK_RUNTIME_ABI,
   type ClientHookRuntimeGeneration,
 } from "../../../memorax-code-adapter-common/src/hooks/hook-runtime-generation.mjs";
+import { runAttributionCli } from "../attribution/cli.js";
 import { createBackendState } from "../app/state.js";
 import { createBackendServer, type BackendServer } from "../app/backend-server.js";
 import { backendDebug } from "../shared/debug-log.js";
@@ -78,6 +79,16 @@ export function runBackendCli(argv = process.argv): void {
   const usageName = program === "memorax-code" || program === "memorax-code.js" ? "memorax-code" : "memorax-code-backend";
   const command = argv[2];
   const helpRequested = argv.some((arg, index) => (arg === "--help" || arg === "-h") && argv[index - 1] !== "--home");
+  if (usageName === "memorax-code" && command === "attribution" && !helpRequested) {
+    Promise.resolve().then(() => runAttributionCli(argv.slice(3), backendServiceHome({ home: homeArgValue(argv) }))).then((result) => {
+      console.log(JSON.stringify(result, null, 2));
+      process.exitCode = result.ok === true ? 0 : 1;
+    }).catch(() => {
+      console.error("Attribution command failed. Check local permissions, consent, activation and Backend configuration.");
+      process.exitCode = 1;
+    });
+    return;
+  }
   if (command === "logs" && !helpRequested && ["--diagnostics", "--id", "--limit"].some((name) => hasOption(argv, name))) {
     runDiagnosticLogs(argv);
     return;
@@ -91,7 +102,7 @@ export function runBackendCli(argv = process.argv): void {
   }
   if (helpRequested) {
     const commands = usageName === "memorax-code"
-      ? "start|stop|restart|uninstall|logs|token|status"
+      ? "start|stop|restart|uninstall|logs|token|status|attribution"
       : "status|logs";
     console.log([
       `Usage: ${usageName} [${commands}] [--backend-url URL] [--backend-token TOKEN] [--home DIR]`,
@@ -111,6 +122,7 @@ export function runBackendCli(argv = process.argv): void {
       "Uninstall flow: memorax-code uninstall stops the backend, removes only selected client integrations, and removes the npm package when applicable",
       "Codex plugin flow: memorax-code codex-plugin install; memorax-code codex-plugin activate --yes; memorax-code codex-plugin trust-hooks",
       "Memory CLI: memorax-cli status, memorax-cli search --query TEXT [--session-id ID], memorax-cli add --memory TEXT --type TYPE --reason REASON [--session-id ID] [--content-type code]",
+      "Attribution: memorax-code attribution status|enable [--yes]|disable|pair [--workbuddy-home DIR]",
       "Adapter flow: lifecycle commands use --clients when provided, otherwise persisted [clients] config; client provider settings stay client-owned.",
       "",
       "Environment: MEMORAX_CODE_BACKEND_HOST=127.0.0.1 MEMORAX_CODE_BACKEND_PORT=8787",

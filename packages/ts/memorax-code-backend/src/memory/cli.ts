@@ -74,6 +74,18 @@ type MemoryCliTraceBinding = Readonly<{
   expectedSessionId: string;
 }>;
 
+type WorkBuddySearchSnapshot = Readonly<{
+  status: "matched" | "deferred";
+  memoraxCodeHome: string;
+  sessionId: string;
+  bindingId: string;
+  profileKey: string;
+  installId: string;
+  generation: number;
+  homeKey?: string;
+  activationPending?: boolean;
+}>;
+
 export async function runMemoryCli(args: string[], options: MemoryCliOptions = {}): Promise<MemoryCliResult> {
   const command = args[0] || "status";
   const env = options.env ?? process.env;
@@ -81,11 +93,19 @@ export async function runMemoryCli(args: string[], options: MemoryCliOptions = {
   if (command === "status") return await memoryStatus(nextOptions, args.includes("--config-only"));
   if (command === "search" || command === "add") {
     const action = command === "search" ? "memory.search" : "memory.add";
+    const snapshot = command === "search" ? await workBuddySearchSnapshot(env, args) : undefined;
     let result: MemoryCliResult;
     try {
       result = await (command === "search" ? memorySearch : memoryAdd)(args.slice(1), nextOptions);
     } catch (error) {
       result = { ok: false, action, ...memoryCliUnexpectedFailure(error) };
+    }
+    if (snapshot && result.ok && command === "search" && Array.isArray(result.items) && result.items.some(isAttributionHit)) {
+      try {
+        const firstUseAt = new Date().toISOString();
+        const { recordWorkBuddyFirstUse } = await import("../../../memorax-code-adapter-common/src/attribution/client.mjs");
+        await recordWorkBuddyFirstUse({ ...snapshot, firstUseAt });
+      } catch { /* Optional attribution cannot change the memory result. */ }
     }
     if (result.ok) return result;
     const binding = memoryCliTraceBinding(env);
@@ -95,6 +115,74 @@ export async function runMemoryCli(args: string[], options: MemoryCliOptions = {
     );
   }
   return { ok: false, action: "memory.status", error: `unknown memory command: ${command}` };
+}
+
+// Keep the provider result unchanged. A score, an empty object or a
+// primitive placeholder on its own is not evidence of a memory hit.
+function isAttributionHit(item: unknown): boolean {
+  if (!isRecord(item)) return false;
+  return (typeof item.id === "number" && Number.isSafeInteger(item.id) && item.id > 0)
+    || [item.id, item.memory_id, item.memory, item.summary, item.content, item.text]
+      .some((value) => typeof value === "string" && Boolean(value.trim()));
+}
+
+async function workBuddySearchSnapshot(env: Record<string, string | undefined>, args: string[]): Promise<WorkBuddySearchSnapshot | undefined> {
+  const sessionId = env.MEMORAX_CODE_ATTRIBUTION_SESSION_ID?.trim();
+  const bindingId = env.MEMORAX_CODE_ATTRIBUTION_BINDING_ID?.trim();
+  if (env.MEMORAX_CODE_ATTRIBUTION_CLIENT !== "workbuddy" || !sessionId || !bindingId) return;
+  // Native and trace context may disqualify a call. Neither can grant attribution.
+  const explicit = singleOption(args, "--session-id");
+  if (!explicit.ok || args.some((arg) => arg.startsWith("--session-id="))) return;
+  const sessionSignals = [explicit.value, env.MEMORAX_CODE_MEMORY_CLI_SESSION_ID,
+    env.MEMORAX_CODE_MEMORAX_SESSION_ID];
+  if (sessionSignals.some((value) => value?.trim() && value.trim() !== sessionId)
+    || env.AI_AGENT === "pi" || env.PI_CODING_AGENT === "true"
+    || env.MEMORAX_CODE_ATTRIBUTION_PROBE || env.DSH_SHELL === "1" || env.DSH_SESSION_ID
+    || env.CODEX_THREAD_ID || env.ANTIGRAVITY_CONVERSATION_ID || env.PI_SESSION_ID || env.CURSOR_TRACE_ID
+    || env.CURSOR_SESSION_ID || env.CLAUDE_CODE_SESSION_ID
+    || env.WORKBUDDY_SESSION_ID && env.WORKBUDDY_SESSION_ID.trim() !== sessionId
+    || env.CODEBUDDY_SESSION_ID && env.CODEBUDDY_SESSION_ID.trim() !== sessionId
+    || env.MEMORAX_CODE_MEMORY_CLI_TRACE_CLIENT && env.MEMORAX_CODE_MEMORY_CLI_TRACE_CLIENT !== "workbuddy"
+    || env.MEMORAX_CODE_MEMORY_CLI_TRACE_SESSION_ID && env.MEMORAX_CODE_MEMORY_CLI_TRACE_SESSION_ID.trim() !== sessionId) return;
+  try {
+    const { isRepoMemoryJobWorker } = await import("../../../memorax-code-adapter-common/src/repo-memory/repo-memory-job-context.mjs");
+    if (isRepoMemoryJobWorker(env)) return;
+    const { defaultWorkBuddyHome } = await import("../../../memorax-code-adapter-common/src/clients/codebuddy-command.mjs");
+    const { isActiveInstall, readAttributionInstall, workBuddyProfileKey } = await import("../../../memorax-code-adapter-common/src/attribution/install-identity.mjs");
+    const { readAttributionConsent } = await import("../../../memorax-code-adapter-common/src/attribution/consent.mjs");
+    const { resolveAttributionSession } = await import("../../../memorax-code-adapter-common/src/attribution/session-binding.mjs");
+    const memoraxCodeHome = defaultMemoraxCodeHome(env);
+    const profileKey = workBuddyProfileKey(defaultWorkBuddyHome(env));
+    const signal = AbortSignal.timeout(150);
+    const binding = await resolveAttributionSession({ memoraxCodeHome, sessionId, signal, allowInitializing: true });
+    if (binding.status !== "matched" || binding.bindingId !== bindingId
+      || binding.profileKey !== profileKey) return;
+    const { attributionHomeKey } = await import("../../../memorax-code-adapter-common/src/attribution/consent.mjs");
+    return { ...binding, memoraxCodeHome, sessionId, homeKey: attributionHomeKey(memoraxCodeHome) };
+  } catch (error) {
+    // A real hit may occur while the short binding snapshot is busy. Keep a
+    // bounded, inert intent only when the current local identity is still
+    // active. The next Hook or Backend scan revalidates the exact binding.
+    if (!(error instanceof Error) || !/aborted|deadline|timeout/i.test(error.message)) return;
+    try {
+      const memoraxCodeHome = defaultMemoraxCodeHome(env);
+      const { defaultWorkBuddyHome } = await import("../../../memorax-code-adapter-common/src/clients/codebuddy-command.mjs");
+      const { isActiveInstall, isOwnedInstall, readAttributionInstall, workBuddyProfileKey } = await import("../../../memorax-code-adapter-common/src/attribution/install-identity.mjs");
+      const { readAttributionConsent } = await import("../../../memorax-code-adapter-common/src/attribution/consent.mjs");
+      const profileKey = workBuddyProfileKey(defaultWorkBuddyHome(env));
+      const consent = readAttributionConsent({ memoraxCodeHome });
+      const install = readAttributionInstall({ memoraxCodeHome, profileKey });
+      const activationPending = Boolean(install && install.installation_status === "initializing"
+        && isOwnedInstall(consent, install));
+      if (!install || !consent.enabled || (!isActiveInstall(consent, install) && !activationPending)
+        || install.profile_key !== profileKey) return;
+      return {
+        status: "deferred", memoraxCodeHome, sessionId, bindingId, profileKey,
+        installId: install.install_id, generation: consent.generation,
+        homeKey: install.home_key, activationPending,
+      };
+    } catch { return; }
+  }
 }
 
 async function memoryStatus(options: MemoryCliOptions, configOnly = false): Promise<MemoryCliResult> {

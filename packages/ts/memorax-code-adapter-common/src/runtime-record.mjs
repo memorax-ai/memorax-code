@@ -3,6 +3,7 @@ import {
   chmodSync,
   closeSync,
   fsyncSync,
+  lstatSync,
   mkdirSync,
   openSync,
   readFileSync,
@@ -51,13 +52,38 @@ export function readJsonRuntimeRecord(path) {
   return { status: "present", value };
 }
 
+// A bounded operation can write several records in the same directory.
+// Reuse only a previously synced chain of *the same* private directories.
+// Never cache the file fsync or the directory sync after publication.
+const preparedDirectories = new WeakMap();
+export function prepareRecordDirectory(path, options) {
+  const scope = options?.directoryScope;
+  const settings = { durableBoundary: options?.durableBoundary };
+  if (!scope || process.platform === "win32") return ensurePrivateDirectory(path, settings);
+  const directory = resolve(path);
+  const boundary = privateDirectoryBoundary(directory, settings.durableBoundary);
+  const chain = [];
+  for (let current = directory; ; current = dirname(current)) {
+    const stat = lstatSync(current, { throwIfNoEntry: false });
+    if (!stat?.isDirectory() || current === directory &&
+      (stat.uid !== process.getuid?.() || (stat.mode & 0o777) !== 0o700)) {
+      return ensurePrivateDirectory(path, settings);
+    }
+    chain.push(stat.dev, stat.ino, stat.birthtimeMs);
+    if (current === boundary) break;
+  }
+  const signature = chain.join(":");
+  if (preparedDirectories.get(scope)?.get(directory) === signature) return;
+  ensurePrivateDirectory(path, settings);
+  if (!preparedDirectories.has(scope)) preparedDirectories.set(scope, new Map());
+  preparedDirectories.get(scope).set(directory, signature);
+}
+
 // Atomic replacement gives readers a complete snapshot. Read-modify-write
 // callers must hold their own lock across the read and this write.
 export function writePrivateJsonRecord(path, value, options) {
   const directoryPath = dirname(path);
-  ensurePrivateDirectory(directoryPath, {
-    durableBoundary: options?.durableBoundary,
-  });
+  prepareRecordDirectory(directoryPath, options);
   const temporaryPath = `${path}.${process.pid}.${randomUUID()}.tmp`;
   let descriptor;
   try {

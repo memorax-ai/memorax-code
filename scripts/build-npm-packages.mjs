@@ -180,7 +180,7 @@ async function validateSourceManifest() {
 }
 
 async function validateStaging(packageRoot) {
-  await assertRequiredNpmPackageFiles(packageRoot);
+  await assertRequiredNpmPackageFiles(packageRoot, declaredSourceFiles);
   await walk(packageRoot, async (path, entry) => {
     const relativePath = relative(packageRoot, path);
     if (!isAllowedNpmPackPath(relativePath)) {

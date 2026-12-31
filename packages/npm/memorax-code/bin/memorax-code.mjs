@@ -49,6 +49,7 @@ function printMainHelp() {
 Commands:
   setup       Run or repair setup
   account     Manage local MemoraX account information
+  attribution Manage WorkBuddy attribution consent and view pending events
   start       Reconcile selected integrations and start the Backend
   status      Show Backend/integration status and recent failures
   stop        Stop the Backend and selected integrations

@@ -49,8 +49,12 @@ export function ensurePrivateDirectory(
   path: string,
   options: PrivateDirectoryOptions,
 ): void;
+export function prepareRecordDirectory(
+  path: string,
+  options: PrivateDirectoryOptions & Readonly<{ directoryScope?: object }>,
+): void;
 export function writePrivateJsonRecord<T>(
   path: string,
   value: T,
-  options: PrivateDirectoryOptions,
+  options: PrivateDirectoryOptions & Readonly<{ directoryScope?: object }>,
 ): RuntimeRecordWriteResult<T>;

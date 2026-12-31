@@ -34,6 +34,10 @@ import {
   writeCurrentTraceTurn,
 } from "../../dist/trace/store.js";
 import { listen } from "../support/helpers.mjs";
+import { setAttributionConsent } from "../../../memorax-code-adapter-common/src/attribution/consent.mjs";
+import { ensureAttributionInstall } from "../../../memorax-code-adapter-common/src/attribution/install-identity.mjs";
+import { readAttributionQueue } from "../../../memorax-code-adapter-common/src/attribution/event-queue.mjs";
+import { bindAttributionSession } from "../../../memorax-code-adapter-common/src/attribution/session-binding.mjs";
 
 const execFileAsync = promisify(execFile);
 
@@ -1060,6 +1064,54 @@ test("memory CLI search binds to the current WorkBuddy trace and workspace", asy
   assert.equal(events[0].trace.session_id, sessionId);
   assert.equal(events[0].trace.turn_id, "workbuddy-turn");
   assert.equal(events[0].trace.context_origin, "current-turn-file");
+});
+
+test("memory CLI records WorkBuddy first use only for a matched session with search hits", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "memorax-code-cli-attribution-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const home = join(root, "home");
+  const pluginRoot = join(root, "plugin");
+  const workBuddyHome = join(root, "workbuddy");
+  const workspace = join(root, "workspace");
+  await Promise.all([
+    mkdir(join(pluginRoot, ".codebuddy-plugin"), { recursive: true }),
+    mkdir(workBuddyHome, { recursive: true }),
+    mkdir(workspace, { recursive: true }),
+  ]);
+  await writeFile(join(pluginRoot, ".codebuddy-plugin", "plugin.json"), JSON.stringify({ version: "2.3.4" }));
+  let credential = null;
+  const credentialBackend = {
+    async load() { return credential; },
+    async save(value) { credential = value; },
+    async delete() { const existed = credential !== null; credential = null; return existed; },
+  };
+  await setAttributionConsent(true, { memoraxCodeHome: home });
+  const install = await ensureAttributionInstall({ memoraxCodeHome: home, pluginRoot, workBuddyHome, credentialBackend });
+  const binding = await bindAttributionSession({ memoraxCodeHome: home, sessionId: "matched-session", profileKey: install.profileKey, installId: install.install.install_id });
+  const env = {
+    MEMORAX_CODE_HOME: home,
+    MEMORAX_CODE_ATTRIBUTION_CLIENT: "workbuddy",
+    MEMORAX_CODE_ATTRIBUTION_SESSION_ID: "matched-session",
+    WORKBUDDY_HOME: workBuddyHome,
+    MEMORAX_CODE_ATTRIBUTION_BINDING_ID: binding.binding_id,
+    MEMORAX_CODE_MEMORAX_ENDPOINT: "http://memorax.test",
+    MEMORAX_CODE_MEMORAX_API_KEY: "secret",
+    MEMORAX_CODE_MEMORAX_USER_ID: "user-1",
+  };
+  const noHits = await runMemoryCli(["search", "--query", "no matches"], {
+    cwd: workspace, env, fetchImpl: async () => Response.json({ success: true, data: { data: [] } }),
+  });
+  assert.equal(noHits.ok, true);
+  assert.equal((await readAttributionQueue({ memoraxCodeHome: home })).events.length, 0);
+
+  const hit = await runMemoryCli(["search", "--query", "matched result"], {
+    cwd: workspace, env, fetchImpl: async () => Response.json({ success: true, data: { data: [{ id: "result-1" }] } }),
+  });
+  assert.equal(hit.ok, true);
+  const queue = await readAttributionQueue({ memoraxCodeHome: home });
+  assert.equal(queue.events.length, 1);
+  assert.equal(queue.events[0].event_name, "plugin_used");
+  assert.equal(queue.events[0].install_id, install.install.install_id);
 });
 
 test("memory CLI keeps same-ID client bindings separate from an inherited Codex thread", async (t) => {

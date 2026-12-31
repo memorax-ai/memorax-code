@@ -1,0 +1,21 @@
+export type AttributionEventName = "plugin_activated" | "plugin_used";
+export type AttributionEvent = Readonly<{ event_id: string; event_name: AttributionEventName; event_time: string; install_id: string; user_id: null }>;
+export type AttributionMarker = Readonly<{ event_id: string; event_name: AttributionEventName; event_time: string; delivery_state: "pending" | "backend_owned" | "confirmed" }>;
+export type AttributionInstall = Readonly<{ home_key?: string; version: number; client: "workbuddy"; install_id: string; utm_source: string; plugin_version: string; profile_key: string; consent_generation: number; initializing_pid?: number; credential_state?: "not_started" | "writing"; installation_status: "initializing" | "pending" | "registration_pending" | "registered" | "retired"; activated: AttributionMarker; used?: AttributionMarker; updated_at: string }>;
+export declare function workBuddyProfileKey(workBuddyHome: string, platform?: NodeJS.Platform): string;
+export declare function attributionInstallPath(memoraxCodeHome: string, profileKey: string, client?: string): string;
+export declare function attributionProfileKeys(home: string): string[];
+export declare function isOwnedInstall(consent: import("./consent.mjs").AttributionConsent, install: AttributionInstall | null): boolean;
+export declare function isActiveInstall(consent: import("./consent.mjs").AttributionConsent, install: AttributionInstall | null): boolean;
+export declare function ensureAttributionInstall(options: { memoraxCodeHome: string; pluginRoot: string; workBuddyHome: string; signal?: AbortSignal; onBinding?: (bindingId: string) => void | Promise<void>; onCredentialReady?: (reservation: { profileKey: string; install: AttributionInstall }) => Promise<void>; credentialBackend?: import("../credentials/trial-credential-store.mjs").TrialCredentialSecureBackend }, onPromoted?: (install: AttributionInstall) => Promise<void>): Promise<Readonly<{ enabled: boolean; install: AttributionInstall | null; created: boolean; initializing?: boolean; profileKey?: string; path?: string }>>;
+export declare function updateAttributionInstall(options: { memoraxCodeHome: string; profileKey: string; signal?: AbortSignal }, update: (install: AttributionInstall) => AttributionInstall): Promise<AttributionInstall | null>;
+export declare function updateAttributionDeliveryState(options: { memoraxCodeHome: string; profileKey: string; signal?: AbortSignal }, eventId: string, state: AttributionMarker["delivery_state"]): Promise<AttributionInstall | null>;
+export declare function readAttributionIdentity(options: { memoraxCodeHome: string; profileKey: string; signal?: AbortSignal }): Readonly<{
+  consent: import("./consent.mjs").AttributionConsent;
+  install: AttributionInstall | null;
+}>;
+export declare function readAttributionInstall(options: { memoraxCodeHome: string; profileKey: string; signal?: AbortSignal }): AttributionInstall | null;
+export declare function reconcileAttributionInstall(options: { memoraxCodeHome: string; profileKey: string; signal?: AbortSignal }): Promise<AttributionInstall | null>;
+export declare function createAttributionEvent(install: AttributionInstall, eventName: AttributionEventName, now?: Date): AttributionEvent;
+export declare function markFirstAttributionUse(install: AttributionInstall, now?: Date, eventId?: string): AttributionInstall;
+export declare function attributionDeliveryState(value: unknown): AttributionMarker["delivery_state"] | null;
