@@ -5,7 +5,8 @@ import { localBackendRecoveryArguments, resolveBackendConnection } from "../back
 import { postBackendCommand } from "../backend-command.mjs";
 import { enqueueAttribution, ensureQueuedAttributionInstall, queuedFirstUse } from "./event-queue.mjs";
 import { attributionConsentPath, readAttributionConsent, withAttributionConsentLock } from "./consent.mjs";
-import { bindAttributionSession, resolveAttributionSession } from "./session-binding.mjs";
+import { attributionSessionBindingsPath, bindAttributionSession, readAttributionBindings, resolveAttributionSession } from "./session-binding.mjs";
+import { locked } from "./state.mjs";
 import {
   firstUseTime, inspectFirstUseIntent, persistFirstUseIntent, readFirstUseIntents,
   firstUseIntentPath, removeFirstUseIntentsForInstall, selectFirstUse, needsWakeAfterGrant,
@@ -179,12 +180,20 @@ async function recordFirstUseWithSignal(snapshot, eventTime, signal, recovering 
     if (owner?.first_use && owner.first_use.delivery_state !== "pending") {
       return reconcileAttributionInstall(options);
     }
-    return updateAttributionInstall(options, (install) => {
-      if (install.install_id !== installId || !isActiveInstall(consent, install)) throw new Error("Inactive attribution session");
-      const queued = !install.used ? queuedFirstUse(memoraxCodeHome, install) : undefined;
-      const hit = recovering ? undefined : { event_time: eventTime, event_id: snapshot.pendingEventId };
-      return selectFirstUse(options, consent, install, queued, hit);
-    });
+    // A provisional binding can be published without the grant lock. Keep
+    // its lock until the profile update is durable, and recheck after waiting.
+    return locked(attributionSessionBindingsPath(memoraxCodeHome), () => {
+      const bindings = readAttributionBindings(memoraxCodeHome);
+      const matches = bindings.bindings.filter((row) => row.session_id === sessionId && row.generation === generation);
+      if (bindings.invalid || matches.length !== 1 || matches[0].binding_id !== bindingId
+        || matches[0].profile_key !== profileKey || matches[0].install_id !== installId) return null;
+      return updateAttributionInstall(options, (install) => {
+        if (install.install_id !== installId || !isActiveInstall(consent, install)) throw new Error("Inactive attribution session");
+        const queued = !install.used ? queuedFirstUse(memoraxCodeHome, install) : undefined;
+        const hit = recovering ? undefined : { event_time: eventTime, event_id: snapshot.pendingEventId };
+        return selectFirstUse(options, consent, install, queued, hit);
+      });
+    }, signal);
   });
   if (updated?.used?.delivery_state !== "pending") return null;
   const event = createAttributionEvent(updated, "plugin_used");
@@ -195,7 +204,7 @@ async function recordFirstUseWithSignal(snapshot, eventTime, signal, recovering 
 // Read complete, atomically published journals without waiting for a compactor.
 // The first-use commit rechecks the earliest candidate under the grant lock.
 // Cleanup belongs to the Backend scan, never to an unawaited CLI task.
-export async function recoverPendingAttributionFirstUse(options) {
+async function recoverPendingAttributionFirstUse(options) {
   const { memoraxCodeHome, profileKey, installId, generation, signal } = options;
   if (!memoraxCodeHome || !profileKey || !installId || !generation) return undefined;
   const home = resolve(memoraxCodeHome);

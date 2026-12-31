@@ -150,15 +150,19 @@ async function restorePendingEvents(home, consent, queue, owned, signal) {
     }
     for (const marker of [install.activated, install.used]) {
       if (!marker) continue;
+      const parents = queue.installations.filter((row) => row?.install_id === install_id);
+      const installation = { install_id, utm_source, plugin_version, profile_key };
       // A replayed shared event may have lost only its parent. A marker
-      // already confirmed is never re-enqueued if its event is absent.
+      // already confirmed is never re-enqueued if its event is absent. Only
+      // recognize a unique, matching legacy parent with no profile key.
       const repairParent = queue.events.some((row) => row?.event_id === marker.event_id)
-        && !queue.installations.some((row) => row?.install_id === install_id);
+        && (parents.length === 0 || (parents.length === 1 && validInstallation(parents[0])
+          && !Object.hasOwn(parents[0], "profile_key") && sameInstallation(parents[0], installation)));
       if (!repairParent && marker.delivery_state !== "pending" && !(marker.delivery_state === "backend_owned"
         && owned && !owned.has(marker.event_id))) continue;
       const event = createAttributionEvent(install, marker.event_name);
       try {
-        queue = mergeRecord(queue, { install_id, utm_source, plugin_version, profile_key }, event);
+        queue = mergeRecord(queue, installation, event);
       } catch {
         // Preserve conflicting entries for local recovery without blocking other profiles.
       }
